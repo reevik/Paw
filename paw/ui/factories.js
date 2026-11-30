@@ -61,6 +61,11 @@ function initFactories() {
   // Factory files change outside Paw too (an editor, an agent): look again.
   window.addEventListener("focus", () => loadFactories());
   $("factories-add")?.addEventListener("click", (e) => { e.stopPropagation(); askFactoryName(); });
+  $("factories-more")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    factoriesMoreMenu(r.left, r.bottom + 4);
+  });
   loadFactories();
 }
 
@@ -190,9 +195,104 @@ document.addEventListener("contextmenu", (e) => {
     { label: tx("Open"), run: () => openFactory(id) },
     { label: isPinned("factories", id) ? tx("Unpin") : tx("Pin to the top"), run: () => togglePin("factories", id) },
     "-",
+    { label: tx("Export…"), run: () => exportFactories([id]) },
+    "-",
     { label: tx("Delete factory…"), run: () => deleteFactory(id) },
   ]);
 }, true);
+
+// ---------- export and import (transfer.rs) ----------
+/** Save factories (their files and diagram layouts) to a .pawfactories file you pick. */
+async function exportFactories(ids) {
+  const S = curS();
+  if (!factoryState.loaded) await loadFactories();
+  ids = ids ?? factoryState.list.map((f) => f.id);
+  if (!ids.length) { if (S) sys(S, tx("— There are no factories to export.")); return null; }
+  try {
+    const path = await invoke("factories_export", { ids });
+    if (path && S) {
+      const names = ids.map((id) => factoryById(id)?.factory?.name || id);
+      sys(S, names.length === 1 ? tx("— Exported the factory {name} to {path}.", { name: names[0], path: tildify(path) })
+        : tx("— Exported {n} factories to {path}.", { n: names.length, path: tildify(path) }));
+    }
+    return path;
+  } catch (e) {
+    if (S) sys(S, `✗ ${e}`);
+    return null;
+  }
+}
+
+/** The id a factory gets beside one of the same id (as transfer.rs's free_id). */
+function freeFactoryId(id, taken) {
+  if (!taken.has(id)) return id;
+  for (let n = 2; ; n++) if (!taken.has(`${id.slice(0, 60)}-${n}`)) return `${id.slice(0, 60)}-${n}`;
+}
+
+/** Import factories from a file you pick, after showing what's in it. Their
+ *  triggers come in paused: a trigger runs commands on its own (watch). */
+async function importFactories() {
+  const S = curS();
+  let items;
+  try {
+    items = await invoke("factories_import_pick");
+  } catch (e) {
+    if (S) sys(S, tx("✗ Couldn't import that file: {error}", { error: e }));
+    return [];
+  }
+  if (!items) return [];
+  if (!factoryState.loaded) await loadFactories();
+  const bad = items.filter((x) => x.error);
+  const good = items.filter((x) => !x.error);
+  for (const x of bad) if (S) sys(S, tx("✗ {id} can't be imported: {error}", { id: x.id, error: x.error }));
+  if (!good.length) return [];
+  const line = (x) => `• ${x.name || x.id} (${x.id})${x.starts.length ? ` · ${tx("starts on its own: {how}", { how: x.starts.join(", ") })}` : ""}${x.exists ? ` · ${tx("one with this id is here already")}` : ""}`;
+  const paused = good.some((x) => x.starts.length);
+  const detail = good.map(line).join("\n") + (paused ? "\n" + tx("What starts them on their own comes in paused: look at each one, then Resume trigger.") : "");
+  const q = good.length === 1 ? tx("Import the factory “{name}”?", { name: good[0].name || good[0].id }) : tx("Import {n} factories?", { n: good.length });
+  if (!await askSure(q, { yes: tx("Import"), detail, head: "", safe: true })) return [];
+  // The ones already here: over them, or beside them as copies.
+  const clash = good.filter((x) => x.exists);
+  let replace = false;
+  if (clash.length) {
+    const names = clash.map((x) => `“${x.name || x.id}”`).join(", ");
+    replace = await askSure(clash.length === 1 ? tx("{names} is here already. Replace it?", { names }) : tx("{names} are here already. Replace them?", { names }),
+      { yes: tx("Replace"), no: tx("Keep both (import as copies)"), detail: tx("Replacing changes their files; their runs and history stay.") });
+  }
+  // Pause first, so nothing starts between writing and pausing.
+  const taken = new Set(factoryState.list.map((f) => f.id));
+  const planned = good.map((x) => {
+    const id = x.exists && replace ? x.id : freeFactoryId(x.id, taken);
+    taken.add(id);
+    return id;
+  });
+  const pause = async (ids) => { for (const id of ids) await invoke("factory_pause", { factory: id, paused: true }).catch(() => {}); };
+  await pause(good.map((x, i) => x.starts.length ? planned[i] : null).filter(Boolean));
+  let ids;
+  try {
+    ids = await invoke("factories_import", { takes: good.map((x) => ({ id: x.id, file: x.file, layout: x.layout ?? null, replace: x.exists && replace })) });
+  } catch (e) {
+    if (S) sys(S, `✗ ${e}`);
+    return [];
+  }
+  // Got other ids than planned (the folder changed meanwhile): pause those too.
+  await pause(ids.filter((id, i) => good[i].starts.length && id !== planned[i]));
+  await loadFactories();
+  if (S) {
+    const names = ids.map((id, i) => (good[i].name || id) + (id !== good[i].id ? ` (${id})` : ""));
+    sys(S, (ids.length === 1 ? tx("— Imported the factory {names}.", { names: names[0] }) : tx("— Imported {n} factories: {names}.", { n: ids.length, names: names.join(", ") })) +
+      (paused ? " " + tx("Their triggers are paused until you resume them.") : ""));
+  }
+  if (ids.length === 1) await openFactory(ids[0]);
+  return ids;
+}
+
+/** ⋯ beside + in the Factories sidebar. */
+function factoriesMoreMenu(x, y) {
+  contextMenu(x, y, [
+    { label: tx("Import Factories…"), run: () => importFactories() },
+    { label: tx("Export All Factories…"), run: () => exportFactories(null) },
+  ]);
+}
 
 /** Delete a factory, after asking: its runs stop, its trigger stops listening,
  *  its file and run history go to the Trash, and its tabs close. */

@@ -6,6 +6,8 @@ Factory files live in `~/.paw/factories/<id>.yaml`: the file name is the factory
 
 To delete a factory, right-click it in the sidebar and choose **Delete factory…**, or type `/factory delete <name>`. Paw asks first, in the tab: **Delete** or **No** (or type `y` / `n`; Esc is no). Then its runs that are going stop, its trigger stops listening and its tabs close. Its file and its run history (`~/.paw/factories/<id>/`) go to the Trash, where Finder's **Put Back** restores them. What you always allowed for it is removed too, so a new factory with the same name starts afresh.
 
+To share factories, or move them to another Mac, export them: right-click one and choose **Export…**, use **⋯ › Export All Factories…** beside the sidebar's **+**, or type `/factory export [name]`. They go into a `.pawfactories` file with their diagram's layout. **⋯ › Import Factories…** (or `/factory import`) brings them in from such a file or from a factory's own `.yaml`. Paw shows what's in the file first and asks; one that's here already can be replaced or kept beside it as a copy. What starts an imported factory on its own (its trigger, or `repeat`) comes in **paused**, since a trigger like `watch` runs commands by itself. Look at it, then **Resume trigger**.
+
 ## The factory view
 
 A factory opens in a tab that looks like a plan's:

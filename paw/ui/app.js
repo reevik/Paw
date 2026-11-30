@@ -685,32 +685,34 @@ const sureAsks = new Map(); // id -> { S, line, resolve }
 let sureSeq = 0;
 
 /** Ask in tab S (shown first), or the current one; resolves true for Yes. */
-function askSure(question, { S = curS(), yes = tx("Yes"), detail = "" } = {}) {
+function askSure(question, { S = curS(), yes = tx("Yes"), no = "", detail = "", head = tx("Are you sure?"), safe = false } = {}) {
   if (!S) return Promise.resolve(confirm(question + (detail ? `\n\n${detail}` : "")));
   if (S !== curS()) select(S.sid);
   // One question at a time in a tab: a new one answers the old one with no.
   for (const [id, a] of sureAsks) if (a.S === S) answerSure(id, false);
   const id = `s${++sureSeq}`;
-  const line = { stream: "info", ts: Date.now(), html: "" };
-  line.html = sureHtml(id, question, detail, yes);
+  // no: the No button's words, when No does something too (then it isn't "nothing changed");
+  // head: what comes before the question; safe: Yes isn't drawn as destructive.
+  const ask = { question, detail, yes, no, head, safe };
+  const line = { stream: "info", ts: Date.now(), html: sureHtml(id, ask) };
   return new Promise((resolve) => {
-    sureAsks.set(id, { S, line, resolve, question, detail, yes });
+    sureAsks.set(id, { S, line, resolve, ask });
     pushLine(S, line);
     $("input")?.focus();
   });
 }
 
-function sureHtml(id, question, detail, yes, answer) {
-  const q = `<span class="sure-q">${esc(tx("Are you sure?"))}</span> ${esc(question)}` + (detail ? `\n<span class="dim">${esc(detail)}</span>` : "");
-  if (answer !== undefined) return `<span class="sure" data-sure-done>${q}\n<span class="dim">${answer ? `→ ${esc(yes)}` : `→ ${esc(tx("No: nothing changed."))}`}</span></span>`;
-  return `<span class="sure" data-sure="${id}">${q}\n<span class="sb-acts sure-acts"><button class="tk-btn danger" data-sure-yes="${id}">${esc(yes)}</button><button class="tk-btn" data-sure-no="${id}">${esc(tx("No"))}</button></span> <span class="dim">${esc(tx("or type y / n"))}</span></span>`;
+function sureHtml(id, { question, detail, yes, no, head, safe }, answer) {
+  const q = (head ? `<span class="sure-q">${esc(head)}</span> ` : "") + esc(question) + (detail ? `\n<span class="dim">${esc(detail)}</span>` : "");
+  if (answer !== undefined) return `<span class="sure" data-sure-done>${q}\n<span class="dim">→ ${esc(answer ? yes : no || tx("No: nothing changed."))}</span></span>`;
+  return `<span class="sure" data-sure="${id}">${q}\n<span class="sb-acts sure-acts"><button class="tk-btn${safe ? " primary" : " danger"}" data-sure-yes="${id}">${esc(yes)}</button><button class="tk-btn" data-sure-no="${id}">${esc(no || tx("No"))}</button></span> <span class="dim">${esc(tx("or type y / n"))}</span></span>`;
 }
 
 function answerSure(id, yes) {
   const a = sureAsks.get(id);
   if (!a) return false;
   sureAsks.delete(id);
-  a.line.html = sureHtml(id, a.question, a.detail, a.yes, yes);
+  a.line.html = sureHtml(id, a.ask, yes);
   const el = document.querySelector(`[data-sure="${id}"]`);
   if (el) el.outerHTML = a.line.html;
   saveWorkspaceSoon();
@@ -1019,6 +1021,8 @@ function helpHtml(S) {
     row("/factory <name>", tx("open a factory; /factory new <name> makes one")),
     row("/factory run <name> [task]", tx("start a run of a factory in this tab's folder, with the task")),
     row("/factory delete <name>", tx("delete a factory (asks first; it goes to the Trash)")),
+    row("/factory export [name]", tx("save one factory, or all, to a file")),
+    row("/factory import", tx("bring factories in from a file (their triggers come in paused)")),
     row("/sessions", tx("list stored sessions, open and closed; click one to reopen it in a new tab")),
     row("/stats [day|week|month]", tx("tokens, queries, plans and time per model: today, this week, this month")),
     row("/clear", tx("clear the screen ({key})", { key: kl("clear") })),
@@ -1175,6 +1179,19 @@ async function slashCommand(S, line) {
       echo();
       const m = /^new\s+(.+)$/i.exec(arg);
       if (m) { await newFactory(m[1].trim()); return true; }
+      // /factory export [name | all], /factory import
+      const ex = /^export(?:\s+([\s\S]+))?$/i.exec(arg);
+      if (ex) {
+        await loadFactories();
+        const which = (ex[1] ?? "").trim();
+        if (!which || which.toLowerCase() === "all") { await exportFactories(null); return true; }
+        const w = which.toLowerCase();
+        const hit = factoryState.list.find((x) => x.id === which) ?? factoryState.list.find((x) => x.id.toLowerCase() === w || x.factory?.name?.toLowerCase() === w);
+        if (!hit) { sys(S, tx("No factory “{arg}”. /factories lists them.", { arg: which })); return true; }
+        await exportFactories([hit.id]);
+        return true;
+      }
+      if (/^import$/i.test(arg)) { await importFactories(); return true; }
       // /factory delete <name>: asks first, then to the Trash.
       const d = /^delete(?:\s+([\s\S]+))?$/i.exec(arg);
       if (d) {
@@ -1635,8 +1652,9 @@ function slashSpecs(S) {
     { cmd: "/plan", usage: "[what]", desc: tx("make a plan with {name} and run its steps", { name }), args: () => ({ free: tx("what you want done (or leave it out, and describe it in the plan's tab)") }) },
     { cmd: "/plans", desc: tx("the open plans and how far each one is") },
     { cmd: "/factories", desc: tx("your factories and their last runs") },
-    { cmd: "/factory", usage: "<name> · new <name> · run <name> [task] · delete <name>", desc: tx("open, make, run or delete a factory"), args: (w) => {
-      if (!w.length) return { options: [opt("run", tx("start a run in this tab's folder"), true), opt("new", tx("make a new factory"), true), opt("delete", tx("delete a factory"), true), ...factories()] };
+    { cmd: "/factory", usage: "<name> · new <name> · run <name> [task] · delete <name> · export [name] · import", desc: tx("open, make, run, delete, export or import factories"), args: (w) => {
+      if (!w.length) return { options: [opt("run", tx("start a run in this tab's folder"), true), opt("new", tx("make a new factory"), true), opt("delete", tx("delete a factory"), true), opt("export", tx("save factories to a file"), true), opt("import", tx("bring factories in from a file")), ...factories()] };
+      if (w[0] === "export") return w.length === 1 ? { options: [opt("all", tx("every factory")), ...factories()] } : {};
       if (w[0] === "new") return { free: tx("the new factory's name") };
       if (w[0] === "delete") return w.length === 1 ? { options: factories() } : {};
       if (w[0] === "run" && w.length === 1) return { options: factories().map((o) => ({ ...o, more: true })) };

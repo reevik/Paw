@@ -382,3 +382,5 @@ button.key-set:hover { background: var(--hover); }
 .key-note { grid-column: 1 / -1; font-size: 11.5px; color: var(--text-3); margin-top: -2px; }
 .key-note.bad { color: #d4413a; }
 .keys-foot { display: flex; justify-content: flex-end; margin-top: 16px; }
+#sb-share-msg.error { color: var(--red); }
+.sb-share { gap: 8px; }

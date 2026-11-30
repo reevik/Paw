@@ -1708,3 +1708,42 @@ $("keys-reset-all").addEventListener("click", () => {
 });
 // Leaving the tab stops recording.
 document.querySelectorAll("#ptabs button").forEach((b) => b.addEventListener("click", () => { if (keyRec) { recordKey(null); renderKeys(); } }));
+
+// ---------- sandbox: export and import (transfer.rs) ----------
+function sbShareMsg(text, bad = false) {
+  const m = $("sb-share-msg");
+  m.textContent = text;
+  m.classList.toggle("error", bad);
+}
+$("sb-export").addEventListener("click", async () => {
+  try {
+    const path = await invoke("sandbox_export", { sandbox: sandbox() });
+    if (path) sbShareMsg(tx("Saved to {path}.", { path }));
+  } catch (e) {
+    sbShareMsg(tx("Couldn't export: {error}", { error: e }), true);
+  }
+});
+$("sb-import").addEventListener("click", async () => {
+  let p;
+  try {
+    p = await invoke("sandbox_import_pick");
+  } catch (e) {
+    sbShareMsg(tx("Couldn't import that file: {error}", { error: e }), true);
+    return;
+  }
+  if (!p) return;
+  // What it would set, before it replaces yours.
+  const net = { on: tx("on"), off: tx("off"), listed: tx("only for {programs}", { programs: (p.network_programs ?? []).join(", ") || "–" }) }[p.network] ?? p.network;
+  const lines = [
+    p.enabled ? tx("Sandbox: on") : tx("Sandbox: off"),
+    tx("Where it may also write: {folders}", { folders: (p.write ?? []).join(", ") || tx("only the folder it works in") }),
+    p.any_program ? tx("Programs: any") : tx("Programs: only {n} listed", { n: (p.programs ?? []).length }),
+    tx("Network: {network}", { network: net }),
+  ];
+  if (!confirm(tx("Replace your sandbox settings with the ones in this file?") + "\n\n" + lines.join("\n"))) return;
+  settings.sandbox = p;
+  sandbox();
+  save();
+  renderSandbox();
+  sbShareMsg(tx("Imported. New tabs and factories use these settings now."));
+});

@@ -1445,3 +1445,5 @@ body.fa-dragging, body.fa-dragging * { cursor: grabbing !important; user-select:
 .upd-link { font-size: 12px; color: var(--accent); align-self: flex-start; }
 .upd-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .upd-row .grow { flex: 1; }
+.tl.info .tk-btn.primary { background: var(--accent); color: white; box-shadow: none; font-weight: 600; }
+.tl.info .tk-btn.primary:hover { filter: brightness(1.08); }

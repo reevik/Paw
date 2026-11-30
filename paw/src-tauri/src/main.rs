@@ -17,6 +17,7 @@ mod menubar;
 mod daemon;
 mod factories;
 mod i18n;
+mod transfer;
 
 use agents::AgentManager;
 use history::History;
@@ -678,6 +679,11 @@ fn main() {
             sessions::delete_session,
             attachments::describe_attachment,
             menu_shortcuts,
+            transfer::factories_export,
+            transfer::factories_import_pick,
+            transfer::factories_import,
+            transfer::sandbox_export,
+            transfer::sandbox_import_pick,
             menu_state,
             attachments::attach_paths,
             specs::specs_list,

@@ -168,6 +168,17 @@ fn sq(s: &str) -> String {
 
 const MARKER_FN: &str = r#"printf '\033]7770;done;%s;%s\007' "$__rc" "$PWD""#;
 const READY: &str = r#"printf '\033]7770;ready;0;%s\007' "$PWD""#;
+/// After a command that had the terminal echo on (an interactive one, see
+/// `with_echo`): off again, as the hidden shell keeps it.
+const ECHO_OFF_AGAIN: &str = r#"[[ -n "$__paw_tty" ]] && { stty -echo 2>/dev/null; unset __paw_tty; }"#;
+
+/// An interactive command (ssh, a REPL, psql…) runs with the terminal's echo
+/// on. The hidden shell keeps it off, and programs take that over: ssh copies
+/// the terminal's settings to the remote one, whose shell then doesn't show
+/// what you type (as for a password). `__paw_run` turns it off again after.
+fn with_echo(command: &str) -> String {
+    format!("__paw_tty=1; stty echo 2>/dev/null; {command}")
+}
 /// zsh: report alias / function / builtin names (only when they changed), so
 /// the UI can recognise `gs`, `ll`, `mkcd`… as commands. `_*` completion
 /// functions are skipped.
@@ -180,7 +191,7 @@ const BASH_NAMES_FN: &str = r#"__paw_names() { local n; n="$(compgen -A alias -A
 fn bash_setup_line() -> String {
     format!(
         "unset HISTFILE; stty -echo 2>/dev/null; set +o emacs +o vi 2>/dev/null; PS1=''; PS2=''; PROMPT_COMMAND=''; \
-         {BASH_NAMES_FN}; __paw_run() {{ eval \"$1\"; local __rc=$?; __paw_names; {MARKER_FN}; }}; __paw_names; {READY}\n"
+         {BASH_NAMES_FN}; __paw_run() {{ eval \"$1\"; local __rc=$?; {ECHO_OFF_AGAIN}; __paw_names; {MARKER_FN}; }}; __paw_names; {READY}\n"
     )
 }
 
@@ -215,7 +226,7 @@ fn prepare_zdotdir() -> std::io::Result<PathBuf> {
          # `always` runs even when Ctrl-C aborts the command.\n\
          {ZSH_NAMES_FN}\n\
          __paw_run() {{ {{ eval \"$1\" }} always {{ local __rc=$?; (( TRY_BLOCK_INTERRUPT )) && __rc=130; \
-         TRY_BLOCK_INTERRUPT=0; __paw_names; {MARKER_FN}; }} }}\n\
+         TRY_BLOCK_INTERRUPT=0; {ECHO_OFF_AGAIN}; __paw_names; {MARKER_FN}; }} }}\n\
          if [[ \"$PAW_USER_ZDOTDIR\" == \"$HOME\" ]]; then unset ZDOTDIR; else ZDOTDIR=\"$PAW_USER_ZDOTDIR\"; fi\n\
          unset PAW_ZDOTDIR PAW_USER_ZDOTDIR\n\
          __paw_names\n\
@@ -714,10 +725,14 @@ pub fn shell_open(app: AppHandle, state: State<'_, ShellManager>, cwd: String, s
 pub fn shell_run(state: State<'_, ShellManager>, id: u32, command: String, raw: Option<bool>) -> Result<(), String> {
     let mut map = state.shells.lock().unwrap();
     let s = map.get_mut(&id).ok_or("shell is not running")?;
-    if raw.unwrap_or(false) {
-        // Interactive program: its output goes to the embedded terminal.
+    let command = if raw.unwrap_or(false) {
+        // Interactive program: its output goes to the embedded terminal, and
+        // what you type shows (here, and on the far side of ssh).
         s.want_raw.store(true, Ordering::SeqCst);
-    }
+        with_echo(&command)
+    } else {
+        command
+    };
     if !s.ready {
         s.queued.push(command);
         s.busy = true;
@@ -1094,6 +1109,15 @@ mod raw_pty_tests {
         thread::sleep(Duration::from_millis(300));
         writer.write_all(b"exit()\r").unwrap();
         println!("python3  => {:?}", collect("done"));
+        // 3a. interactive commands run with the terminal's echo on (ssh copies it
+        // to the remote terminal, whose shell then shows what you type); off after.
+        let probe = "stty -a | tr ' ' '\\n' | grep -E '^-?echo$'";
+        writer.write_all(format!("__paw_run {}\n", sq(probe)).as_bytes()).unwrap();
+        println!("plain    => {:?}", collect("done"));
+        writer.write_all(format!("__paw_run {}\n", sq(&with_echo(probe))).as_bytes()).unwrap();
+        println!("tty      => {:?}", collect("done"));
+        writer.write_all(format!("__paw_run {}\n", sq(probe)).as_bytes()).unwrap();
+        println!("after    => {:?}", collect("done"));
         // 3. nested shell without our wrapper → terminal mode
         writer.write_all(format!("__paw_run {}\n", sq("bash --norc -i")).as_bytes()).unwrap();
         thread::sleep(Duration::from_millis(500));

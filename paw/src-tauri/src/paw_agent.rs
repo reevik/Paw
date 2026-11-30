@@ -546,7 +546,7 @@ impl Session {
     fn tools_agent(self: &Arc<Self>) -> rig_agent::Agent {
         let mut b = AgentBuilder::new(self.model.clone()).name("Paw Agent").preamble(self.cfg.preamble.clone());
         match self.cfg.provider.as_str() {
-            "anthropic" => b = b.max_tokens(16_000),
+            "anthropic" => b = b.max_tokens(anthropic_max_tokens(&self.cfg.model)),
             "ollama" => {
                 use rig_core::providers::ollama::extension::{KeepAlive, OllamaOptions};
                 b = b.provider_option(OllamaOptions::default().num_ctx(OLLAMA_NUM_CTX).keep_alive(KeepAlive::duration("30m")));
@@ -1012,30 +1012,72 @@ impl TurnState {
     }
 }
 
+/// How long a Claude reply may be. Replies are streamed, so a large limit is
+/// safe; a big file written in one go needs it. Current models take up to
+/// 128K, older ones less (Claude 3: 8K, Opus 4 / 4.1: 32K).
+fn anthropic_max_tokens(model: &str) -> u64 {
+    let m = model.to_ascii_lowercase();
+    if m.contains("claude-3") {
+        8_192
+    } else if m.contains("opus-4-0") || m.contains("opus-4-1") || m.contains("opus-4-2025") {
+        32_000
+    } else {
+        64_000
+    }
+}
+
+/// The reply ran past the model's output limit before anything came of it
+/// (often a whole big file in one tool call).
+fn cut_off(e: &str) -> bool {
+    e.contains("finish_reason=Length")
+}
+
+/// Told to the model after its reply was cut off, so it goes on in parts.
+const CUT_OFF_SAID: &str = "(My reply ran past the output limit and was cut off before anything came of it.)";
+const CUT_OFF_GO_ON: &str = "Your last reply was cut off: it ran past your output limit before it could finish, so none of it was used \
+     (files you wrote with earlier tool calls are there). Go on with the task, in smaller pieces: write a large file in parts \
+     (create it with the first part, then add the rest with edits), and keep each reply short.";
+
 /// Run one prompt to its end (or until it's stopped).
 async fn run_turn(sess: Arc<Session>, prompt: String, mut cancel: oneshot::Receiver<()>) {
     use futures::StreamExt;
     let started = Instant::now();
-    let history = sess.history.lock().unwrap().clone();
+    let mut history = sess.history.lock().unwrap().clone();
     // Terminal output shared since the last prompt goes along with this one.
     let notes = std::mem::take(&mut *sess.notes.lock().unwrap());
     *sess.request.lock().unwrap() = prompt.clone();
-    let message = prompt_message(&notes, &prompt);
+    let mut message = prompt_message(&notes, &prompt);
     let agent = sess.tools_agent();
-    let mut stream = agent.prompt(message.clone()).history(history).max_turns(MAX_TURNS).stream();
     let mut st = TurnState::default();
+    // A reply cut off at the output limit goes on once, in parts; what was
+    // said before then joins the history with the rest of the turn.
+    let mut before: Vec<Message> = vec![];
     let outcome = loop {
-        tokio::select! {
-            _ = &mut cancel => break Outcome::Cancelled,
-            item = stream.next() => match item {
-                None => break Outcome::Ended,
-                Some(Ok(item)) => if let Some(resp) = st.handle(&sess, item) { break Outcome::Done(resp) },
-                Some(Err(e)) => break Outcome::Failed(e.to_string()),
+        let mut stream = agent.prompt(message.clone()).history(history.clone()).max_turns(MAX_TURNS).stream();
+        let outcome = loop {
+            tokio::select! {
+                _ = &mut cancel => break Outcome::Cancelled,
+                item = stream.next() => match item {
+                    None => break Outcome::Ended,
+                    Some(Ok(item)) => if let Some(resp) = st.handle(&sess, item) { break Outcome::Done(resp) },
+                    Some(Err(e)) => break Outcome::Failed(e.to_string()),
+                }
             }
+        };
+        // Dropping the stream ends whatever it was doing (a request, a command).
+        drop(stream);
+        match &outcome {
+            Outcome::Failed(e) if cut_off(e) && before.is_empty() => {
+                st.flush_text(&sess);
+                sess.sink.line(sess.id, "stdout", event(json!({ "type": "paw", "subtype": "cut_off" })));
+                let said = [message.clone(), Message::assistant(CUT_OFF_SAID)];
+                history.extend(said.iter().cloned());
+                before.extend(said);
+                message = Message::user(CUT_OFF_GO_ON);
+            }
+            _ => break outcome,
         }
     };
-    // Dropping the stream ends whatever it was doing (a request, a command).
-    drop(stream);
     // Approvals and questions still open belong to this turn.
     sess.pending.lock().unwrap().clear();
     sess.questions.lock().unwrap().clear();
@@ -1044,7 +1086,9 @@ async fn run_turn(sess: Arc<Session>, prompt: String, mut cancel: oneshot::Recei
     }
     let (is_error, note) = match &outcome {
         Outcome::Done(resp) => {
-            sess.history.lock().unwrap().extend(resp.messages().iter().cloned());
+            let mut h = sess.history.lock().unwrap();
+            h.extend(before.iter().cloned());
+            h.extend(resp.messages().iter().cloned());
             (false, None)
         }
         Outcome::Cancelled => (true, Some("(The user stopped this request before it finished. Some of its actions may have run.)")),
@@ -1052,6 +1096,7 @@ async fn run_turn(sess: Arc<Session>, prompt: String, mut cancel: oneshot::Recei
     };
     if let Some(note) = note {
         let mut h = sess.history.lock().unwrap();
+        h.extend(before.iter().cloned());
         h.push(message.clone());
         h.push(Message::assistant(note));
     }
@@ -1090,6 +1135,9 @@ fn friendly_error(cfg: &SessionConfig, e: &str) -> String {
     }
     if cfg.provider == "anthropic" && (lower.contains("401") || lower.contains("authentication") || lower.contains("invalid x-api-key")) {
         return format!("Anthropic didn't accept the key or sign-in — check it in Settings › Agents › Paw Agent.\n{e}");
+    }
+    if cut_off(e) {
+        return format!("{}'s reply ran past its output limit again, so nothing came of it. Ask for less at once (say, one file or one part at a time), or pick a model that can write longer replies with /model.\n{e}", cfg.model);
     }
     if cfg.provider == copilot::PROVIDER && (lower.contains("model_not_supported") || lower.contains("model is not supported")) {
         return format!("GitHub Copilot doesn't offer {} to this account — pick another with /model.\n{e}", cfg.model);

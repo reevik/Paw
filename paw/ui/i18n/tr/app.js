@@ -530,4 +530,5 @@ I18N.add("tr", {
   "There's no agent to send this to yet: connect a provider in Settings › Agents. (Your line is back in the prompt.)": "Bunu gönderecek bir ajan henüz yok: Ayarlar › Ajanlar bölümünde bir sağlayıcı bağlayın. (Satırınız istem alanına geri kondu.)",
   "Type a command… (no agent yet: connect a provider in Settings › Agents)": "Bir komut yazın… (henüz ajan yok: Ayarlar › Ajanlar bölümünde bir sağlayıcı bağlayın)",
   "Paw Agent is here now, with {model}: lines that aren't commands go to it ({mode} mode).": "Paw Agent artık burada, {model} ile: komut olmayan satırlar ona gider ({mode} modu).",
+  "\u2014 The reply ran past the model's output limit before it finished. Paw asked it to go on in smaller parts.": "— Yanıt, bitmeden modelin çıktı sınırını aştı. Paw ondan daha küçük parçalarla devam etmesini istedi.",
 });

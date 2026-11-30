@@ -812,3 +812,49 @@ fn a_fork_copies_the_conversation_under_a_new_id() {
     assert!(fork_conversation_in(&home, "aaaa1111", "0123abcd-9999", "bbbb2222").is_err(), "nothing to fork");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// ---------- a reply cut off at the output limit ----------
+
+/// A reply that ran past the output limit with nothing to show for it.
+fn cut_off_reply() -> Vec<E> {
+    let mut finish = rig_core::test_utils::mock_final(Default::default());
+    finish.reason = Some(rig_core::completion::FinishReason::Length);
+    vec![E::FinalResponse(finish)]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_off_reply_goes_on_in_parts() {
+    let dir = Tmp::new("cutoff");
+    let conv = new_conversation_id();
+    let mut h = Harness::start(config(&dir.0, "edits", &conv), script(vec![cut_off_reply(), say("Done, in two parts.")]));
+    h.send("write the visualizer");
+    let evs = h.until_result(|_| None).await;
+    let notes: Vec<Value> = lines_of(&evs, "paw").into_iter().filter(|v| v["subtype"] == "cut_off").collect();
+    assert_eq!(notes.len(), 1, "the tab hears that it was cut off: {evs:?}");
+    let r = result_of(&evs);
+    assert_eq!((r["is_error"].as_bool(), r["result"].as_str()), (Some(false), Some("Done, in two parts.")), "{evs:?}");
+    // The history keeps the request, what was cut off, and the nudge to go on in parts.
+    let sess = h.paw.get(h.id).unwrap();
+    let hist = serde_json::to_string(&*sess.history.lock().unwrap()).unwrap();
+    assert!(hist.contains("write the visualizer") && hist.contains("cut off before anything came of it") && hist.contains("in smaller pieces"), "{hist}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cut_off_twice_says_what_to_do() {
+    let dir = Tmp::new("cutoff2");
+    let conv = new_conversation_id();
+    let mut h = Harness::start(config(&dir.0, "edits", &conv), script(vec![cut_off_reply(), cut_off_reply()]));
+    h.send("write the visualizer");
+    let evs = h.until_result(|_| None).await;
+    assert_eq!(result_of(&evs)["is_error"], true);
+    let errs: Vec<&str> = evs.iter().filter_map(|e| match e { Ev::Raw("stderr", t) => Some(t.as_str()), _ => None }).collect();
+    assert!(errs.iter().any(|t| t.contains("ran past its output limit again") && t.contains("/model")), "{evs:?}");
+}
+
+#[test]
+fn claude_reply_limits() {
+    assert_eq!(anthropic_max_tokens("claude-opus-5-5"), 64_000);
+    assert_eq!(anthropic_max_tokens("claude-haiku-4-5"), 64_000);
+    assert_eq!(anthropic_max_tokens("claude-opus-4-1"), 32_000);
+    assert_eq!(anthropic_max_tokens("claude-3-5-haiku-latest"), 8_192);
+}

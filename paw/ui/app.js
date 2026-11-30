@@ -5279,6 +5279,11 @@ function onAgentOutput(l) {
     try { factoryRunNote(S, JSON.parse(l.text)); } catch {}
     return;
   }
+  // Paw Agent's reply ran past the model's output limit: it goes on in parts.
+  if (l.stream === "stdout" && l.text.startsWith('{"type":"paw","subtype":"cut_off"')) {
+    sys(S, tx("— The reply ran past the model's output limit before it finished. Paw asked it to go on in smaller parts."));
+    return;
+  }
   if (l.stream === "stdin") return; // echoed locally by sendToAgent
   if (l.stream === "system" && S.quietProcs?.has(l.id)) return; // approval restarts are silent
   // One-shot runs end every prompt; a clean exit is not news.

@@ -29,7 +29,6 @@ I18N.add("tr", {
   "Auto — decides routine actions itself, asks before risky ones": "Auto — rutin eylemlere kendisi karar verir, riskli olanlardan önce sorar",
   "Plan — read-only": "Plan — salt okunur",
   "Full — no confirmations": "Full — onay sorulmaz",
-  "For new tabs, on agents that support it (an agent without Auto starts at Edits). Change a tab with <code>/approval</code>.": "Destekleyen ajanlarda yeni sekmeler için (Auto'su olmayan bir ajan Edits ile başlar). Bir sekmede <code>/approval</code> ile değiştirin.",
   "Shell history": "Kabuk geçmişi",
   "commands": "komut",
   "Clear History…": "Geçmişi Temizle…",
@@ -346,4 +345,10 @@ I18N.add("tr", {
   "Paw looks on GitHub when it starts and every few hours, and asks you when there's a newer version. Paw › Check for Updates… looks now.": "Paw açılırken ve birkaç saatte bir GitHub'a bakar, daha yeni bir sürüm olduğunda size sorar. Paw › Güncellemeleri Denetle… hemen bakar.",
   "You skipped {version}.": "{version} sürümünü atladınız.",
   "Offer it again": "Yeniden öner",
+  // approval follows Settings' default
+  "For every tab, now too, unless you set one with <code>/approval</code> (an agent without Auto gets Edits). <code>/approval default</code> makes a tab follow this again.": "Her sekme için, açık olanlar da dahil; <code>/approval</code> ile kendine ait bir düzey verdikleriniz hariç (Auto'su olmayan bir ajan Edits alır). <code>/approval default</code> bir sekmeyi yeniden buna bağlar.",
+  "(conversation continues)": "(konuşma devam ediyor)",
+  "approval → {level} (Settings' default)": "onay → {level} (Ayarlar'daki varsayılan)",
+  "approval → {level} (Settings' default; it follows Settings now)": "onay → {level} (Ayarlar'daki varsayılan; artık Ayarlar'ı izliyor)",
+  "follow Settings' default": "Ayarlar'daki varsayılanı izle",
 });

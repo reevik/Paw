@@ -1305,6 +1305,25 @@ impl PawAgents {
     }
 
     /// The user allowed a program the sandbox blocked (in this session).
+    /// A new approval level for a running session (Settings' default, or
+    /// /approval): it applies from the next tool call, and the agent hears of
+    /// it with the next prompt. No restart, so work under way isn't cut off.
+    pub fn set_level(&self, id: u32, level: &str) -> Result<(), String> {
+        if !["ask", "edits", "auto", "plan", "full"].contains(&level) {
+            return Err(format!("“{level}” isn't an approval level"));
+        }
+        let sess = self.get(id).ok_or("This Paw Agent session has ended")?;
+        let mut now = sess.level.lock().unwrap();
+        if *now == level {
+            return Ok(());
+        }
+        *now = level.to_string();
+        drop(now);
+        sess.notes.lock().unwrap().push(format!("(The user changed the approval level. It is now {})", level_text(level)));
+        sess.save();
+        Ok(())
+    }
+
     pub fn sandbox_allow(&self, id: u32, program: &str) -> Result<(), String> {
         let sess = self.get(id).ok_or("This Paw Agent session has ended")?;
         let mut p = sess.sandbox.lock().unwrap();
@@ -1993,6 +2012,11 @@ pub async fn paw_agent_close(paw: tauri::State<'_, PawAgents>, id: u32) -> Resul
 #[tauri::command]
 pub async fn paw_agent_sandbox(paw: tauri::State<'_, PawAgents>, id: u32, program: String) -> Result<(), String> {
     paw.sandbox_allow(id, program.trim())
+}
+
+#[tauri::command]
+pub async fn paw_agent_level(paw: tauri::State<'_, PawAgents>, id: u32, level: String) -> Result<(), String> {
+    paw.set_level(id, level.trim())
 }
 
 #[tauri::command]

@@ -858,3 +858,35 @@ fn claude_reply_limits() {
     assert_eq!(anthropic_max_tokens("claude-opus-4-1"), 32_000);
     assert_eq!(anthropic_max_tokens("claude-3-5-haiku-latest"), 8_192);
 }
+
+// ---------- the approval level, changed while a session runs ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_level_applies_without_a_restart() {
+    let dir = Tmp::new("level");
+    let conv = new_conversation_id();
+    let mut h = Harness::start(
+        config(&dir.0, "ask", &conv),
+        script(vec![
+            call("c1", "shell", json!({ "command": "echo first" })),
+            say("ran it after you said yes"),
+            call("c2", "shell", json!({ "command": "echo second" })),
+            say("ran it on its own"),
+        ]),
+    );
+    // At ask, the command waits for the user.
+    h.send("run it");
+    let evs = h.until_result(|_| Some("allow")).await;
+    assert!(evs.iter().any(|e| matches!(e, Ev::Approval(_))), "ask asks: {evs:?}");
+    // Settings' default (or /approval) says full: the same session, no asking.
+    h.paw.set_level(h.id, "full").unwrap();
+    h.send("run the next one");
+    let evs = h.until_result(|_| panic!("full shouldn't ask")).await;
+    assert_eq!(result_of(&evs)["is_error"], false, "{evs:?}");
+    assert!(!evs.iter().any(|e| matches!(e, Ev::Approval(_))));
+    // The agent was told, with that prompt.
+    let sess = h.paw.get(h.id).unwrap();
+    let hist = serde_json::to_string(&*sess.history.lock().unwrap()).unwrap();
+    assert!(hist.contains("approval level. It is now full"), "{hist}");
+    assert!(h.paw.set_level(h.id, "everything").is_err(), "only real levels");
+}

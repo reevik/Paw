@@ -29,7 +29,6 @@ I18N.add("de", {
   "Auto — decides routine actions itself, asks before risky ones": "Auto — entscheidet Routineaktionen selbst, fragt vor riskanten",
   "Plan — read-only": "Plan — nur lesen",
   "Full — no confirmations": "Full — keine Rückfragen",
-  "For new tabs, on agents that support it (an agent without Auto starts at Edits). Change a tab with <code>/approval</code>.": "Für neue Tabs, bei Agents, die das unterstützen (ein Agent ohne Auto startet mit Edits). Ändere es in einem Tab mit <code>/approval</code>.",
   "Shell history": "Shell-Verlauf",
   "commands": "Befehle",
   "Clear History…": "Verlauf löschen…",
@@ -346,4 +345,10 @@ I18N.add("de", {
   "Paw looks on GitHub when it starts and every few hours, and asks you when there's a newer version. Paw › Check for Updates… looks now.": "Paw schaut beim Start und alle paar Stunden auf GitHub nach und fragt dich, wenn es eine neuere Version gibt. Paw › Nach Updates suchen… schaut sofort.",
   "You skipped {version}.": "Du hast {version} übersprungen.",
   "Offer it again": "Wieder anbieten",
+  // approval follows Settings' default
+  "For every tab, now too, unless you set one with <code>/approval</code> (an agent without Auto gets Edits). <code>/approval default</code> makes a tab follow this again.": "Für jeden Tab, auch die offenen, außer du hast einem mit <code>/approval</code> einen eigenen gegeben (ein Agent ohne Auto bekommt Edits). <code>/approval default</code> lässt einen Tab dem wieder folgen.",
+  "(conversation continues)": "(das Gespräch geht weiter)",
+  "approval → {level} (Settings' default)": "Freigabe → {level} (Standard aus den Einstellungen)",
+  "approval → {level} (Settings' default; it follows Settings now)": "Freigabe → {level} (Standard aus den Einstellungen; folgt jetzt den Einstellungen)",
+  "follow Settings' default": "dem Standard aus den Einstellungen folgen",
 });

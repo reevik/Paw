@@ -25,7 +25,7 @@ const tauriListen = window.__TAURI__.event.listen;
 const DAEMON_COMMANDS = new Set([
   "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
   "shell_open", "shell_run", "shell_write", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
-  "paw_agent_start", "paw_agent_send", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox",
+  "paw_agent_start", "paw_agent_send", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level",
   "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
@@ -1125,16 +1125,23 @@ async function slashCommand(S, line) {
         info(S, `<span class="dim">${tx("{name} has no approval levels set up. Add them in Settings › Agents › {name} › Approval levels.", { name: esc(S.agent.name) })}</span>`);
         return true;
       }
+      // /approval default: this tab follows Settings' default again.
+      if (arg === "default") {
+        S.approvalOwn = false;
+        await setTabApproval(S, defaultApproval(S.agent), tx("approval → {level} (Settings' default; it follows Settings now)", { level: defaultApproval(S.agent) }));
+        saveWorkspaceSoon();
+        return true;
+      }
       if (!arg || !levels.includes(arg)) {
         if (arg) sys(S, tx("✗ {name} doesn't support \"{arg}\"", { name: S.agent.name, arg }));
         info(S, levels.map((l) => (l === S.approval ? `<span class="ok">● ${l.padEnd(6)}</span>` : `<span class="dim">○</span> ${l.padEnd(6)}`) +
           ` <span class="dim">${esc(approvalText(S.agent, l))}</span>`).join("\n"));
         return true;
       }
-      S.approval = arg;
-      if (S.mode === "oneshot") sys(S, tx("approval → {level}", { level: arg }));
-      else await restart(S, tx("approval → {level} (conversation continues)", { level: arg }));
-      refresh(S);
+      // Its own level from now on: Settings' default no longer changes it.
+      S.approvalOwn = true;
+      await setTabApproval(S, arg, tx("approval → {level}", { level: arg }));
+      saveWorkspaceSoon();
       return true;
     }
     case "/restart":
@@ -1376,6 +1383,29 @@ const defaultApproval = (agent) => {
   const levels = agent ? approvalLevels(agent) : [];
   return l === "auto" && levels.length && !levels.includes("auto") && levels.includes("edits") ? "edits" : l;
 };
+/** Change a tab's approval level. Paw Agent takes it as it runs (no restart,
+ *  so work under way goes on); other agents restart, the conversation kept. */
+async function setTabApproval(S, level, note) {
+  if (S.approval === level) { if (note) sys(S, note); return; }
+  S.approval = level;
+  if (S.mode === "oneshot" || S.proc == null) { if (note) sys(S, note); }
+  else if (isPaw(S.agent)) {
+    try { await invoke("paw_agent_level", { id: S.proc, level }); if (note) sys(S, note); }
+    catch { await restart(S, note ? `${note} ${tx("(conversation continues)")}` : null, { resume: true }); }
+  } else await restart(S, note ? `${note} ${tx("(conversation continues)")}` : null);
+  refresh(S);
+}
+
+/** Settings' default changed: tabs that didn't choose their own level follow it. */
+function followDefaultApproval() {
+  for (const S of sessions.values()) {
+    if (S.approvalOwn || S.nodeOf || !hasLevels(S.agent) || !approvalLevels(S.agent).length) continue;
+    const level = defaultApproval(S.agent);
+    if (S.approval !== level) setTabApproval(S, level, tx("approval → {level} (Settings' default)", { level }));
+  }
+  saveWorkspaceSoon();
+}
+
 /** Old workspaces stored Claude's mode names. */
 const approvalFromLegacy = (perm) =>
   ({ acceptEdits: "edits", auto: "auto", plan: "plan", bypassPermissions: "full", default: "ask", manual: "ask" })[perm] ?? null;
@@ -1644,7 +1674,7 @@ function slashSpecs(S) {
     { cmd: "/ask", usage: "<text>", desc: tx("send to {name}, even if it looks like a command", { name }), args: () => ({ free: tx("your message to {name}", { name }) }) },
     { cmd: "/model", usage: "[model]", desc: tx("show the models, or switch to one (conversation continues)"), args: (w) => (w.length ? {} : models()) },
     ...(CLI_AGENTS ? [{ cmd: "/agent", usage: "[id]", desc: tx("switch the agent in this tab"), args: (w) => (w.length ? {} : { options: settings.agents.map((a) => opt(a.id, a.name)) }) }] : []),
-    ...(levels.length && hasLevels(S.agent) ? [{ cmd: "/approval", usage: "[level]", desc: tx("how much {name} may do on its own", { name }), args: (w) => (w.length ? {} : { options: levels.map((l) => opt(l)) }) }] : []),
+    ...(levels.length && hasLevels(S.agent) ? [{ cmd: "/approval", usage: "[level]", desc: tx("how much {name} may do on its own", { name }), args: (w) => (w.length ? {} : { options: [...levels.map((l) => opt(l)), opt("default", tx("follow Settings' default"))] }) }] : []),
     { cmd: "/restart", desc: tx("restart the agent (conversation continues)") },
     { cmd: "/stop", desc: tx("stop the agent or running command") },
     { cmd: "/new", usage: "[model]", desc: tx("open a new tab with a new conversation"), args: (w) => (w.length ? {} : models()) },
@@ -2739,6 +2769,7 @@ function tabSnapshot(S) {
       cwd: S.cwd,
       model: S.model,
       approval: S.approval,
+      approvalOwn: S.approvalOwn || undefined,
       inputMode: S.inputMode,
       session: S.agent.continuity === "session" ? S.session ?? null : null,
       turns: (S.turns ?? []).filter((t) => !t.open).slice(-40)
@@ -2935,7 +2966,8 @@ async function restoreTab(t, note = null) {
   const model = !isPaw(agent) ? t.model ?? defaultModel(agent) : fromCli ? defaultPawModel() : savedModel(t.model);
   const S = {
     sid: nextSid++, pawId, agent: structuredClone(agent), mode: sessionMode(agent), cwd,
-    model, approval: t.approval ?? approvalFromLegacy(t.perm) ?? defaultApproval(agent),
+    // A level the tab chose stays; the rest follow Settings' default.
+    model, approval: t.approvalOwn ? t.approval ?? defaultApproval(agent) : defaultApproval(agent), approvalOwn: !!t.approvalOwn,
     proc: null, info: null, lines: (t.lines ?? []).slice(-WS_LINES), busy: false,
     history: t.history ?? [], histIdx: (t.history ?? []).length, draft: "", unread: 0,
     shell: null, shellBusy: false, inputMode: t.inputMode || settings.general.input_mode || "auto",
@@ -2978,6 +3010,8 @@ async function restoreTab(t, note = null) {
     S.working = live.working && (procAlive.paw ? !!procAlive.working || live.busy : true);
     S.turnStarted = live.turnStarted;
     S.dseq = live.dseq;
+    // Its level may differ now (Settings' default changed meanwhile): the agent takes the tab's.
+    if (procAlive.paw) invoke("paw_agent_level", { id: S.proc, level: S.approval }).catch(() => {});
   }
   if (attach?.shells?.includes(live.shell)) {
     S.shell = live.shell;
@@ -3137,7 +3171,7 @@ async function decideApproval(S, card, choice) {
     }
   } else {
     if (!card.target) return;
-    if (choice === "always") S.approval = card.target;
+    if (choice === "always") { S.approval = card.target; S.approvalOwn = true; }
     else { S.levelOverride = card.target; S.onceTurn = true; }
   }
   card.state = choice;
@@ -5372,7 +5406,9 @@ listen("agent:status", ({ payload: pinfo }) => {
 
 listen("settings:changed", ({ payload }) => {
   const limit = settings?.general?.max_sessions;
+  const approvalWas = settings?.general?.approval;
   settings = payload;
+  if ((payload.general?.approval || "edits") !== (approvalWas || "edits")) followDefaultApproval();
   // Another language: the window loads again in it (tabs come back as after a restart).
   if (I18N.pick(payload.general?.language) !== I18N.lang) {
     I18N.remember(payload.general?.language);

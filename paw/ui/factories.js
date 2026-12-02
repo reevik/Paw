@@ -1914,6 +1914,10 @@ async function loadNodeSession(T) {
   convs.forEach((lines, i) => {
     if (convs.length > 1) sys(T, tx("— round {n} —", { n: i + 1 }));
     for (const text of lines) {
+      if (text.startsWith('{"type":"paw","subtype":"compacted"')) {
+        sys(T, tx("— The conversation got long, so Paw summarized its earlier part. The recent turns stay as they were; later requests send the summary instead of the whole history."));
+        continue;
+      }
       // The prompts it got show as yours do; the rest as the agent's events.
       const prompt = text.startsWith('{"type":"user"') && !text.includes('"tool_result"');
       pushLine(T, { stream: prompt ? "stdin" : "stdout", text, ts: Date.now() });

@@ -84,6 +84,7 @@ fn config(dir: &Path, approval: &str, conversation: &str) -> SessionConfig {
         ask: false,
         shared: None,
         sandbox: None,
+        compact_at: None,
     }
 }
 
@@ -952,4 +953,161 @@ async fn prompts_are_cached_wherever_the_provider_needs_asking() {
     assert!(body.is_some(), "Ollama still gets its request");
     let body = request_body(|base| caching_agent(make_model("my-llm", "some-model", &base, key()).unwrap())).await;
     assert!(body.is_some(), "an added provider still gets its request");
+}
+
+// ---------- compaction ----------
+
+/// A reply that reports its context (input and output tokens).
+fn say_used(text: &str, input: u64) -> Vec<E> {
+    vec![E::text(text), E::final_response(used(input, 20))]
+}
+fn used(input: u64, output: u64) -> rig_core::completion::Usage {
+    let mut usage = rig_core::completion::Usage::default();
+    usage.input_tokens = Some(input);
+    usage.output_tokens = Some(output);
+    usage
+}
+
+fn compactions(evs: &[Ev]) -> Vec<Value> {
+    lines_of(evs, "paw").into_iter().filter(|v| v["subtype"] == "compacted").collect()
+}
+
+fn request_text(req: &rig_core::completion::CompletionRequest) -> String {
+    serde_json::to_string(&req.chat_history).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_conversation_is_compacted_to_a_summary_and_the_last_turns() {
+    let dir = Tmp::new("compact");
+    let conv = new_conversation_id();
+    let mut cfg = config(&dir.0, "edits", &conv);
+    cfg.compact_at = Some(1_000);
+    let model = script(vec![
+        say("First answer."),
+        say("Second answer."),
+        // The third reply thinks, and its call reports a context past the threshold.
+        vec![E::reasoning("thinking hard about it"), E::text("Third answer."), E::final_response(used(1_200, 30))],
+        // The fourth prompt: first the summary, then the reply.
+        say("<summary>The user asked about the parser; it was answered.</summary>"),
+        say("Fourth answer."),
+        say("Fifth answer."),
+    ]);
+    let mut h = Harness::start(cfg, model.clone());
+    for (q, n) in [("first question", 2), ("second question", 4), ("third question", 6)] {
+        h.send(q);
+        let evs = h.until_result(|_| None).await;
+        assert!(compactions(&evs).is_empty(), "below the threshold until the third reply: {evs:?}");
+        assert_eq!(h.paw.get(h.id).unwrap().history_len(), n);
+    }
+    let sess = h.paw.get(h.id).unwrap();
+    assert!(serde_json::to_string(&*sess.history.lock().unwrap()).unwrap().contains("thinking hard"));
+
+    // Past the threshold: the next prompt compacts first, then runs as usual.
+    h.send("fourth question");
+    let evs = h.until_result(|_| None).await;
+    let c = compactions(&evs);
+    assert_eq!(c.len(), 1, "the tab hears about it once: {evs:?}");
+    assert_eq!((c[0]["context_tokens"].as_u64(), c[0]["summarized_messages"].as_u64(), c[0]["kept_messages"].as_u64()), (Some(1_230), Some(2), Some(4)));
+    let r = result_of(&evs);
+    assert_eq!((r["subtype"].as_str(), r["result"].as_str()), (Some("success"), Some("Fourth answer.")), "{evs:?}");
+    assert_eq!(r["num_turns"], 2, "the summary call counts toward the prompt");
+
+    // The summary was written from a transcript of the older part only.
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 5);
+    let summarize = request_text(&reqs[3]);
+    assert!(summarize.contains("<transcript>") && summarize.contains("first question") && summarize.contains("First answer."), "{summarize}");
+    assert!(!summarize.contains("second question"), "the kept turns aren't summarized: {summarize}");
+    assert!(reqs[3].tools.is_empty(), "the summarizer has no tools");
+
+    // Afterwards: the summary, its reply, the last two turns (without their thinking) and the new one.
+    let hist = sess.history.lock().unwrap().clone();
+    assert_eq!(hist.len(), 8, "{hist:#?}");
+    assert!(compact::is_summary(&hist[0]) && compact::is_ack(&hist[1]));
+    let text = serde_json::to_string(&hist).unwrap();
+    assert!(text.contains("about the parser") && text.contains("second question") && text.contains("Third answer.") && text.contains("fourth question"));
+    assert!(!text.contains("first question") && !text.contains("thinking hard"), "{text}");
+    // …which is what the model was sent with the fourth prompt.
+    let sent = &reqs[4];
+    assert_eq!(sent.chat_history.len(), 8, "system prompt, summary and reply, two kept turns and the prompt");
+    assert!(request_text(sent).contains("about the parser") && !request_text(sent).contains("first question"));
+
+    // The next prompt sends the same start again (the cache stays warm) and doesn't compact again.
+    h.send("fifth question");
+    let evs = h.until_result(|_| None).await;
+    assert!(compactions(&evs).is_empty(), "{evs:?}");
+    let reqs = model.requests();
+    let (a, b) = (&reqs[4].chat_history, &reqs[5].chat_history);
+    assert_eq!(serde_json::to_string(&a[..a.len() - 1]).unwrap(), serde_json::to_string(&b[..a.len() - 1]).unwrap(), "a stable prefix");
+    assert_eq!(sess.history_len(), 10);
+
+    // Read back, the conversation is whole, with a mark where the summary went in.
+    let path = dir.0.join(".paw-history").join(format!("{conv}.json"));
+    let lines: Vec<Value> = conversation_lines(&path).iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let all = serde_json::to_string(&lines).unwrap();
+    assert!(all.contains("first question") && all.contains("fifth question") && !all.contains("about the parser"), "{all}");
+    let mark = lines.iter().position(|v| v["subtype"] == "compacted").expect("a compaction mark");
+    let at = |q: &str| lines.iter().position(|v| v.to_string().contains(q)).unwrap();
+    assert!(at("first question") < mark && mark < at("second question"), "the mark sits between what was summarized and what was kept");
+    assert_eq!(all.matches("second question").count(), 1, "kept turns show once");
+
+    // A restart continues from the compacted conversation.
+    let h2 = Harness::start(config(&dir.0, "edits", &conv), script(vec![]));
+    assert_eq!(h2.paw.get(h2.id).unwrap().history_len(), 10);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_summary_leaves_the_conversation_and_the_prompt_runs() {
+    let dir = Tmp::new("compactfail");
+    let conv = new_conversation_id();
+    let mut cfg = config(&dir.0, "edits", &conv);
+    cfg.compact_at = Some(1_000);
+    let model = script(vec![say_used("Long answer.", 5_000), fail("overloaded"), say("Still answered.")]);
+    let mut h = Harness::start(cfg, model.clone());
+    h.send("first question");
+    h.until_result(|_| None).await;
+    h.send("second question");
+    let evs = h.until_result(|_| None).await;
+    assert!(compactions(&evs).is_empty(), "{evs:?}");
+    let r = result_of(&evs);
+    assert_eq!((r["is_error"].as_bool(), r["result"].as_str()), (Some(false), Some("Still answered.")), "{evs:?}");
+    let sess = h.paw.get(h.id).unwrap();
+    assert_eq!(sess.history_len(), 4, "the whole conversation, as it was");
+    assert!(!compact::is_summary(&sess.history.lock().unwrap()[0]));
+}
+
+#[test]
+fn compaction_keeps_whole_turns_within_budget() {
+    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+    let shell = ToolName::new("shell").unwrap();
+    let call = ToolCall::new(CallId::from_wire("c1"), ToolFunction::new(shell.clone(), json!({ "command": "ls" })));
+    let big = "x".repeat(40_000);
+    let history = vec![
+        Message::user("ancient question"),
+        Message::assistant("ancient answer"),
+        Message::user("old question"),
+        Message::assistant("old answer"),
+        Message::user("list the files"),
+        Message::Assistant(rig_core::message::AssistantMessage::new(vec![AssistantContent::ToolCall(call)])),
+        Message::tool_result(CallId::from_wire("c1"), shell, big.clone()),
+        Message::assistant("done"),
+    ];
+    // The tool round belongs to its turn: a split never lands inside it.
+    assert_eq!(compact::split(&history, 100_000), Some(2), "the last two turns fit; the one before them is summarized");
+    // Two turns in all: the last one stays, so there's something to summarize.
+    assert_eq!(compact::split(&history[2..], 100_000), Some(2));
+    // A last turn bigger than the budget: everything is summarized.
+    assert_eq!(compact::split(&history, 1_000), Some(history.len()));
+    // Nothing new since the last summary: nothing to do.
+    let after = compact::compacted("S", &[]);
+    assert_eq!(compact::split(&after, 1_000), None);
+    // The transcript shortens tool output and folds an earlier summary in.
+    let mut again = after.clone();
+    again.extend(history.clone());
+    let t = compact::transcript(&again);
+    assert!(t.starts_with(compact::SUMMARY_HEAD) && !t.contains(compact::SUMMARY_ACK), "{t}");
+    assert!(t.contains("[Assistant called shell]") && t.contains("more bytes") && t.len() < 10_000);
+    assert_eq!(compact::summary_of("Sure. <summary>\n kept \n</summary>").as_deref(), Some("kept"));
+    assert_eq!(compact::summary_of("no tags").as_deref(), Some("no tags"));
+    assert_eq!(compact::summary_of("<summary> </summary>"), None);
 }

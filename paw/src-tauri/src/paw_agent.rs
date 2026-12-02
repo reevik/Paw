@@ -5,7 +5,8 @@
 //! ChatGPT, OpenRouter, Ollama or a provider the user added), a system
 //! prompt, the tools (read, write, edit, search, list, shell) working in the
 //! tab's folder, and the conversation so far, which is saved after every
-//! prompt so a restarted Paw continues it.
+//! prompt so a restarted Paw continues it. A conversation that got long is
+//! compacted: its older part becomes a summary (see `compact`).
 //!
 //! The session talks to the UI with the same events an agent process uses:
 //! `agent:status` (an `AgentInfo`) and `agent:output` lines whose text is a
@@ -366,6 +367,9 @@ pub struct SessionConfig {
     pub shared: Option<PathBuf>,
     /// Its sandbox, when it has one (the session's own copy changes as the user allows more).
     pub sandbox: Option<sandbox::Policy>,
+    /// Compact the conversation once a model call's context reached this
+    /// many tokens; None: the provider's default (`compact_threshold`).
+    pub compact_at: Option<u64>,
 }
 
 impl SessionConfig {
@@ -384,6 +388,12 @@ pub struct Session {
     /// The prompt being worked on (auto mode's reviewer sees it).
     request: Mutex<String>,
     history: Mutex<Vec<Message>>,
+    /// What compaction summarized away: shown when the conversation is
+    /// read back, never sent again.
+    earlier: Mutex<Vec<Message>>,
+    /// The context of the last prompt's last model call (input and output
+    /// tokens); 0 when not known yet.
+    context: AtomicU64,
     /// Terminal output shared since the last prompt; it goes in front of the next one.
     notes: Mutex<Vec<String>>,
     pending: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
@@ -411,13 +421,18 @@ struct SavedConversation {
     /// Shared terminal output the agent hasn't seen yet.
     #[serde(default)]
     notes: Vec<String>,
+    /// The part compaction summarized (`messages` starts with the summary).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Message>,
 }
 
-fn load_history(path: &Path) -> (Vec<Message>, Vec<String>) {
+/// A saved conversation: its messages, the shared output not seen yet, and
+/// what compaction summarized away.
+fn load_history(path: &Path) -> (Vec<Message>, Vec<String>, Vec<Message>) {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str::<SavedConversation>(&t).ok())
-        .map(|c| (c.messages, c.notes))
+        .map(|c| (c.messages, c.notes, c.earlier))
         .unwrap_or_default()
 }
 
@@ -464,6 +479,7 @@ impl Session {
             cwd: self.cfg.cwd.display().to_string(),
             messages: self.history.lock().unwrap().clone(),
             notes: self.notes.lock().unwrap().clone(),
+            earlier: self.earlier.lock().unwrap().clone(),
         };
         let Ok(bytes) = serde_json::to_vec(&saved) else { return };
         if let Some(dir) = path.parent() {
@@ -935,6 +951,8 @@ struct TurnState {
     /// The part of the input read from the provider's cache, and written to it.
     cache_read: u64,
     cache_write: u64,
+    /// The last model call's context: its input and output tokens.
+    context: u64,
 }
 
 impl TurnState {
@@ -1008,6 +1026,7 @@ impl TurnState {
                 self.output_tokens += call.usage.output_tokens.unwrap_or(0);
                 self.cache_read += call.usage.cached_input_tokens.unwrap_or(0);
                 self.cache_write += call.usage.cache_creation_input_tokens.unwrap_or(0);
+                self.context = call.usage.input_tokens.unwrap_or(0) + call.usage.output_tokens.unwrap_or(0);
                 // The running total, for the live count in the tab's working line.
                 sess.sink.line(
                     sess.id,
@@ -1040,6 +1059,96 @@ impl TurnState {
 fn prompt_caching() -> rig_core::completion::GenerationOptions {
     use rig_core::completion::{CacheRetention, GenerationOptions, OnUnsupported};
     GenerationOptions::default().cache(CacheRetention::Short).on_unsupported(OnUnsupported::Ignore)
+}
+
+/// When a tab's conversation is compacted: once a model call's context
+/// reached this many tokens. Well under the context windows (Claude's 200K
+/// to 1M, Copilot's models from 64K, the 32K Paw asks of Ollama), and early
+/// enough that a long tab stays cheap: every call sends the whole context.
+fn compact_threshold(cfg: &SessionConfig) -> u64 {
+    if let Some(n) = cfg.compact_at {
+        return n;
+    }
+    match cfg.provider.as_str() {
+        "ollama" => OLLAMA_NUM_CTX as u64 * 3 / 4,
+        copilot::PROVIDER => 64_000,
+        _ => 100_000,
+    }
+}
+
+/// How long the summary of a compaction may take.
+const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+impl Session {
+    /// Compact the conversation when the last prompt's context reached the
+    /// threshold: the older part becomes a summary written by the tab's
+    /// model, the last turns stay. The summary call counts toward `st`.
+    /// Whether it compacted (a failed summary leaves the conversation as it was).
+    async fn compact(&self, st: &mut TurnState) -> bool {
+        use futures::StreamExt;
+        let at = compact_threshold(&self.cfg);
+        let history = self.history.lock().unwrap().clone();
+        // Not known after a restart: estimated from the conversation itself.
+        let size = match self.context.load(Ordering::Relaxed) {
+            0 => compact::estimate(&history),
+            n => n,
+        };
+        if size < at {
+            return false;
+        }
+        // The kept turns take a quarter of the threshold at most.
+        let Some(split) = compact::split(&history, at / 4) else { return false };
+        let (older, kept) = history.split_at(split);
+        let question = format!("<transcript>\n{}</transcript>\n\n{}", compact::transcript(older), compact::SUMMARIZE);
+        let mut b = AgentBuilder::new(self.model.clone()).name("Paw compaction").preamble(compact::SUMMARIZER).options(prompt_caching());
+        match self.cfg.provider.as_str() {
+            "anthropic" => b = b.max_tokens(16_000),
+            "ollama" => {
+                use rig_core::providers::ollama::extension::{KeepAlive, OllamaOptions};
+                b = b.provider_option(OllamaOptions::default().num_ctx(OLLAMA_NUM_CTX).keep_alive(KeepAlive::duration("30m")));
+            }
+            _ => {}
+        }
+        let agent = b.build();
+        let run = async {
+            let mut stream = agent.prompt(question).max_turns(1).stream();
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(MultiTurnStreamItem::FinalResponse(r)) => return Some(r.output()),
+                    // Its tokens are part of the prompt's (and its running count).
+                    Ok(call @ MultiTurnStreamItem::CompletionCall(_)) => {
+                        st.handle(self, call);
+                    }
+                    Err(_) => return None,
+                    _ => {}
+                }
+            }
+            None
+        };
+        let reply = tokio::time::timeout(COMPACT_TIMEOUT, run).await.ok().flatten();
+        st.context = 0;
+        let Some(summary) = reply.as_deref().and_then(compact::summary_of) else { return false };
+        let new = compact::compacted(&summary, kept);
+        let after = compact::estimate(&new);
+        *self.history.lock().unwrap() = new;
+        // Read back later with a mark where each summary went in.
+        self.earlier.lock().unwrap().extend(older.iter().filter(|m| !compact::is_ack(m)).cloned());
+        self.context.store(0, Ordering::Relaxed);
+        self.save();
+        self.sink.line(
+            self.id,
+            "stdout",
+            event(json!({
+                "type": "paw",
+                "subtype": "compacted",
+                "context_tokens": size,
+                "estimated_tokens": after,
+                "summarized_messages": older.len(),
+                "kept_messages": kept.len(),
+            })),
+        );
+        true
+    }
 }
 
 /// How long a Claude reply may be. Replies are streamed, so a large limit is
@@ -1079,10 +1188,23 @@ async fn run_turn(sess: Arc<Session>, prompt: String, mut cancel: oneshot::Recei
     let mut message = prompt_message(&notes, &prompt);
     let agent = sess.tools_agent();
     let mut st = TurnState::default();
+    // A long conversation is compacted before it's sent again.
+    let stopped = tokio::select! {
+        _ = &mut cancel => true,
+        compacted = sess.compact(&mut st) => {
+            if compacted {
+                history = sess.history.lock().unwrap().clone();
+            }
+            false
+        }
+    };
     // A reply cut off at the output limit goes on once, in parts; what was
     // said before then joins the history with the rest of the turn.
     let mut before: Vec<Message> = vec![];
     let outcome = loop {
+        if stopped {
+            break Outcome::Cancelled;
+        }
         let mut stream = agent.prompt(message.clone()).history(history.clone()).max_turns(MAX_TURNS).stream();
         let outcome = loop {
             tokio::select! {
@@ -1129,6 +1251,9 @@ async fn run_turn(sess: Arc<Session>, prompt: String, mut cancel: oneshot::Recei
         h.extend(before.iter().cloned());
         h.push(message.clone());
         h.push(Message::assistant(note));
+    }
+    if st.context > 0 {
+        sess.context.store(st.context, Ordering::Relaxed);
     }
     sess.save();
     if let Outcome::Failed(e) = &outcome {
@@ -1224,7 +1349,7 @@ impl PawAgents {
         for o in old {
             self.close(o);
         }
-        let (history, notes) = cfg.history_path.as_deref().map(load_history).unwrap_or_default();
+        let (history, notes, earlier) = cfg.history_path.as_deref().map(load_history).unwrap_or_default();
         let info = AgentInfo {
             id,
             name: cfg.name.clone(),
@@ -1242,6 +1367,8 @@ impl PawAgents {
             rules: Mutex::new(cfg.allow_rules.clone()),
             request: Mutex::default(),
             history: Mutex::new(history),
+            earlier: Mutex::new(earlier),
+            context: AtomicU64::new(0),
             notes: Mutex::new(notes),
             pending: Mutex::default(),
             questions: Mutex::default(),
@@ -1395,9 +1522,16 @@ impl PawAgents {
 /// A saved conversation as the `agent:output` lines a tab shows (the same
 /// stream-json events a live session sends), for reading a finished one.
 pub fn conversation_lines(path: &Path) -> Vec<String> {
-    let (messages, _) = load_history(path);
+    let (messages, _, earlier) = load_history(path);
     let mut out = vec![];
-    for m in messages {
+    for m in earlier.into_iter().chain(messages) {
+        if compact::is_ack(&m) {
+            continue;
+        }
+        if compact::is_summary(&m) {
+            out.push(event(json!({ "type": "paw", "subtype": "compacted" })));
+            continue;
+        }
         match m {
             Message::User { content } => {
                 for c in content {
@@ -2001,6 +2135,7 @@ pub async fn paw_agent_start(
         ask: opts.ask,
         shared: opts.shared,
         sandbox,
+        compact_at: None,
     };
     let id = procs.alloc_id();
     let sink: Arc<dyn Sink> = Arc::new(TauriSink { app, seq: Mutex::default() });
@@ -2266,6 +2401,7 @@ pub async fn paw_openrouter_cancel_sign_in() -> Result<(), String> {
 }
 
 pub mod auto;
+pub mod compact;
 pub mod sandbox;
 pub mod chatgpt;
 pub mod claude;

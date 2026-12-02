@@ -5320,6 +5320,11 @@ function onAgentOutput(l) {
     sys(S, tx("— The reply ran past the model's output limit before it finished. Paw asked it to go on in smaller parts."));
     return;
   }
+  // Paw Agent's conversation got long: its earlier part became a summary.
+  if (l.stream === "stdout" && l.text.startsWith('{"type":"paw","subtype":"compacted"')) {
+    sys(S, tx("— The conversation got long, so Paw summarized its earlier part. The recent turns stay as they were; later requests send the summary instead of the whole history."));
+    return;
+  }
   if (l.stream === "stdin") return; // echoed locally by sendToAgent
   if (l.stream === "system" && S.quietProcs?.has(l.id)) return; // approval restarts are silent
   // One-shot runs end every prompt; a clean exit is not news.

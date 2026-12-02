@@ -631,7 +631,8 @@ function renderFactoryView(S, host) {
   // node are shown; another tab, run or node is drawn even if a box kept focus
   // (a click on the sidebar or the run picker doesn't always move it).
   const shown = ["factory", S.sid, S.factory.id, S.factory.run ?? "", plan?.selected ?? ""].join("|");
-  if (host.dataset.shown === shown && host.contains(document.activeElement) && document.activeElement.matches("input, textarea")) return;
+  const typing = host.contains(document.activeElement) && document.activeElement.matches("input, textarea");
+  if (host.dataset.shown === shown && (typing || pickingRun(host))) return;
   host.dataset.shown = shown;
   // Keep where the graph was scrolled.
   const old = host.querySelector(".fa-graph");
@@ -1831,6 +1832,42 @@ function factoryChange(S, e, P) {
   saveWorkspaceSoon();
   withPane(P, renderTaskView);
   return true;
+}
+
+// ---------- the run picker ----------
+// Runs going report many times a second, and each report redraws the board.
+// A redraw replaces the picker, and what you choose in the old one (open as a
+// macOS menu) is lost: the view stayed on the run it showed. While the picker
+// is open the board waits (the time limit in case closing it goes unseen).
+const PICK_HOLD_MS = 20000;
+const pickingRun = (host) => !!host.dataset.picking && Date.now() - Number(host.dataset.picking) < PICK_HOLD_MS;
+function pickerHost(el) {
+  const sel = el?.closest?.("select[data-fact=pick]");
+  if (!sel) return null;
+  for (const P of panes.values()) {
+    const host = withPane(P, () => $("task-view"));
+    if (host?.contains(sel)) return host;
+  }
+  return null;
+}
+document.addEventListener("pointerdown", (e) => {
+  const host = pickerHost(e.target);
+  // A click anywhere else ends any hold.
+  for (const P of panes.values()) {
+    const h = withPane(P, () => $("task-view"));
+    if (h && h !== host && h.dataset.picking) { delete h.dataset.picking; withPane(P, renderTaskView); }
+  }
+  if (host) host.dataset.picking = String(Date.now());
+}, true);
+document.addEventListener("focusin", (e) => { const host = pickerHost(e.target); if (host) host.dataset.picking = String(Date.now()); });
+for (const ev of ["change", "focusout"]) {
+  document.addEventListener(ev, (e) => {
+    const host = pickerHost(e.target);
+    if (!host?.dataset.picking) return;
+    delete host.dataset.picking;
+    // Closed without a choice: catch up with what happened meanwhile.
+    if (ev === "focusout") for (const P of panes.values()) if (withPane(P, () => $("task-view")) === host) withPane(P, renderTaskView);
+  }, true);
 }
 
 // ---------- a node's session in a tab ----------

@@ -531,4 +531,5 @@ I18N.add("de", {
   "Type a command… (no agent yet: connect a provider in Settings › Agents)": "Befehl eingeben… (noch kein Agent: verbinde einen Anbieter in Einstellungen › Agenten)",
   "Paw Agent is here now, with {model}: lines that aren't commands go to it ({mode} mode).": "Paw Agent ist jetzt da, mit {model}: Zeilen, die keine Befehle sind, gehen an ihn (Modus {mode}).",
   "\u2014 The reply ran past the model's output limit before it finished. Paw asked it to go on in smaller parts.": "— Die Antwort hat das Ausgabelimit des Modells überschritten, bevor sie fertig war. Paw hat es gebeten, in kleineren Teilen weiterzumachen.",
+  "{pct}% cached": "{pct} % aus dem Cache",
 });

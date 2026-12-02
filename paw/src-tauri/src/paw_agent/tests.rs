@@ -890,3 +890,66 @@ async fn a_new_level_applies_without_a_restart() {
     assert!(hist.contains("approval level. It is now full"), "{hist}");
     assert!(h.paw.set_level(h.id, "everything").is_err(), "only real levels");
 }
+
+// ---------- prompt caching on the wire ----------
+
+/// One request's body, as a fake server got it (it answers 401).
+async fn request_body(send: impl FnOnce(String) -> rig_agent::Agent) -> Option<Value> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.ok()?;
+        let mut got = Vec::new();
+        let mut buf = vec![0u8; 65536];
+        loop {
+            let n = sock.read(&mut buf).await.ok()?;
+            got.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&got).to_lowercase();
+            let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                let len = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok());
+                len.is_some_and(|len| body.len() >= len)
+            });
+            if n == 0 || complete {
+                break;
+            }
+        }
+        let body = r#"{"error":{"type":"authentication_error","message":"test"}}"#;
+        let resp = format!("HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        let _ = sock.write_all(resp.as_bytes()).await;
+        let text = String::from_utf8_lossy(&got).into_owned();
+        serde_json::from_str::<Value>(text.split_once("\r\n\r\n")?.1).ok()
+    });
+    let agent = send(format!("http://{addr}"));
+    let _ = tokio::time::timeout(Duration::from_secs(10), agent.prompt("hi")).await;
+    tokio::time::timeout(Duration::from_secs(2), server).await.ok()?.ok()?
+}
+
+fn caching_agent(model: rig_core::driver::DynModel<rig_core::operation::Completion>) -> rig_agent::Agent {
+    rig_agent::AgentBuilder::new(model).preamble("You are Paw Agent.").options(prompt_caching()).max_tokens(64).build()
+}
+
+fn openrouter_at(base: &str, model: &str) -> rig_core::driver::DynModel<rig_core::operation::Completion> {
+    use rig_core::providers::openai::{wire::OPENROUTER, OpenAIConfig};
+    OpenAIConfig::with_key(&OPENROUTER, "k").with_base_url(base).client().completion(model).into()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prompts_are_cached_wherever_the_provider_needs_asking() {
+    let key = || Some(keys::Credential { secret: keys::Secret::ApiKey("k".into()), base_url: None, source: "test".into() });
+    // Claude, directly: the cache marker goes along.
+    let body = request_body(|base| caching_agent(make_model("anthropic", "claude-opus-5-5", &base, key()).unwrap())).await.expect("Anthropic got a request");
+    assert_eq!(body["cache_control"], json!({ "type": "ephemeral" }), "{body}");
+    assert_eq!(body["max_tokens"], 64, "the reply limit stays");
+    // Claude through OpenRouter: the same.
+    let body = request_body(|base| caching_agent(openrouter_at(&base, "anthropic/claude-sonnet-5-5"))).await.expect("OpenRouter got a request");
+    assert_eq!(body["cache_control"], json!({ "type": "ephemeral" }), "{body}");
+    // OpenAI through OpenRouter caches by itself: nothing extra.
+    let body = request_body(|base| caching_agent(openrouter_at(&base, "openai/gpt-5"))).await.expect("OpenRouter got a request");
+    assert!(body.get("cache_control").is_none(), "{body}");
+    // Ollama and an added provider: the request still goes (nothing fails for want of caching).
+    let body = request_body(|base| caching_agent(make_model("ollama", "gemma4:latest", &base, None).unwrap())).await;
+    assert!(body.is_some(), "Ollama still gets its request");
+    let body = request_body(|base| caching_agent(make_model("my-llm", "some-model", &base, key()).unwrap())).await;
+    assert!(body.is_some(), "an added provider still gets its request");
+}

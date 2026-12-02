@@ -5107,7 +5107,7 @@ let spinFrame = 0;
 function usageOf(u) {
   if (!u) return null;
   const input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
-  return { input, output: u.output_tokens ?? 0 };
+  return { input, output: u.output_tokens ?? 0, cached: u.cache_read_input_tokens ?? 0 };
 }
 const fmtTokens = (n) => (n < 1000 ? String(n) : n < 999_500 ? `${(n / 1000).toFixed(n < 9_950 ? 1 : 0)}k` : `${(n / 1e6).toFixed(n < 9_950_000 ? 1 : 0)}M`);
 
@@ -5125,9 +5125,9 @@ function trackUsage(S, text) {
       if (!u) return;
       // One reply comes as several events with the same id and usage: count it once.
       (S.msgUsage ??= new Map()).set(m.id ?? S.msgUsage.size, u);
-      let input = 0, output = 0;
-      for (const v of S.msgUsage.values()) { input += v.input; output += v.output; }
-      S.turnUsage = { input, output };
+      let input = 0, output = 0, cached = 0;
+      for (const v of S.msgUsage.values()) { input += v.input; output += v.output; cached += v.cached; }
+      S.turnUsage = { input, output, cached };
     } catch {}
   }
 }
@@ -5211,7 +5211,9 @@ function renderBusy() {
     : S.mode === "claude" ? tx("Working…") : tx("Running…");
   const u = !S.shellBusy && S.turnUsage;
   $("busy-time").textContent = fmtElapsed(Date.now() - ((S.shellBusy ? S.shellSince : S.busySince) ?? Date.now())) +
-    (u && (u.input || u.output) ? ` · ↑ ${fmtTokens(u.input)} ↓ ${fmtTokens(u.output)}` : "");
+    (u && (u.input || u.output) ? ` · ↑ ${fmtTokens(u.input)} ↓ ${fmtTokens(u.output)}` : "") +
+    // How much of the input came from the provider's cache (cheaper, faster).
+    (u?.cached && u.input ? ` · ${tx("{pct}% cached", { pct: Math.round((u.cached / u.input) * 100) })}` : "");
 }
 setInterval(() => { spinFrame++; for (const P of panes.values()) withPane(P, renderBusy); }, 90);
 

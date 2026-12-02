@@ -514,7 +514,7 @@ impl Session {
         use futures::StreamExt;
         let request = self.request.lock().unwrap().clone();
         let preamble = auto::REVIEWER.replace("{cwd}", &self.cfg.cwd.display().to_string());
-        let mut b = AgentBuilder::new(self.model.clone()).name("Paw auto review").preamble(preamble);
+        let mut b = AgentBuilder::new(self.model.clone()).name("Paw auto review").preamble(preamble).options(prompt_caching());
         // Copilot, ChatGPT, OpenRouter and added providers take each model's own reply budget.
         match self.cfg.provider.as_str() {
             "anthropic" => b = b.max_tokens(400),
@@ -544,7 +544,7 @@ impl Session {
     }
 
     fn tools_agent(self: &Arc<Self>) -> rig_agent::Agent {
-        let mut b = AgentBuilder::new(self.model.clone()).name("Paw Agent").preamble(self.cfg.preamble.clone());
+        let mut b = AgentBuilder::new(self.model.clone()).name("Paw Agent").preamble(self.cfg.preamble.clone()).options(prompt_caching());
         match self.cfg.provider.as_str() {
             "anthropic" => b = b.max_tokens(anthropic_max_tokens(&self.cfg.model)),
             "ollama" => {
@@ -929,8 +929,25 @@ struct TurnState {
     text: String,
     calls_shown: std::collections::HashSet<String>,
     model_calls: usize,
+    /// Every input token, cached ones included (as rig counts them).
     input_tokens: u64,
     output_tokens: u64,
+    /// The part of the input read from the provider's cache, and written to it.
+    cache_read: u64,
+    cache_write: u64,
+}
+
+impl TurnState {
+    /// The turn's tokens as Claude Code reports them: input without the
+    /// cached part, which comes apart (the window adds the three up).
+    fn usage(&self) -> Value {
+        json!({
+            "input_tokens": self.input_tokens.saturating_sub(self.cache_read + self.cache_write),
+            "cache_read_input_tokens": self.cache_read,
+            "cache_creation_input_tokens": self.cache_write,
+            "output_tokens": self.output_tokens,
+        })
+    }
 }
 
 enum Outcome {
@@ -989,6 +1006,8 @@ impl TurnState {
                 self.model_calls += 1;
                 self.input_tokens += call.usage.input_tokens.unwrap_or(0);
                 self.output_tokens += call.usage.output_tokens.unwrap_or(0);
+                self.cache_read += call.usage.cached_input_tokens.unwrap_or(0);
+                self.cache_write += call.usage.cache_creation_input_tokens.unwrap_or(0);
                 // The running total, for the live count in the tab's working line.
                 sess.sink.line(
                     sess.id,
@@ -997,7 +1016,7 @@ impl TurnState {
                         "type": "progress",
                         "subtype": "usage",
                         "model_calls": self.model_calls,
-                        "usage": { "input_tokens": self.input_tokens, "output_tokens": self.output_tokens },
+                        "usage": self.usage(),
                     })),
                 );
             }
@@ -1010,6 +1029,17 @@ impl TurnState {
         }
         None
     }
+}
+
+/// Prompt caching, for every provider: within a turn each model call sends
+/// the instructions, the tools and the conversation again, and a cached
+/// start costs a fraction of fresh input. Claude (directly, or through
+/// OpenRouter) caches only when asked: a marker goes along. Providers that
+/// cache by themselves (OpenAI, DeepSeek… ChatGPT, Ollama) get nothing extra,
+/// and one that can't is left as it is rather than failing the request.
+fn prompt_caching() -> rig_core::completion::GenerationOptions {
+    use rig_core::completion::{CacheRetention, GenerationOptions, OnUnsupported};
+    GenerationOptions::default().cache(CacheRetention::Short).on_unsupported(OnUnsupported::Ignore)
 }
 
 /// How long a Claude reply may be. Replies are streamed, so a large limit is
@@ -1112,7 +1142,7 @@ async fn run_turn(sess: Arc<Session>, prompt: String, mut cancel: oneshot::Recei
         "num_turns": st.model_calls.max(1),
         "duration_ms": started.elapsed().as_millis() as u64,
         "session_id": sess.cfg.conversation,
-        "usage": { "input_tokens": st.input_tokens, "output_tokens": st.output_tokens },
+        "usage": st.usage(),
         "permission_denials": [],
         // The final answer, as Claude Code's result carries it (tasks pass it on).
         "result": match &outcome { Outcome::Done(resp) => resp.output(), _ => String::new() },

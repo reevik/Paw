@@ -3399,6 +3399,7 @@ function applyCurrentTheme() {
   const opacity = settings.appearance?.opacity ?? 0.94;
   for (const P of panes.values()) PawThemes.applyTheme(P.root, theme, extended, opacity);
   PawThemes.applyChrome(document.documentElement, theme); // the tab bar and sidebar too
+  PawDiagrams.setTheme(theme);
   document.documentElement.style.setProperty("--win-opacity", String(opacity));
   document.documentElement.style.setProperty("--win-blur", String(windowBlur(opacity)));
   for (const s of sessions.values()) if (s.term) s.term.term.options.theme = xtermTheme();

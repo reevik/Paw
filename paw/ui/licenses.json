@@ -31,6 +31,13 @@
    "license": "MPL-2.0 OR Apache-2.0",
    "url": "https://github.com/cure53/DOMPurify",
    "about": "Keeps rendered replies safe"
+  },
+  {
+   "name": "Mermaid",
+   "version": "12.4.1",
+   "license": "MIT",
+   "url": "https://github.com/mermaid-js/mermaid",
+   "about": "Diagrams in agent replies"
   }
  ],
  "rust": [
@@ -196,10 +203,24 @@
    "direct": false
   },
   {
+   "name": "bytemuck",
+   "version": "1.25.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "url": "https://github.com/Lokathor/bytemuck",
+   "direct": false
+  },
+  {
    "name": "byteorder",
    "version": "1.5.0",
    "license": "Unlicense OR MIT",
    "url": "https://github.com/BurntSushi/byteorder",
+   "direct": false
+  },
+  {
+   "name": "byteorder-lite",
+   "version": "0.1.0",
+   "license": "Unlicense OR MIT",
+   "url": "https://github.com/image-rs/byteorder-lite",
    "direct": false
   },
   {
@@ -952,6 +973,13 @@
    "direct": false
   },
   {
+   "name": "image",
+   "version": "0.25.10",
+   "license": "MIT OR Apache-2.0",
+   "url": "https://github.com/image-rs/image",
+   "direct": false
+  },
+  {
    "name": "indexmap",
    "version": "1.9.3",
    "license": "Apache-2.0 OR MIT",
@@ -1113,6 +1141,13 @@
    "direct": false
   },
   {
+   "name": "moxcms",
+   "version": "0.8.1",
+   "license": "BSD-3-Clause OR Apache-2.0",
+   "url": "https://github.com/awxkee/moxcms.git",
+   "direct": false
+  },
+  {
    "name": "muda",
    "version": "0.20.0",
    "license": "Apache-2.0 OR MIT",
@@ -1187,14 +1222,14 @@
    "version": "0.6.5",
    "license": "MIT",
    "url": "https://github.com/madsmtm/objc2",
-   "direct": false
+   "direct": true
   },
   {
    "name": "objc2-app-kit",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
-   "direct": false
+   "direct": true
   },
   {
    "name": "objc2-core-foundation",
@@ -1236,7 +1271,7 @@
    "version": "0.3.2",
    "license": "MIT",
    "url": "https://github.com/madsmtm/objc2",
-   "direct": false
+   "direct": true
   },
   {
    "name": "objc2-io-surface",
@@ -1429,6 +1464,13 @@
    "direct": false
   },
   {
+   "name": "pxfm",
+   "version": "0.1.30",
+   "license": "BSD-3-Clause OR Apache-2.0",
+   "url": "https://github.com/awxkee/pxfm",
+   "direct": false
+  },
+  {
    "name": "quick-xml",
    "version": "0.42.0",
    "license": "MIT",
@@ -1531,7 +1573,7 @@
    "version": "1.13.1",
    "license": "MIT OR Apache-2.0",
    "url": "https://github.com/rust-lang/regex",
-   "direct": false
+   "direct": true
   },
   {
    "name": "regex-automata",
@@ -1552,7 +1594,7 @@
    "version": "0.13.5",
    "license": "MIT OR Apache-2.0",
    "url": "https://github.com/seanmonstar/reqwest",
-   "direct": false,
+   "direct": true,
    "about": "HTTP client"
   },
   {
@@ -1633,7 +1675,7 @@
    "version": "0.17.14",
    "license": "Apache-2.0 AND ISC",
    "url": "https://github.com/briansmith/ring",
-   "direct": false
+   "direct": true
   },
   {
    "name": "rmcp",
@@ -1683,6 +1725,13 @@
    "version": "0.103.17",
    "license": "ISC",
    "url": "https://github.com/rustls/webpki",
+   "direct": false
+  },
+  {
+   "name": "ryu",
+   "version": "1.0.23",
+   "license": "Apache-2.0 OR BSL-1.0",
+   "url": "https://github.com/dtolnay/ryu",
    "direct": false
   },
   {
@@ -1847,6 +1896,13 @@
    "license": "MIT OR Apache-2.0",
    "url": "https://github.com/jonasbb/serde_with/",
    "direct": false
+  },
+  {
+   "name": "serde_yaml",
+   "version": "0.9.34+deprecated",
+   "license": "MIT OR Apache-2.0",
+   "url": "https://github.com/dtolnay/serde-yaml",
+   "direct": true
   },
   {
    "name": "serial2",
@@ -2423,6 +2479,13 @@
    "version": "0.2.3",
    "license": "MIT OR Apache-2.0",
    "url": "https://github.com/unicode-rs/unicode-width",
+   "direct": false
+  },
+  {
+   "name": "unsafe-libyaml",
+   "version": "0.2.11",
+   "license": "MIT",
+   "url": "https://github.com/dtolnay/unsafe-libyaml",
    "direct": false
   },
   {

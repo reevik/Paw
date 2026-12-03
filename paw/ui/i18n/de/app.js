@@ -574,4 +574,7 @@ I18N.add("de", {
   "(for this prompt only)": "(nur für diesen Prompt)",
   "Follow Settings' default ({level})": "Der Vorgabe aus den Einstellungen folgen ({level})",
   "Settings › Agents…": "Einstellungen › Agenten…",
+  "Source": "Quelltext",
+  "Diagram": "Diagramm",
+  "Copied": "Kopiert",
 });

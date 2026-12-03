@@ -574,4 +574,7 @@ I18N.add("tr", {
   "(for this prompt only)": "(yalnızca bu istem için)",
   "Follow Settings' default ({level})": "Ayarlardaki varsayılanı izle ({level})",
   "Settings › Agents…": "Ayarlar › Ajanlar…",
+  "Source": "Kaynak",
+  "Diagram": "Diyagram",
+  "Copied": "Kopyalandı",
 });

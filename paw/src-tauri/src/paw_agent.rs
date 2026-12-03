@@ -1946,6 +1946,10 @@ write (a whole file), shell (a command line, `sh -c`).\n\
         p.push_str("\nThis model can't call tools here, so you can't read or change files. Answer from what the user tells you.\n");
     }
     p.push_str("\nAnswer in the user's language. Be concise; use Markdown. When you're done, say briefly what you did.\n");
+    p.push_str(
+        "When a picture explains it better (architecture, a flow, a sequence of calls, states, a data model), add a diagram \
+as a ```mermaid code block: Paw draws it in the user's theme. Keep it small and leave colours and styles out.\n",
+    );
     let notes = project_notes(cwd);
     if !notes.is_empty() {
         p.push_str(&notes);

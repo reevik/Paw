@@ -1466,3 +1466,25 @@ body.fa-dragging, body.fa-dragging * { cursor: grabbing !important; user-select:
 .upd-row .grow { flex: 1; }
 .tl.info .tk-btn.primary { background: var(--accent); color: white; box-shadow: none; font-weight: 600; }
 .tl.info .tk-btn.primary:hover { filter: brightness(1.08); }
+
+/* ```mermaid in a reply, drawn (diagrams.js). The source sits under it, hidden. */
+.diagram {
+  position: relative; margin: .4em 0 .8em; padding: 14px 12px 10px; border-radius: 8px; overflow-x: auto;
+  border: 1px solid var(--t-border, var(--hair));
+}
+.diagram-svg { display: flex; justify-content: center; }
+.diagram-svg svg { max-width: 100%; height: auto; }
+.diagram pre { display: none; margin: 0; }
+.diagram.src .diagram-svg { display: none; }
+.diagram.src pre { display: block; }
+.diagram-bar {
+  position: absolute; top: 6px; right: 6px; display: flex; gap: 4px;
+  opacity: 0; transition: opacity .12s;
+}
+.diagram:hover .diagram-bar, .diagram.src .diagram-bar { opacity: 1; }
+.diagram.src { padding-top: 34px; }
+.diagram-bar button {
+  font: inherit; font-size: 11px; padding: 2px 8px; border-radius: 5px; cursor: default;
+  color: var(--t-dim, var(--text-2)); background: var(--t-surface, var(--card)); border: 1px solid var(--t-border, var(--hair));
+}
+.diagram-bar button:hover { color: var(--t-fg, var(--text)); }

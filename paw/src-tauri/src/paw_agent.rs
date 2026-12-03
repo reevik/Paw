@@ -611,6 +611,7 @@ impl Session {
             b = b.add_hook(GateHook { sess: self.clone() });
             let mut mcp: Vec<rig_core::tool::DynamicTool> =
                 self.cfg.mcp.tools.iter().cloned().filter_map(|t| rig_core::tool::DynamicTool::try_from(t).ok()).collect();
+            mcp.push(self.memory_tool());
             if self.cfg.ask {
                 mcp.push(self.ask_tool());
             } else if crate::factories::runner::global().is_some() {
@@ -808,6 +809,55 @@ impl Session {
     }
 
     /// `ask_user`: a question that waits for the user's answer.
+    /// Save, read and delete memories (see `memory`).
+    fn memory_tool(self: &Arc<Self>) -> rig_core::tool::DynamicTool {
+        use rig_core::tool::{DynamicTool, ToolExecutionError, ToolOutput};
+        let cwd = self.cfg.cwd.clone();
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["save", "read", "delete"], "description": "save (create, or replace by name), read, or delete a memory." },
+                "scope": { "type": "string", "enum": ["project", "global"], "description": "project: this project only (the default). global: every project." },
+                "name": { "type": "string", "description": "Short kebab-case name, like `deploy-steps`; saving under an existing name replaces that memory." },
+                "description": { "type": "string", "description": "For save: one line saying what it's about, so a later session finds it." },
+                "body": { "type": "string", "description": "For save: the memory itself, concise Markdown (the whole new text when replacing)." }
+            },
+            "required": ["action", "name"]
+        });
+        DynamicTool::new_with_context(
+            rig_core::message::ToolName::new(memory::TOOL).expect("a name"),
+            "Keep what you learned for later sessions: they start with these memories in their prompt. Save durable knowledge \
+             (build, release and deploy steps, infrastructure, commands that worked, pitfalls, decisions, the user's preferences); \
+             never secrets. Read a memory listed only by name; delete one that turned out wrong.",
+            schema,
+            move |_ctx, args| {
+                let cwd = cwd.clone();
+                Box::pin(async move {
+                    let get = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                    let Some(store) = memory::Store::default() else { return Err(ToolExecutionError::other("Paw has no folder for memories here.")) };
+                    let scope = memory::Scope::parse(&get("scope")).ok_or_else(|| ToolExecutionError::invalid_args("scope is project or global."))?;
+                    let name = get("name");
+                    match get("action").as_str() {
+                        "save" => store
+                            .save(&cwd, scope, &name, &get("description"), &get("body"))
+                            .map(|n| ToolOutput::text(format!("Saved the {} memory “{n}”. Later sessions start with it.", scope.as_str())))
+                            .map_err(ToolExecutionError::invalid_args),
+                        "read" => store
+                            .get(scope, &cwd, &name)
+                            .map(|m| ToolOutput::text(format!("{} — {}\n\n{}", m.name, m.description, m.body)))
+                            .ok_or_else(|| ToolExecutionError::invalid_args(format!("There's no {} memory “{name}”.", scope.as_str()))),
+                        "delete" => Ok(ToolOutput::text(if store.delete(&cwd, scope, &name) {
+                            format!("Deleted the {} memory “{name}”.", scope.as_str())
+                        } else {
+                            format!("There was no {} memory “{name}”.", scope.as_str())
+                        })),
+                        _ => Err(ToolExecutionError::invalid_args("action is save, read or delete.")),
+                    }
+                })
+            },
+        )
+    }
+
     fn ask_tool(self: &Arc<Self>) -> rig_core::tool::DynamicTool {
         use rig_core::tool::{DynamicTool, ToolExecutionError, ToolOutput};
         let me = self.clone();
@@ -860,8 +910,8 @@ impl AgentHook for GateHook {
 
     async fn on_dispatch(&self, _ctx: &HookContext, ev: DispatchEvent<'_>) -> DispatchAction {
         let Some(tool) = ev.tool_name().map(str::to_string) else { return DispatchAction::proceed() };
-        // Asking the user changes nothing.
-        if tool == ASK_TOOL && self.sess.cfg.ask {
+        // Asking the user changes nothing; memories are Paw's own files, not the project's.
+        if (tool == ASK_TOOL && self.sess.cfg.ask) || tool == memory::TOOL {
             return DispatchAction::proceed();
         }
         let args: Value = ev.tool_args().and_then(|a| serde_json::from_str(a).ok()).unwrap_or(Value::Null);
@@ -1080,27 +1130,12 @@ fn compact_threshold(cfg: &SessionConfig) -> u64 {
 const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl Session {
-    /// Compact the conversation when the last prompt's context reached the
-    /// threshold: the older part becomes a summary written by the tab's
-    /// model, the last turns stay. The summary call counts toward `st`.
-    /// Whether it compacted (a failed summary leaves the conversation as it was).
-    async fn compact(&self, st: &mut TurnState) -> bool {
+    /// One call to the tab's model with no tools and no conversation (a
+    /// compaction's summary, a learning step). Its tokens count toward `st`.
+    /// None when it failed or took longer than `COMPACT_TIMEOUT`.
+    async fn one_shot(&self, name: &str, preamble: &str, question: String, st: &mut TurnState) -> Option<String> {
         use futures::StreamExt;
-        let at = compact_threshold(&self.cfg);
-        let history = self.history.lock().unwrap().clone();
-        // Not known after a restart: estimated from the conversation itself.
-        let size = match self.context.load(Ordering::Relaxed) {
-            0 => compact::estimate(&history),
-            n => n,
-        };
-        if size < at {
-            return false;
-        }
-        // The kept turns take a quarter of the threshold at most.
-        let Some(split) = compact::split(&history, at / 4) else { return false };
-        let (older, kept) = history.split_at(split);
-        let question = format!("<transcript>\n{}</transcript>\n\n{}", compact::transcript(older), compact::SUMMARIZE);
-        let mut b = AgentBuilder::new(self.model.clone()).name("Paw compaction").preamble(compact::SUMMARIZER).options(prompt_caching());
+        let mut b = AgentBuilder::new(self.model.clone()).name(name).preamble(preamble).options(prompt_caching());
         match self.cfg.provider.as_str() {
             "anthropic" => b = b.max_tokens(16_000),
             "ollama" => {
@@ -1125,7 +1160,29 @@ impl Session {
             }
             None
         };
-        let reply = tokio::time::timeout(COMPACT_TIMEOUT, run).await.ok().flatten();
+        tokio::time::timeout(COMPACT_TIMEOUT, run).await.ok().flatten()
+    }
+
+    /// Compact the conversation when the last prompt's context reached the
+    /// threshold: the older part becomes a summary written by the tab's
+    /// model, the last turns stay. The summary call counts toward `st`.
+    /// Whether it compacted (a failed summary leaves the conversation as it was).
+    async fn compact(&self, st: &mut TurnState) -> bool {
+        let at = compact_threshold(&self.cfg);
+        let history = self.history.lock().unwrap().clone();
+        // Not known after a restart: estimated from the conversation itself.
+        let size = match self.context.load(Ordering::Relaxed) {
+            0 => compact::estimate(&history),
+            n => n,
+        };
+        if size < at {
+            return false;
+        }
+        // The kept turns take a quarter of the threshold at most.
+        let Some(split) = compact::split(&history, at / 4) else { return false };
+        let (older, kept) = history.split_at(split);
+        let question = format!("<transcript>\n{}</transcript>\n\n{}", compact::transcript(older), compact::SUMMARIZE);
+        let reply = self.one_shot("Paw compaction", compact::SUMMARIZER, question, st).await;
         st.context = 0;
         let Some(summary) = reply.as_deref().and_then(compact::summary_of) else { return false };
         let new = compact::compacted(&summary, kept);
@@ -1276,6 +1333,89 @@ async fn run_turn(sess: Arc<Session>, prompt: String, mut cancel: oneshot::Recei
     sess.sink.line(sess.id, "stdout", event(result));
 }
 
+/// `/learn`: go through the past conversations not learned from yet and
+/// keep what's worth knowing in memory, with the tab's model (see
+/// `memory::LEARN`). It runs like a prompt (⌘. stops it), but adds nothing
+/// to the conversation. A conversation counts as learned once every part
+/// of it was read; one that failed is tried again next time.
+async fn run_learn(sess: Arc<Session>, mut cancel: oneshot::Receiver<()>) {
+    let started = Instant::now();
+    let mut st = TurnState::default();
+    let say = |v: Value| sess.sink.line(sess.id, "stdout", event(v));
+    let (Some(store), Some(home)) = (memory::Store::default(), memory::paw_home()) else {
+        *sess.cancel.lock().unwrap() = None;
+        return;
+    };
+    let pasts = memory::unlearned(&store, &home, sess.cfg.history_path.as_deref());
+    let parts: Vec<Vec<String>> = pasts.iter().map(|p| memory::parts(&p.transcript, memory::PART_SIZE)).collect();
+    say(json!({
+        "type": "paw", "subtype": "learn", "stage": "start",
+        "sessions": pasts.len(),
+        "parts": parts.iter().map(Vec::len).sum::<usize>(),
+        "chars": pasts.iter().map(|p| p.transcript.len()).sum::<usize>(),
+        "folder": store.root().display().to_string(),
+    }));
+    let (mut saved, mut deleted, mut failed) = (0usize, 0usize, 0usize);
+    let mut stopped = false;
+    'all: for (i, (past, parts)) in pasts.iter().zip(&parts).enumerate() {
+        let project = memory::project_of(&past.cwd).is_some();
+        let mut done = memory::Applied::default();
+        let mut ok = true;
+        for (j, part) in parts.iter().enumerate() {
+            let question = memory::learn_question(&store.all(&past.cwd), past, part, j, parts.len(), project);
+            let reply = tokio::select! {
+                _ = &mut cancel => { stopped = true; break 'all; }
+                r = sess.one_shot("Paw memory", memory::LEARNER, question, &mut st) => r,
+            };
+            match reply.as_deref().and_then(memory::changes_of) {
+                Some(changes) => {
+                    let a = memory::apply(&store, &past.cwd, &changes);
+                    done.saved.extend(a.saved);
+                    done.deleted.extend(a.deleted);
+                    done.refused.extend(a.refused);
+                }
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            memory::mark_learned(&store, past);
+        } else {
+            failed += 1;
+        }
+        saved += done.saved.len();
+        deleted += done.deleted.len();
+        say(json!({
+            "type": "paw", "subtype": "learn", "stage": "session",
+            "index": i + 1, "total": pasts.len(),
+            "title": past.title, "folder": past.cwd.display().to_string(),
+            "saved": done.saved, "deleted": done.deleted, "refused": done.refused.len(),
+            "failed": !ok,
+        }));
+    }
+    say(json!({
+        "type": "paw", "subtype": "learn", "stage": "done",
+        "stopped": stopped, "saved": saved, "deleted": deleted, "failed": failed,
+        "memories": store.all(&sess.cfg.cwd).len(),
+    }));
+    let result = json!({
+        "type": "result",
+        "subtype": if stopped { "interrupted" } else { "success" },
+        "is_error": stopped,
+        "stopped": stopped,
+        "num_turns": st.model_calls.max(1),
+        "duration_ms": started.elapsed().as_millis() as u64,
+        "session_id": sess.cfg.conversation,
+        "usage": st.usage(),
+        "permission_denials": [],
+        "result": "",
+    });
+    *sess.cancel.lock().unwrap() = None;
+    sess.sink.line(sess.id, "stdout", event(result));
+}
+
 /// Errors in words the user can act on.
 fn friendly_error(cfg: &SessionConfig, e: &str) -> String {
     let lower = e.to_ascii_lowercase();
@@ -1420,6 +1560,20 @@ impl PawAgents {
             *c = Some(tx);
         }
         Ok(run_turn(sess, text, rx))
+    }
+
+    /// Start `/learn` (see `run_learn`). Returns the future that runs it.
+    pub fn learn(&self, id: u32) -> Result<impl std::future::Future<Output = ()> + Send + 'static, String> {
+        let sess = self.get(id).ok_or("This Paw Agent session has ended")?;
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut c = sess.cancel.lock().unwrap();
+            if c.is_some() {
+                return Err("Paw Agent is still working on the last prompt — wait, or ⌘. to stop it".into());
+            }
+            *c = Some(tx);
+        }
+        Ok(run_learn(sess, rx))
     }
 
     /// Add terminal output to the conversation: the agent sees it with the
@@ -1772,6 +1926,9 @@ write (a whole file), shell (a command line, `sh -c`).\n\
     if !notes.is_empty() {
         p.push_str(&notes);
     }
+    // What earlier sessions learned (and, with tools, how to keep more).
+    let memories = memory::Store::default().map(|m| m.all(cwd)).unwrap_or_default();
+    p.push_str(&memory::prompt_block(&memories, cwd, tools));
     if tools && !skills_index.trim().is_empty() {
         p.push('\n');
         p.push_str(skills_index.trim());
@@ -2157,6 +2314,25 @@ pub async fn paw_agent_send(paw: tauri::State<'_, PawAgents>, id: u32, text: Str
 }
 
 #[tauri::command]
+pub async fn paw_agent_learn(paw: tauri::State<'_, PawAgents>, id: u32) -> Result<(), String> {
+    let fut = paw.learn(id)?;
+    tauri::async_runtime::spawn(fut);
+    Ok(())
+}
+
+/// The memories a folder's sessions start with (`/memory`), and where they're kept.
+#[tauri::command]
+pub fn paw_memory_list(cwd: String) -> Result<Value, String> {
+    let store = memory::Store::default().ok_or("Paw has no folder for memories")?;
+    let cwd = PathBuf::from(cwd);
+    Ok(json!({
+        "memories": store.all(&cwd),
+        "project": memory::project_of(&cwd).map(|p| p.display().to_string()),
+        "folder": store.dir(memory::Scope::Project, &cwd).unwrap_or_else(|| store.root().to_path_buf()).display().to_string(),
+    }))
+}
+
+#[tauri::command]
 pub async fn paw_agent_note(paw: tauri::State<'_, PawAgents>, id: u32, text: String) -> Result<(), String> {
     let paw = paw.inner();
     paw.note(id, text)
@@ -2402,6 +2578,7 @@ pub async fn paw_openrouter_cancel_sign_in() -> Result<(), String> {
 
 pub mod auto;
 pub mod compact;
+pub mod memory;
 pub mod sandbox;
 pub mod chatgpt;
 pub mod claude;

@@ -25,7 +25,7 @@ const tauriListen = window.__TAURI__.event.listen;
 const DAEMON_COMMANDS = new Set([
   "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
   "shell_open", "shell_run", "shell_write", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
-  "paw_agent_start", "paw_agent_send", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level",
+  "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level",
   "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
@@ -1011,6 +1011,10 @@ function helpHtml(S) {
     out.push(row("/approval [level]", tx("how much {name} may do on its own: {levels}", { name, levels: levels.join(" · ") })));
   }
   out.push(
+    ...(isPaw(S.agent) ? [
+      row("/memory", tx("what Paw Agent remembers here: kept from earlier sessions, in every new one's prompt")),
+      row("/learn", tx("go through past sessions and remember what's worth knowing (infrastructure, deployment, commands…)")),
+    ] : []),
     row("/restart", tx("restart the agent (conversation continues)")),
     row("/stop", tx("stop the agent or running command (⌘. · Ctrl-C)")),
     row(CLI_AGENTS ? "/new [agent]" : "/new [model]", tx("open a new tab with a new conversation")),
@@ -1042,6 +1046,71 @@ function helpHtml(S) {
     row(kl("toggle-sidebar", "toggle-panel", "settings"), tx("show / hide the sidebar (specs, factories, sessions) · the right panel (MCPs, skills) · settings")),
   );
   return out.join("\n");
+}
+
+// ---------- memory ----------
+// Paw Agent keeps what it learns in ~/.paw/memory (paw_agent/memory.rs):
+// every new session starts with it. /memory shows it; /learn fills it from
+// past sessions.
+async function memoryHtml(S) {
+  const r = await invoke("paw_memory_list", { cwd: S.cwd });
+  const mems = r.memories ?? [];
+  const where = r.project ? tx("this project ({folder})", { folder: esc(tildify(r.project)) }) : tx("this folder (not in a project: global memories only)");
+  if (!mems.length) {
+    return `<b>${tx("No memories for {where} yet.", { where })}</b>\n`
+      + `<span class="dim">${tx("Paw Agent saves what it learns as it works; /learn goes through your past sessions for it.")}</span>`;
+  }
+  const rows = mems.map((m) => `  <b>${esc(m.name)}</b> <span class="dim">${m.scope === "global" ? tx("everywhere") : tx("project")}</span> — ${esc(m.description)}`);
+  return `<b>${tx("What Paw Agent remembers in {where}", { where })}</b>\n${rows.join("\n")}\n`
+    + `<span class="dim">${tx("New sessions start with these. Kept in {folder}.", { folder: esc(tildify(r.folder)) })}</span>`;
+}
+
+/** /learn: Paw Agent goes through past sessions with this tab's model. */
+async function learnFromPast(S, line) {
+  if (!isPaw(S.agent)) {
+    sys(S, tx("only Paw Agent keeps memories; switch this tab to it with /model"));
+    return;
+  }
+  if (!isRunning(S)) {
+    await startProc(S);
+    if (!isRunning(S)) return;
+  }
+  S.lastAnswer = "";
+  S.turnUsage = null;
+  S.msgUsage = new Map();
+  S.turnStarted = Date.now();
+  pushLine(S, { stream: "stdin", text: line, ts: Date.now(), turn: newTurn(S) });
+  S.busy = true;
+  S.busySince = Date.now();
+  refresh(S);
+  try {
+    await invoke("paw_agent_learn", { id: S.proc });
+  } catch (e) {
+    S.busy = false;
+    turnFinished(S);
+    sys(S, `✗ ${e}`);
+  }
+  refresh(S);
+}
+
+function learnNote(S, ev) {
+  if (ev.stage === "start") {
+    sys(S, ev.sessions
+      ? tx("— Learning from {n} past sessions ({parts} parts) with this tab's model. ⌘. stops; what's learned so far stays.", { n: ev.sessions, parts: ev.parts })
+      : tx("— There are no new past sessions to learn from: every one was read already."));
+  } else if (ev.stage === "session") {
+    const what = ev.title || tildify(ev.folder);
+    const names = (ev.saved ?? []).map((n) => n.split(":").pop());
+    sys(S, ev.failed
+      ? tx("— {i}/{n} {what}: the model's answer couldn't be read; it's tried again next time.", { i: ev.index, n: ev.total, what })
+      : names.length
+        ? tx("— {i}/{n} {what}: remembered {names}", { i: ev.index, n: ev.total, what, names: names.join(", ") })
+        : tx("— {i}/{n} {what}: nothing new to remember", { i: ev.index, n: ev.total, what }));
+  } else if (ev.stage === "done") {
+    sys(S, ev.stopped
+      ? tx("— Stopped. {saved} memories saved so far; /learn goes on from there.", { saved: ev.saved })
+      : tx("— Done: {saved} memories saved, {deleted} deleted. New sessions start with what's remembered; /memory shows it.", { saved: ev.saved, deleted: ev.deleted }));
+  }
 }
 
 async function slashCommand(S, line) {
@@ -1222,6 +1291,13 @@ async function slashCommand(S, line) {
       sys(S, tx("No factory “{arg}”. /factories lists them; /factory new {arg} makes it.", { arg }));
       return true;
     }
+    case "/memory":
+      echo();
+      info(S, await memoryHtml(S).catch((e) => `<span class="err">✗ ${esc(e)}</span>`));
+      return true;
+    case "/learn":
+      await learnFromPast(S, line);
+      return true;
     case "/stats":
       echo();
       info(S, await statsHtml(arg).catch((e) => `<span class="err">✗ ${esc(e)}</span>`));
@@ -5324,6 +5400,11 @@ function onAgentOutput(l) {
   // Paw Agent's reply ran past the model's output limit: it goes on in parts.
   if (l.stream === "stdout" && l.text.startsWith('{"type":"paw","subtype":"cut_off"')) {
     sys(S, tx("— The reply ran past the model's output limit before it finished. Paw asked it to go on in smaller parts."));
+    return;
+  }
+    // `/learn`: how going through past sessions goes.
+  if (l.stream === "stdout" && l.text.startsWith('{"type":"paw","subtype":"learn"')) {
+    try { learnNote(S, JSON.parse(l.text)); } catch {}
     return;
   }
   // Paw Agent's conversation got long: its earlier part became a summary.

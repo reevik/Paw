@@ -1111,3 +1111,101 @@ fn compaction_keeps_whole_turns_within_budget() {
     assert_eq!(compact::summary_of("no tags").as_deref(), Some("no tags"));
     assert_eq!(compact::summary_of("<summary> </summary>"), None);
 }
+
+// ---------- memory ----------
+
+/// A project folder (a repository) for memory tests.
+fn project(tag: &str) -> Tmp {
+    let dir = Tmp::new(tag);
+    std::fs::create_dir_all(dir.0.join(".git")).unwrap();
+    dir
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agent_saves_a_memory_without_asking_and_the_next_session_starts_with_it() {
+    let dir = project("memory-tool");
+    // "ask": every file change waits for the user, but a memory is Paw's own.
+    let save = json!({
+        "action": "save", "scope": "project", "name": "Deploy steps",
+        "description": "How this project is deployed",
+        "body": "Push a tag `v*`; the Release workflow builds and uploads it."
+    });
+    let leak = json!({ "action": "save", "name": "token", "description": "The deploy token", "body": "DEPLOY_TOKEN=abcd1234efgh5678" });
+    let model = script(vec![call("c1", memory::TOOL, save), call("c2", memory::TOOL, leak), say("Noted.")]);
+    let mut h = Harness::start(config(&dir.0, "ask", &new_conversation_id()), model.clone());
+    h.send("we deploy by pushing a tag");
+    let evs = h.until_result(|req| panic!("asked about {req:?}")).await;
+    let results = tool_results(&evs);
+    assert_eq!(results.len(), 2, "{evs:?}");
+    assert!(results[0].to_string().contains("Saved the project memory “deploy-steps”"), "{}", results[0]);
+    assert!(results[1].to_string().contains("secret"), "{}", results[1]);
+    // The model was told about the tool and when to use it.
+    let first = model.requests().remove(0);
+    assert!(first.tools.iter().any(|t| t.name == memory::TOOL));
+
+    let store = memory::Store::default().unwrap();
+    let saved = store.list(memory::Scope::Project, &dir.0);
+    assert_eq!(saved.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["deploy-steps"]);
+    // A new session in a subfolder of the project starts with it.
+    std::fs::create_dir_all(dir.0.join("src")).unwrap();
+    let p = build_preamble(&dir.0.join("src"), "edits", true, "", None, None);
+    assert!(p.contains("<memory>") && p.contains("### deploy-steps — How this project is deployed"), "{p}");
+    assert!(p.contains("the Release workflow builds and uploads it"));
+    // Elsewhere, not.
+    let other = project("memory-elsewhere");
+    assert!(!build_preamble(&other.0, "edits", true, "", None, None).contains("deploy-steps"));
+}
+
+/// A past conversation, saved as a tab saves it, under the test run's Paw folder.
+fn past_conversation(cwd: &Path, messages: Vec<Message>) -> PathBuf {
+    let home = memory::paw_home().unwrap();
+    let id = format!("{:08x}", rand_id());
+    let dir = home.join("session").join(&id).join("conversations");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(home.join("session").join(&id).join("session.json"), json!({ "title": "Fix the deploy" }).to_string()).unwrap();
+    let path = dir.join(format!("{}.json", new_conversation_id()));
+    let saved = SavedConversation { version: 1, provider: "ollama".into(), model: "mock".into(), cwd: cwd.display().to_string(), messages, notes: vec![], earlier: vec![] };
+    std::fs::write(&path, serde_json::to_string(&saved).unwrap()).unwrap();
+    path
+}
+
+fn rand_id() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+    h.finish() as u32
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn learn_keeps_what_past_sessions_knew_and_reads_each_once() {
+    let dir = project("memory-learn");
+    let past = past_conversation(
+        &dir.0,
+        vec![
+            Message::user("The staging server is staging.example.net; deploy with `make deploy ENV=staging`."),
+            Message::assistant("Deployed to staging with make deploy ENV=staging."),
+        ],
+    );
+    let reply = r#"<memories>[{"op":"save","scope":"project","name":"staging","description":"The staging server and how to deploy to it","body":"staging.example.net; `make deploy ENV=staging`."}]</memories>"#;
+    let model = script(vec![say(reply)]);
+    let mut h = Harness::start(config(&dir.0, "edits", &new_conversation_id()), model.clone());
+    let fut = h.paw.learn(h.id).expect("learn");
+    tokio::spawn(fut);
+    let evs = h.until_result(|_| None).await;
+    let learn = lines_of(&evs, "paw");
+    let stages: Vec<&str> = learn.iter().filter_map(|v| v["stage"].as_str()).collect();
+    assert!(stages.starts_with(&["start"]) && stages.ends_with(&["done"]), "{learn:?}");
+    let mine = learn.iter().find(|v| v["stage"] == "session" && v["saved"].to_string().contains("project:staging")).expect("this conversation learned");
+    assert_eq!(mine["title"], "Fix the deploy");
+    assert_eq!(result_of(&evs)["subtype"], "success");
+    // The learner read the transcript, with no tools, and its answer is in memory.
+    let req = model.requests().into_iter().find(|r| format!("{:?}", r.chat_history).contains("staging.example.net")).expect("the transcript was sent");
+    assert!(req.tools.is_empty());
+    let m = memory::Store::default().unwrap().get(memory::Scope::Project, &dir.0, "staging").expect("saved");
+    assert!(m.body.contains("make deploy ENV=staging"));
+    // Nothing went into the tab's conversation.
+    assert_eq!(h.paw.get(h.id).unwrap().history_len(), 0);
+    // Learned once: it's not read again until it changes.
+    let store = memory::Store::default().unwrap();
+    assert!(memory::unlearned(&store, &memory::paw_home().unwrap(), None).iter().all(|p| p.path != past));
+}

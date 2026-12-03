@@ -50,6 +50,8 @@ Paw is a terminal multiplexer built for working with agents. Jump between an age
 
   <img src="docs/anim/sessions.webp" width="720" alt="The status bar's session count opens /sessions: active and completed sessions with when, size, agent and folder; a click reopens a completed one in a new tab, where the conversation goes on">
 
+- **Memory.** Paw Agent remembers what a later session should know: how a project is built and deployed, its infrastructure, commands that worked, your preferences. It saves memories as it works, and every new session starts with them, per project and globally. `/learn` goes through your past sessions for what's worth keeping; `/memory` shows what's remembered. Memories are plain Markdown files in `~/.paw/memory`, and never hold secrets.
+
 - **Fork a conversation.** **Fork Tab** (the tab's menu, File, or `/fork`) opens a new tab that goes on from a tab's conversation, so you can try another way without losing the first.
 
   <img src="docs/anim/fork.webp" width="720" alt="Fork Tab from a tab's menu: a new tab carries on the conversation and tries another way, while the first stays as it was">

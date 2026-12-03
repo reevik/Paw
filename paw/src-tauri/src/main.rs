@@ -703,6 +703,8 @@ fn main() {
             skills::skills_external_setup,
             paw_agent::paw_agent_start,
             paw_agent::paw_agent_send,
+            paw_agent::paw_agent_learn,
+            paw_agent::paw_memory_list,
             paw_agent::paw_agent_cancel,
             paw_agent::paw_agent_note,
             paw_agent::paw_agent_close,

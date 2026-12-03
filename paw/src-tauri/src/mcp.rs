@@ -741,6 +741,131 @@ pub fn remove(ctx: &Ctx, scope: &str, name: &str) -> Result<(), String> {
     }
 }
 
+/// What the panel sends to change a server: its command line or address,
+/// new values for env vars and headers by name (the others keep theirs, which
+/// the panel never sees), and the ones to drop.
+#[derive(Deserialize, Debug, Default)]
+pub struct EditInput {
+    #[serde(default)]
+    pub command_line: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub remove_env: Vec<String>,
+    #[serde(default)]
+    pub remove_headers: Vec<String>,
+}
+
+/// The server as edited: what the edit leaves out stays as it was.
+pub fn edited(old: &McpServer, e: EditInput) -> Result<McpServer, String> {
+    let mut s = old.clone();
+    if s.transport == "stdio" {
+        if let Some(line) = e.command_line {
+            let mut parts = split_command(line.trim())?;
+            if parts.is_empty() {
+                return Err("A local server needs a command".into());
+            }
+            s.command = parts.remove(0);
+            s.args = parts;
+        }
+    } else if let Some(url) = e.url {
+        s.url = url.trim().into();
+    }
+    for k in &e.remove_env {
+        s.env.remove(k.trim());
+    }
+    for k in &e.remove_headers {
+        s.headers.remove(k.trim());
+    }
+    let clean = |k: &str| -> Result<String, String> {
+        let k = k.trim();
+        if k.is_empty() || k.contains(char::is_whitespace) {
+            return Err(format!("“{k}” isn't a name"));
+        }
+        Ok(k.to_string())
+    };
+    for (k, v) in e.env {
+        s.env.insert(clean(&k)?, v.trim().into());
+    }
+    for (k, v) in e.headers {
+        s.headers.insert(clean(&k)?, v.trim().into());
+    }
+    Ok(s)
+}
+
+/// An entry of a config file with the server's new settings, and whatever
+/// else it held (timeouts, trust, a tool list…) kept as it was.
+fn merged_entry(format: Format, old_entry: &Value, old: &McpServer, new: &McpServer) -> Value {
+    if format == Format::Paw {
+        return to_json(format, new);
+    }
+    let Some(mut o) = old_entry.as_object().cloned() else { return to_json(format, new) };
+    // Keys that held what Paw read (and edits): replaced. Switches and tool lists stay.
+    let keep = ["enabled", "tools", "disabled"];
+    if let Value::Object(was) = to_json(format, old) {
+        for k in was.keys().filter(|k| !keep.contains(&k.as_str())) {
+            o.shift_remove(k);
+        }
+    }
+    if let Value::Object(now) = to_json(format, new) {
+        for (k, v) in now {
+            if !keep.contains(&k.as_str()) || !o.contains_key(&k) {
+                o.insert(k, v);
+            }
+        }
+    }
+    Value::Object(o)
+}
+
+/// Change a server's settings (a token that expired, a new address) where
+/// it's configured, keeping the rest of its entry.
+pub fn update(ctx: &Ctx, scope: &str, name: &str, edit: EditInput) -> Result<(), String> {
+    let l = location(ctx.agent, scope, ctx.cwd, ctx.home, ctx.config_dir)?;
+    let old = read_location(&l, ctx.cwd)?.into_iter().find(|s| s.name == name).ok_or_else(|| format!("{name} isn't there any more"))?;
+    let new = edited(&old, edit)?;
+    check(&new)?;
+    if new == old {
+        return Ok(());
+    }
+    match l.format {
+        Format::ClaudeUser | Format::ClaudeLocal | Format::ClaudeProject => {
+            // Claude Code has no update: remove it and add it back, as it was if adding fails.
+            let root = read_json_file(&l.file)?.unwrap_or_else(|| json!({}));
+            let raw = json_servers(l.format, &root, ctx.cwd).and_then(|m| m.get(name)).cloned().unwrap_or_else(|| to_json(l.format, &old));
+            let entry = merged_entry(l.format, &raw, &old, &new);
+            let scope_flag = claude_scope(l.format).to_string();
+            let add = |e: &Value| ctx.clis.claude(ctx.cwd, &["mcp".into(), "add-json".into(), "--scope".into(), scope_flag.clone(), name.to_string(), e.to_string()]);
+            ctx.clis.claude(ctx.cwd, &["mcp".into(), "remove".into(), "--scope".into(), scope_flag.clone(), name.to_string()])?;
+            if let Err(e) = add(&entry) {
+                let _ = add(&raw);
+                return Err(e);
+            }
+            Ok(())
+        }
+        Format::Codex => edit_codex(&l.file, |t| {
+            let fresh = codex_table(&new);
+            let was = codex_table(&old);
+            let entry = t.get_mut(name).and_then(|i| i.as_table_mut()).ok_or_else(|| format!("{name} isn't there any more"))?;
+            for (k, _) in was.iter().filter(|(k, _)| *k != "enabled") {
+                entry.remove(k);
+            }
+            for (k, v) in fresh.iter().filter(|(k, _)| *k != "enabled") {
+                entry.insert(k, v.clone());
+            }
+            Ok(())
+        }),
+        f => edit_json(&l, ctx.cwd, |m| {
+            let raw = m.get(name).cloned().ok_or_else(|| format!("{name} isn't there any more"))?;
+            m.insert(name.to_string(), merged_entry(f, &raw, &old, &new));
+            Ok(())
+        }),
+    }
+}
+
 /// Change ~/.claude.json as little and as briefly as possible: re-read it,
 /// change one thing, replace the file in one step (permissions and a backup
 /// kept), then read it back. Claude Code writes the file too, each running
@@ -1163,6 +1288,13 @@ pub async fn mcp_add(app: tauri::AppHandle, agent: String, cwd: String, scope: S
 #[tauri::command]
 pub async fn mcp_remove(app: tauri::AppHandle, agent: String, cwd: String, scope: String, name: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || with_ctx(&app, &agent, &cwd, |c| remove(c, &scope, &name)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn mcp_update(app: tauri::AppHandle, agent: String, cwd: String, scope: String, name: String, edit: EditInput) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || with_ctx(&app, &agent, &cwd, |c| update(c, &scope, &name, edit)))
         .await
         .map_err(|e| e.to_string())?
 }

@@ -733,6 +733,7 @@ fn main() {
             mcp::mcp_list,
             mcp::mcp_add,
             mcp::mcp_remove,
+            mcp::mcp_update,
             mcp::mcp_set_enabled,
             menubar::tray_update,
             daemon::daemon_call,

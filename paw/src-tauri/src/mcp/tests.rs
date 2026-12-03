@@ -394,3 +394,80 @@ fn real_mcp_state_this_mac() {
         }
     }
 }
+
+fn new_token() -> EditInput {
+    EditInput { env: BTreeMap::from([("API_TOKEN".into(), "fresh-token".into())]), headers: BTreeMap::from([("Authorization".into(), "Bearer fresh".into())]), ..Default::default() }
+}
+
+#[test]
+fn an_edit_changes_what_it_names_and_keeps_the_rest() {
+    let mut old = stdio("files");
+    old.env.insert("OTHER".into(), "kept".into());
+    let e = EditInput { command_line: Some("uvx files-mcp --root ~/code".into()), env: BTreeMap::from([("API_TOKEN".into(), "new".into())]), remove_env: vec!["GONE".into()], ..Default::default() };
+    let s = edited(&old, e).unwrap();
+    assert_eq!((s.command.as_str(), s.args.clone()), ("uvx", vec!["files-mcp".to_string(), "--root".into(), "~/code".into()]));
+    assert_eq!((s.env["API_TOKEN"].as_str(), s.env["OTHER"].as_str()), ("new", "kept"));
+    // Nothing given: nothing changes (values the panel never saw stay).
+    assert_eq!(edited(&old, EditInput::default()).unwrap(), old);
+    let s = edited(&old, EditInput { remove_env: vec!["OTHER".into()], ..Default::default() }).unwrap();
+    assert!(!s.env.contains_key("OTHER"));
+    assert!(edited(&old, EditInput { command_line: Some(" ".into()), ..Default::default() }).is_err());
+    assert!(edited(&old, EditInput { env: BTreeMap::from([("TWO WORDS".into(), "x".into())]), ..Default::default() }).is_err());
+    // A remote server: the address and headers.
+    let s = edited(&http("r"), EditInput { url: Some("https://new.example.com/mcp".into()), ..new_token() }).unwrap();
+    assert_eq!((s.url.as_str(), s.headers["Authorization"].as_str()), ("https://new.example.com/mcp", "Bearer fresh"));
+}
+
+#[test]
+fn updates_land_in_every_agents_file_keeping_their_other_settings() {
+    let t = Tmp::new("update");
+    let (home, proj, cfg) = (t.home(), t.proj(), t.cfg());
+    let fake = FakeClaude::default();
+    std::fs::create_dir_all(home.join(".cursor")).unwrap();
+    // An entry with a setting Paw doesn't know about.
+    std::fs::write(home.join(".cursor/mcp.json"), r#"{"mcpServers":{"files":{"command":"npx","args":["x"],"env":{"API_TOKEN":"old"},"timeout":30000}}}"#).unwrap();
+    for agent in ["paw", "cursor-agent", "gemini", "opencode", "copilot", "codex"] {
+        let c = ctx(&t, &home, &proj, &cfg, agent, &fake);
+        let scope = if agent == "paw" { "paw" } else { "user" };
+        if agent != "cursor-agent" {
+            add(&c, scope, stdio("files")).unwrap();
+        }
+        add(&c, scope, http("remote")).unwrap();
+        update(&c, scope, "files", new_token()).unwrap();
+        update(&c, scope, "remote", new_token()).unwrap();
+        let l = location(agent, scope, &proj, &home, Some(&cfg)).unwrap();
+        let back = read_location(&l, &proj).unwrap();
+        let f = back.iter().find(|s| s.name == "files").unwrap();
+        assert_eq!(f.env["API_TOKEN"], "fresh-token", "{agent}");
+        let r = back.iter().find(|s| s.name == "remote").unwrap();
+        assert_eq!((r.headers["Authorization"].as_str(), r.url.as_str()), ("Bearer fresh", "https://mcp.example.com/mcp"), "{agent}");
+        assert!(update(&c, scope, "nope", new_token()).unwrap_err().contains("isn't there"), "{agent}");
+    }
+    let cursor = std::fs::read_to_string(home.join(".cursor/mcp.json")).unwrap();
+    assert!(cursor.contains("\"timeout\": 30000") && cursor.contains("fresh-token") && !cursor.contains("\"old\""), "{cursor}");
+    // A server switched off stays off.
+    let c = ctx(&t, &home, &proj, &cfg, "paw", &fake);
+    set_enabled(&c, "paw", "remote", false).unwrap();
+    update(&c, "paw", "remote", EditInput { url: Some("https://other.example.com".into()), ..Default::default() }).unwrap();
+    let back = read_location(&location("paw", "paw", &proj, &home, Some(&cfg)).unwrap(), &proj).unwrap();
+    assert!(!back.iter().find(|s| s.name == "remote").unwrap().enabled);
+}
+
+#[test]
+fn claude_code_updates_are_a_remove_and_an_add_with_the_whole_entry() {
+    let t = Tmp::new("claude-update");
+    let (home, proj, cfg) = (t.home(), t.proj(), t.cfg());
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"mcpServers":{"github":{"type":"http","url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer old"},"timeout":5}}}"#,
+    )
+    .unwrap();
+    let fake = FakeClaude::default();
+    let c = ctx(&t, &home, &proj, &cfg, "claude", &fake);
+    update(&c, "user", "github", new_token()).unwrap();
+    let calls = fake.0.lock().unwrap();
+    assert_eq!(calls[0].1, ["mcp", "remove", "--scope", "user", "github"]);
+    assert_eq!(&calls[1].1[..5], ["mcp", "add-json", "--scope", "user", "github"]);
+    let entry: Value = serde_json::from_str(&calls[1].1[5]).unwrap();
+    assert_eq!((entry["headers"]["Authorization"].as_str(), entry["timeout"].as_i64()), (Some("Bearer fresh"), Some(5)));
+}

@@ -4648,6 +4648,7 @@ function syncMcp() {
   if (key === mcp.key) return;
   mcp.key = key;
   mcp.adding = null;
+  mcp.editing = null;
   loadMcp();
 }
 
@@ -4712,6 +4713,37 @@ function mcpFormHtml(writable) {
     </form>`;
 }
 
+/** Editing a server (from its context menu): its command line or address,
+ *  and its env vars or headers by name. Their values never come to the
+ *  window: a box left empty keeps its value, × drops the variable. */
+const mcpTarget = (s) => (s.transport === "stdio" ? [s.command, ...s.args].map(shq).join(" ") : s.url);
+function mcpEditHtml(sc, s) {
+  const remote = s.transport !== "stdio";
+  const keys = remote ? s.header_keys : s.env_keys;
+  const rows = keys.map((k) => `<div class="mcp-kv" data-key="${esc(k)}"><span class="mcp-k" title="${esc(k)}">${esc(k)}${remote ? ":" : ""}</span>`
+    + `<input type="password" name="kv" placeholder="${tx("unchanged — type a new value")}" autocomplete="off" spellcheck="false" />`
+    + `<button type="button" class="sk-x" data-mcp-drop title="${remote ? tx("Remove this header") : tx("Remove this variable")}">×</button></div>`).join("");
+  return `<form class="mcp-form mcp-edit" data-scope="${esc(sc.id)}" data-name="${esc(s.name)}" data-remote="${remote ? 1 : ""}" autocomplete="off">
+      <div class="mcp-row"><span class="mcp-name">${esc(s.name)}</span><span class="sk-tag">${TRANSPORT_TAG[s.transport] ?? esc(s.transport)}</span></div>
+      <input name="target" value="${esc(mcpTarget(s))}" data-was="${esc(mcpTarget(s))}" placeholder="${remote ? "https://example.com/mcp" : "npx -y …"}" spellcheck="false" />
+      ${rows ? `<div class="mcp-hint">${remote ? tx("Headers: type a new value to replace one (an expired token, say); empty keeps it.") : tx("Environment: type a new value to replace one (an expired token, say); empty keeps it.")}</div>${rows}` : ""}
+      <textarea name="more" rows="2" placeholder="${remote ? tx("Add headers, one per line: Authorization: Bearer …") : tx("Add environment variables, one per line: API_KEY=…")}" spellcheck="false"></textarea>
+      <div class="skills-add-btns"><button type="button" data-mcp-cancel>${tx("Cancel")}</button><button type="submit" class="primary">${tx("Save")}</button></div>
+    </form>`;
+}
+
+function mcpMenu(row, x, y) {
+  const sc = mcp.report?.scopes.find((x) => x.id === row.dataset.scope);
+  const s = sc?.servers.find((x) => x.name === row.dataset.name);
+  if (!sc || !s) return;
+  const items = [];
+  if (sc.writable) items.push({ label: tx("Edit…"), run: () => { mcp.adding = null; mcp.editing = { scope: sc.id, name: s.name }; renderMcp(); } });
+  if (sc.can_toggle) items.push({ label: s.enabled ? tx("Switch off") : tx("Switch on"), run: () => row.querySelector("[data-mcp-toggle]")?.click() });
+  if (sc.writable) items.push("-", { label: tx("Remove…"), run: () => row.querySelector("[data-mcp-remove]")?.click() });
+  if (!items.length) items.push({ label: sc.note || tx("This file can't be changed from Paw."), run: () => {} });
+  contextMenu(x, y, items);
+}
+
 /** One list of every server the agent has, wherever it's configured. */
 function renderMcp() {
   const body = $("mcp-body");
@@ -4726,12 +4758,13 @@ function renderMcp() {
   if (!r) { body.innerHTML = `<div class="mcp-note">${tx("Reading…")}</div>`; return; }
   if (!r.supported) { body.innerHTML = `<div class="mcp-note">${esc(r.note)}</div>`; return; }
   const several = r.scopes.length > 1;
-  const rows = r.scopes.flatMap((sc) => sc.servers.map((s) => mcpServerHtml(sc, s, several))).join("");
+  const ed = mcp.editing;
+  const rows = r.scopes.flatMap((sc) => sc.servers.map((s) => (ed && ed.scope === sc.id && ed.name === s.name && sc.writable ? mcpEditHtml(sc, s) : mcpServerHtml(sc, s, several)))).join("");
   const form = mcp.adding && writable.length ? mcpFormHtml(writable) : "";
   const notes = [...new Set(r.scopes.filter((sc) => sc.note).map((sc) => sc.note))];
   body.innerHTML = (form || rows ? `<div class="mcp-list">${form}${rows}</div>` : `<div class="mcp-note">${writable.length ? tx("No MCP servers yet. + adds one.") : tx("No MCP servers yet.")}</div>`) +
     notes.map((n) => `<div class="mcp-note">${esc(n)}</div>`).join("");
-  body.querySelector(".mcp-form [name=name]")?.focus();
+  body.querySelector(".mcp-form [name=name], .mcp-edit [name=kv], .mcp-edit [name=target]")?.focus();
 }
 
 /** Running tabs of this agent load the change (see the comment above). */
@@ -4768,7 +4801,16 @@ async function mcpChange(fn, done) {
 }
 
 $("mcp-body").addEventListener("click", async (e) => {
-  if (e.target.closest("[data-mcp-cancel]")) { mcp.adding = null; renderMcp(); return; }
+  if (e.target.closest("[data-mcp-cancel]")) { mcp.adding = null; mcp.editing = null; renderMcp(); return; }
+  const drop = e.target.closest("[data-mcp-drop]");
+  if (drop) {
+    const kv = drop.closest(".mcp-kv");
+    const gone = kv.classList.toggle("drop");
+    kv.querySelector("input").disabled = gone;
+    drop.textContent = gone ? "↺" : "×";
+    drop.title = gone ? tx("Keep it") : tx("Remove");
+    return;
+  }
   const rm = e.target.closest("[data-mcp-remove]");
   if (rm) {
     const row = rm.closest(".mcp-srv");
@@ -4794,9 +4836,35 @@ $("mcp-body").addEventListener("change", (e) => {
     }, t.checked ? tx("{name} on", { name: row.dataset.name }) : tx("{name} off", { name: row.dataset.name }));
   }
 });
+$("mcp-body").addEventListener("contextmenu", (e) => {
+  const row = e.target.closest(".mcp-srv");
+  if (!row) return;
+  e.preventDefault();
+  mcpMenu(row, e.clientX, e.clientY);
+});
 $("mcp-body").addEventListener("submit", (e) => {
   e.preventDefault();
   const f = e.target;
+  if (f.classList.contains("mcp-edit")) {
+    const remote = !!f.dataset.remote;
+    const edit = { env: {}, headers: {}, remove_env: [], remove_headers: [] };
+    const target = f.elements.target.value;
+    if (target.trim() !== f.elements.target.dataset.was.trim()) edit[remote ? "url" : "command_line"] = target;
+    for (const kv of f.querySelectorAll(".mcp-kv")) {
+      const key = kv.dataset.key, val = kv.querySelector("input").value;
+      if (kv.classList.contains("drop")) edit[remote ? "remove_headers" : "remove_env"].push(key);
+      else if (val.trim()) edit[remote ? "headers" : "env"][key] = val;
+    }
+    for (const line of f.elements.more.value.split("\n").map((l) => l.trim()).filter(Boolean)) {
+      const at = line.indexOf(remote ? ":" : "=");
+      if (at <= 0) { mcpMsg(remote ? tx("Header lines are Name: value: {line}", { line }) : tx("Env lines are KEY=value: {line}", { line }), true); return; }
+      edit[remote ? "headers" : "env"][line.slice(0, at).trim()] = line.slice(at + 1).trim();
+    }
+    const name = f.dataset.name;
+    mcpChange(async (c) => { await invoke("mcp_update", { ...c, scope: f.dataset.scope, name, edit }); mcp.editing = null; return f.dataset.scope; },
+      tx("Saved {name}", { name }));
+    return;
+  }
   const v = (n) => f.elements[n].value;
   const server = { name: v("name"), transport: v("transport"), command_line: v("command_line"), url: v("url"), env: v("env"), headers: v("headers") };
   if (server.transport !== "stdio") server.env = "";

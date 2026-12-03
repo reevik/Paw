@@ -359,4 +359,12 @@ I18N.add("tr", {
   "Share": "Paylaş",
   "Save these settings to a file, or take them from one (another Mac, a teammate).": "Bu ayarları bir dosyaya kaydedin ya da bir dosyadan alın (başka bir Mac, bir ekip arkadaşı).",
   "Import or export factories": "Fabrikaları içe ya da dışa aktar",
+  "Gives up after {timeout}.": "{timeout} sonra vazgeçer.",
+  "Waits for your approval": "Onayını bekler",
+  "Approve to go on, or reject to stop the run.": "Devam etmek için onayla ya da çalıştırmayı durdurmak için reddet.",
+  "Waits until this changes": "Bu değişene kadar bekler",
+  "A file, or anything in a folder (relative to the run's folder). Only a change after it began to wait counts.": "Bir dosya ya da bir klasördeki herhangi bir şey (çalıştırmanın klasörüne göre). Yalnızca beklemeye başladıktan sonraki bir değişiklik sayılır.",
+  "Waits until": "Şu zamana kadar bekler",
+  "Waits for a signal": "Bir sinyal bekler",
+  "The body becomes this node's answer. Every run waiting here goes on (?run=<id> picks one); a signal while no run waits here, or again after it went on, is ignored.": "Gövde bu düğümün yanıtı olur. Burada bekleyen her çalıştırma devam eder (?run=<id> birini seçer); burada bekleyen çalıştırma yokken ya da devam ettikten sonra tekrar gelen sinyal yok sayılır.",
 });

@@ -71,6 +71,16 @@ function initFactories() {
 
 // ---------- the sidebar's Factories section ----------
 const triggerOf = (id) => factoryState.triggers.factories?.[id] ?? null;
+/** What a wait node waits for: { kind, text } (wait: "<command>", or wait: { command | approval | file | webhook | at }). */
+function waitOf(node) {
+  const w = node?.wait;
+  if (w == null) return null;
+  if (typeof w === "string") return { kind: "command", text: w };
+  for (const kind of ["command", "approval", "file", "webhook", "at"]) {
+    if (w[kind] != null) return { kind, text: kind === "webhook" ? "" : String(w[kind]) };
+  }
+  return { kind: "command", text: "" };
+}
 const TRIGGER_WORD = { watch: tx("Watching"), every: tx("Scheduled"), at: tx("Scheduled"), webhook: tx("Webhook"), file: tx("Watching files"), repeat: tx("Repeating") };
 
 function factoryStatus(id) {
@@ -507,10 +517,17 @@ nodes:             # required; ids use letters, digits, - and _
     wait: "curl -sf localhost:8080/health"
     every: 30s
     timeout: 10m
+  - id: go-ahead               # wait until something happens (one of these): it resumes the run, once
+    needs: [settle]
+    wait: { approval: "Staging looks fine. Release it?" }   # the user approves (or rejects: the run stops)
+    # wait: { file: deploy/done.flag }   # the file (or anything in the folder) changes after the node began to wait
+    # wait: { webhook: true }            # something POSTs to http://127.0.0.1:4747/factories/<file name>/signal/<node id> (true, or a secret); the body is the node's answer
+    # wait: { at: "09:00" }              # that time of day comes
+    timeout: 1d
 Nodes that don't need each other run side by side. A node whose inputs were all skipped is skipped too.
 Asking the user: every agent node has an ask_user tool: it asks the user a question (with choices if useful) in Paw, notifies them, and waits for the answer. For a plan or result the user should sign off, use approve: true on that node (with loop: { back_to: <node>, max: N } and no until, a rejection sends it back with the user's reasons). Never make nodes wait for answer files, poll with sleep loops or call osascript for this.
 Files: each run has its own folder for files nodes share (each node is told where); keep plans and state there, not in a fixed folder, since runs can go in parallel. A run works in the factory's folder, or in the one a webhook (?folder=) or Paw Agent (run_factory) gave it. When a factory needs something from the user to start (which project, what to do), make its first node ask with ask_user: the user answers in the view or in that node's session. Don't ask for it with files.
-A run goes once through the nodes. To react to events (a new commit, an alert, a file), prefer a trigger over a long wait node: a watch trigger whose command succeeds once per new event starts one run per event. Use repeat for a pipeline that should loop. Triggers start at most parallel runs of a factory at once; what fires beyond that waits its turn. The file name is the factory's id; each run is kept in ~/.paw/factories/<id>/<execution-id>/.`;
+A run goes once through the nodes. Triggers start runs; wait nodes resume a run that's waiting for an event (an approval, a file, an alert's webhook, a time), and an event that comes when no run waits there, or again after it went on, is ignored. To react to events that start new work (a new commit, an alert, a file), prefer a trigger over a long wait node: a watch trigger whose command succeeds once per new event starts one run per event. Use repeat for a pipeline that should loop. Triggers start at most parallel runs of a factory at once; what fires beyond that waits its turn. The file name is the factory's id; each run is kept in ~/.paw/factories/<id>/<execution-id>/.`;
 
 function factoryPrompt(S, text) {
   const f = factoryById(S.factory.id);
@@ -563,7 +580,7 @@ function factoryPlan(S) {
       needs: n.needs ?? [],
       condFrom: n.when?.from ?? null,
       // A wait node at work is waiting on its check, not running an agent.
-      state: n.wait && r?.state === "running" ? "checking" : r?.state ?? "waiting",
+      state: waitOf(n)?.kind === "command" && r?.state === "running" ? "checking" : r?.state ?? "waiting",
       model: n.wait ? tx("waits") : (n.model || def.model || ""),
       edits: n.wait ? true : n.edits !== false,
       startedAt: r?.started_at ?? null,
@@ -1595,10 +1612,25 @@ function factorySideHtml(S, plan, f) {
       : tx("Sent back by {node} in round {n}", { node: esc(title(r.feedback.from)), n: r.feedback.round });
     parts.push(`<details class="tk-fold" open><summary>${sentBack}</summary><div class="tk-md">${renderMarkdown(clipEnd(r.feedback.text, 4000))}</div></details>`);
   }
-  if (node.wait) {
+  const wait = waitOf(node);
+  const givesUp = node.timeout ? `<div class="tk-dim">${tx("Gives up after {timeout}.", { timeout: esc(node.timeout) })}</div>` : "";
+  if (wait?.kind === "command") {
     const every = esc(node.every || "30s");
     const checks = node.timeout ? tx("Checks every {every}, gives up after {timeout}", { every, timeout: esc(node.timeout) }) : tx("Checks every {every}", { every });
-    parts.push(`<label class="tk-lbl">${tx("Waits until this succeeds")}</label><div class="tk-pre">${esc(node.wait)}</div><div class="tk-dim">${checks}${r?.checks ? ` · ${(r.checks === 1 ? tx("checked {n} time", { n: r.checks }) : tx("checked {n} times", { n: r.checks }))}` : ""}</div>`);
+    parts.push(`<label class="tk-lbl">${tx("Waits until this succeeds")}</label><div class="tk-pre">${esc(wait.text)}</div><div class="tk-dim">${checks}${r?.checks ? ` · ${(r.checks === 1 ? tx("checked {n} time", { n: r.checks }) : tx("checked {n} times", { n: r.checks }))}` : ""}</div>`);
+  } else if (wait?.kind === "approval") {
+    parts.push(`<label class="tk-lbl">${tx("Waits for your approval")}</label><div>${wait.text.trim() ? esc(wait.text) : `<span class="tk-dim">${tx("Approve to go on, or reject to stop the run.")}</span>`}</div>${givesUp}`);
+  } else if (wait?.kind === "file") {
+    parts.push(`<label class="tk-lbl">${tx("Waits until this changes")}</label><div class="tk-pre">${esc(wait.text)}</div>`
+      + `<div class="tk-dim">${tx("A file, or anything in a folder (relative to the run's folder). Only a change after it began to wait counts.")}</div>${givesUp}`);
+  } else if (wait?.kind === "at") {
+    parts.push(`<label class="tk-lbl">${tx("Waits until")}</label><div>${esc(wait.text)}</div>${givesUp}`);
+  } else if (wait?.kind === "webhook") {
+    const url = `http://127.0.0.1:${factoryState.triggers.port ?? 4747}/factories/${f?.id ?? S.factory.id}/signal/${node.id}`;
+    const secret = typeof node.wait.webhook === "string";
+    parts.push(`<label class="tk-lbl">${tx("Waits for a signal")}</label><div class="fa-hook"><div class="tk-dim">${tx("POST to")}</div><div class="tk-pre">${esc(url)}</div>`
+      + `<div class="tk-dim">${tx("for example")}</div><div class="tk-pre">curl -X POST${secret ? ` -H "X-Paw-Token: &lt;secret&gt;"` : ""} -d @alert.json ${esc(url)}</div>`
+      + `<div class="tk-dim">${tx("The body becomes this node's answer. Every run waiting here goes on (?run=<id> picks one); a signal while no run waits here, or again after it went on, is ignored.")}</div></div>${givesUp}`);
   } else {
     const what = [
       node.skills && `<label class="tk-lbl">${tx("Skills")}</label><div>${node.skills.length ? chips(node.skills) : `<span class="tk-dim">${tx("none")}</span>`}</div>`,
@@ -1664,7 +1696,7 @@ function factorySummaryHtml(S, plan, f) {
   const sb = def.sandbox ? factorySandbox(def.sandbox) : settings.sandbox;
   parts.push(`<div class="tk-dim">${sb?.enabled ? esc(sandboxSummary(sb)) : tx("No sandbox: its nodes run like a tab without one.")}</div>`);
   // What runs outside it even so: wait nodes' and the watch trigger's commands.
-  const waits = def.nodes.filter((n) => n.wait).length, watch = !!def.trigger?.watch;
+  const waits = def.nodes.filter((n) => waitOf(n)?.kind === "command").length, watch = !!def.trigger?.watch;
   if (sb?.enabled && (waits || watch)) {
     parts.push(`<div class="tk-dim fa-unboxed">${waits && watch ? tx("Its wait nodes' and its watch trigger's commands run without a sandbox.")
       : waits ? tx("Its wait nodes' commands run without a sandbox.") : tx("Its watch trigger's command runs without a sandbox.")}</div>`);

@@ -70,6 +70,10 @@ pub struct NodeRun {
     /// A wait node: how many times it checked.
     #[serde(default)]
     pub checks: u32,
+    /// A wait node: since when it waits (kept across a restart of Paw, so a
+    /// file changed or a time passed meanwhile still counts).
+    #[serde(default)]
+    pub waiting_since: Option<u64>,
     /// The round it's in when it's part of a loop (1 = the first pass).
     #[serde(default)]
     pub round: u32,
@@ -225,7 +229,7 @@ fn working(n: &NodeRun) -> bool {
 /// What `pump` decided to start (started outside the lock).
 enum Start {
     Agent { run: String, node: String, opts: Box<StartOpts>, prompt: String, timeout: Option<Duration> },
-    Wait { run: String, node: String, command: String, folder: PathBuf, env: Vec<(String, String)>, every: Duration, timeout: Option<Duration> },
+    Wait { run: String, node: String, what: WaitKind, folder: PathBuf, env: Vec<(String, String)>, every: Duration, timeout: Option<Duration>, since: u64 },
 }
 
 #[derive(Default)]
@@ -336,6 +340,8 @@ impl Runner {
         let r = runner.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
+            // Wait nodes of runs that went on waiting take up their waits.
+            r.pump_all();
             for (f, folder, payload) in resume {
                 let repeats = factory_file(&f).and_then(|p| load(&f, &p).factory).is_some_and(|d| repeat_of(&d).is_some());
                 if repeats && !r.is_paused(&f) && !r.running_in(&f, &folder) {
@@ -631,6 +637,7 @@ impl Runner {
     pub fn retry(self: &Arc<Self>, run: &str, node: &str) -> Result<(), String> {
         self.reset(run, node, |n| {
             n.state = "waiting".into();
+            n.waiting_since = None;
             n.error = None;
             n.result.clear();
             n.note.clear();
@@ -762,40 +769,143 @@ impl Runner {
                     }
                 });
             }
-            Start::Wait { run, node, command, folder, env, every, timeout } => {
+            Start::Wait { run, node, what, folder, env, every, timeout, since } => {
                 tauri::async_runtime::spawn(async move {
                     let deadline = timeout.map(|t| Instant::now() + t);
-                    loop {
-                        if !me.is_running(&run, &node) {
-                            return;
-                        }
-                        let (cmd, dir, env) = (command.clone(), folder.clone(), env.clone());
-                        let out = tauri::async_runtime::spawn_blocking(move || check_with(&cmd, &dir, &env)).await.unwrap_or_else(|e| (false, e.to_string()));
-                        if !me.is_running(&run, &node) {
-                            return;
-                        }
-                        {
-                            let mut st = me.state.lock().unwrap();
-                            if let Some(n) = st.runs.iter_mut().find(|r| r.id == run).and_then(|r| r.node_mut(&node)) {
-                                n.checks += 1;
-                                let last = out.1.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
-                                let msg = format!("Check {}: {}{}", n.checks, if out.0 { "yes" } else { "not yet" }, if last.is_empty() { String::new() } else { format!(" · {last}") });
-                                log(n, "check", &msg);
+                    let late = |me: &Arc<Runner>| {
+                        me.node_ended(&run, &node, Err(format!("What it waits for didn't come within {}.", fmt_duration(timeout.unwrap()))), false)
+                    };
+                    match what {
+                        WaitKind::Command(command) => loop {
+                            if !me.is_running(&run, &node) {
+                                return;
                             }
-                            st.dirty.insert(run.clone());
+                            let (cmd, dir, env) = (command.clone(), folder.clone(), env.clone());
+                            let out = tauri::async_runtime::spawn_blocking(move || check_with(&cmd, &dir, &env)).await.unwrap_or_else(|e| (false, e.to_string()));
+                            if !me.is_running(&run, &node) {
+                                return;
+                            }
+                            {
+                                let mut st = me.state.lock().unwrap();
+                                if let Some(n) = st.runs.iter_mut().find(|r| r.id == run).and_then(|r| r.node_mut(&node)) {
+                                    n.checks += 1;
+                                    let last = out.1.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                                    let msg = format!("Check {}: {}{}", n.checks, if out.0 { "yes" } else { "not yet" }, if last.is_empty() { String::new() } else { format!(" · {last}") });
+                                    log(n, "check", &msg);
+                                }
+                                st.dirty.insert(run.clone());
+                            }
+                            me.flush(false);
+                            if out.0 {
+                                return me.node_ended(&run, &node, Ok(clip_end(out.1.trim(), RESULT_CHARS)), false);
+                            }
+                            if deadline.is_some_and(|d| Instant::now() + every > d) {
+                                return me.node_ended(&run, &node, Err(format!("It still wasn't true after {}.", fmt_duration(timeout.unwrap()))), false);
+                            }
+                            tokio::time::sleep(every).await;
+                        },
+                        WaitKind::Approval(_) => {
+                            let who = {
+                                let st = me.state.lock().unwrap();
+                                st.runs.iter().find(|r| r.id == run).map(|r| who(r, &node))
+                            };
+                            if let Some(w) = who {
+                                notify(&w, "Waits for your approval.");
+                            }
+                            // Approving or rejecting is `decide`; here only the timeout.
+                            if let Some(t) = timeout {
+                                tokio::time::sleep(t).await;
+                                let still = {
+                                    let st = me.state.lock().unwrap();
+                                    st.runs.iter().find(|r| r.id == run).and_then(|r| r.node(&node)).is_some_and(|n| n.gate)
+                                };
+                                if still {
+                                    {
+                                        let mut st = me.state.lock().unwrap();
+                                        if let Some(n) = st.runs.iter_mut().find(|r| r.id == run).and_then(|r| r.node_mut(&node)) {
+                                            n.gate = false;
+                                        }
+                                    }
+                                    late(&me);
+                                }
+                            }
                         }
-                        me.flush(false);
-                        if out.0 {
-                            return me.node_ended(&run, &node, Ok(clip_end(out.1.trim(), RESULT_CHARS)), false);
+                        WaitKind::File(path) => {
+                            let path = if path.starts_with('~') || path.starts_with('/') { crate::agents::expand_home(&path) } else { folder.join(&path) };
+                            // What it was like when the node began to wait; a change since (or a
+                            // file written after that moment, from before a restart) resumes it.
+                            let first = super::triggers::file_signature(&path);
+                            loop {
+                                if !me.is_running(&run, &node) {
+                                    return;
+                                }
+                                let sig = super::triggers::file_signature(&path);
+                                if sig != first || sig.is_some_and(|(newest, _)| newest > since) {
+                                    // Once it's quiet for a moment (a file being written).
+                                    tokio::time::sleep(super::triggers::FILE_QUIET).await;
+                                    if super::triggers::file_signature(&path) == sig && me.is_running(&run, &node) {
+                                        let what = if sig.is_none() { "is gone" } else if first.is_none() { "appeared" } else { "changed" };
+                                        return me.node_ended(&run, &node, Ok(format!("{} {what}.", path.display())), false);
+                                    }
+                                    continue;
+                                }
+                                if deadline.is_some_and(|d| Instant::now() > d) {
+                                    return late(&me);
+                                }
+                                tokio::time::sleep(super::triggers::FILE_POLL).await;
+                            }
                         }
-                        if deadline.is_some_and(|d| Instant::now() + every > d) {
-                            return me.node_ended(&run, &node, Err(format!("It still wasn't true after {}.", fmt_duration(timeout.unwrap()))), false);
+                        WaitKind::At(times) => {
+                            let Some(at) = super::triggers::next_after(&times, since) else { return };
+                            loop {
+                                if !me.is_running(&run, &node) {
+                                    return;
+                                }
+                                let now = now_ms();
+                                if now >= at {
+                                    let t = times.iter().map(|(h, m)| format!("{h:02}:{m:02}")).collect::<Vec<_>>().join(", ");
+                                    return me.node_ended(&run, &node, Ok(format!("It's time ({t}).")), false);
+                                }
+                                if deadline.is_some_and(|d| Instant::now() > d) {
+                                    return late(&me);
+                                }
+                                // Checked every half minute: a sleeping Mac's clock jumps.
+                                tokio::time::sleep(Duration::from_millis((at - now).min(30_000))).await;
+                            }
                         }
-                        tokio::time::sleep(every).await;
+                        // The signal comes through `signal`; here only the timeout.
+                        WaitKind::Webhook(_) => {
+                            if let Some(t) = timeout {
+                                tokio::time::sleep(t).await;
+                                if me.is_running(&run, &node) {
+                                    late(&me);
+                                }
+                            }
+                        }
                     }
                 });
             }
         }
+    }
+
+    /// A signal for a wait node on a webhook (`POST /factories/<id>/signal/<node>`):
+    /// every run of the factory waiting there goes on (just `run`, if given),
+    /// with the request's body as the node's answer. The runs that resumed;
+    /// an error with its HTTP status when none was waiting (a signal from
+    /// before the node waits, or a repeat after it went on, is ignored).
+    pub fn signal(self: &Arc<Self>, factory: &str, node: &str, run: Option<&str>, token: Option<&str>, payload: Option<String>) -> Result<Vec<String>, (u16, String)> {
+        let resumed = signal_targets(&self.state.lock().unwrap().runs, factory, node, run, token)?;
+        let answer = payload.map(|p| clip_end(p.trim(), RESULT_CHARS)).unwrap_or_else(|| "(The signal came, with no body.)".into());
+        for r in &resumed {
+            {
+                let mut st = self.state.lock().unwrap();
+                if let Some(n) = st.runs.iter_mut().find(|x| &x.id == r).and_then(|x| x.node_mut(node)) {
+                    log(n, "check", "The signal came.");
+                }
+            }
+            self.node_ended(r, node, Ok(answer.clone()), false);
+        }
+        Ok(resumed)
     }
 
     fn is_running(&self, run: &str, node: &str) -> bool {
@@ -1062,15 +1172,37 @@ fn pump_in(r: &mut Run, limit: usize, busy: &mut usize, editing: &mut HashSet<Pa
             continue;
         }
         let folder = folder.clone();
-        if let Some(cmd) = &def.wait {
+        if let Some(w) = &def.wait {
+            let what = match w.kind() {
+                Ok(k) => k,
+                Err(e) => {
+                    let n = &mut r.nodes[i];
+                    n.state = "failed".into();
+                    n.error = Some(e);
+                    n.ended_at = Some(now_ms());
+                    continue;
+                }
+            };
             let n = &mut r.nodes[i];
             n.state = "running".into();
-            n.started_at = Some(now_ms());
+            // Taking up its wait again after a restart: since when it began.
+            if n.waiting_since.is_none() || n.started_at.is_none() {
+                n.started_at = Some(now_ms());
+            }
             n.ended_at = None;
+            let since = *n.waiting_since.get_or_insert(now_ms());
+            // Your approval: the node waits like a finished node you approve.
+            if let WaitKind::Approval(ask) = &what {
+                n.state = "needs".into();
+                n.gate = true;
+                n.result = if ask.is_empty() { "Approve to go on, or reject to stop the run.".into() } else { ask.clone() };
+                log(n, "ask", "Waits for your approval.");
+            }
             starts.push(Start::Wait {
                 run: r.id.clone(),
                 node: def.id.clone(),
-                command: cmd.clone(),
+                what,
+                since,
                 folder,
                 // The run's own folders, for commands that read what its nodes wrote.
                 env: dir.iter().flat_map(|d| [("PAW_RUN_DIR".to_string(), d.display().to_string()), ("PAW_RUN_FILES".to_string(), d.join("files").display().to_string())]).collect(),
@@ -1157,6 +1289,29 @@ fn pump_in(r: &mut Run, limit: usize, busy: &mut usize, editing: &mut HashSet<Pa
         };
     }
     starts
+}
+
+/// The runs a signal for `node` resumes (see `Runner::signal`).
+fn signal_targets(runs: &[Run], factory: &str, node: &str, run: Option<&str>, token: Option<&str>) -> Result<Vec<String>, (u16, String)> {
+    let hooks: Vec<(&Run, String)> = runs
+        .iter()
+        .filter(|r| r.factory == factory && run.is_none_or(|id| r.id == id))
+        .filter_map(|r| match r.def_node(node).and_then(|d| d.wait.as_ref()).map(|w| w.kind()) {
+            Some(Ok(WaitKind::Webhook(secret))) => Some((r, secret)),
+            _ => None,
+        })
+        .collect();
+    if hooks.is_empty() {
+        return Err((404, format!("No run of “{factory}” has a node “{node}” that waits for a webhook (give it wait: {{ webhook: true }}).")));
+    }
+    let waiting: Vec<&(&Run, String)> = hooks.iter().filter(|(r, _)| active_run(r) && r.node(node).is_some_and(|n| n.state == "running")).collect();
+    if waiting.iter().any(|(_, secret)| !secret.is_empty() && token != Some(secret.as_str())) {
+        return Err((401, "Wrong or missing token (X-Paw-Token header, or ?token=).".into()));
+    }
+    if waiting.is_empty() {
+        return Err((409, format!("No run is waiting at “{node}” now, so the signal is ignored.")));
+    }
+    Ok(waiting.iter().map(|(r, _)| r.id.clone()).collect())
 }
 
 /// Your decision on a node waiting for approval (see `Runner::decide`).
@@ -1262,6 +1417,7 @@ fn send_back(r: &mut Run, node: &str, l: &Loop, round: u32, feedback: &str) {
         x.gate = false;
         x.question = None;
         x.state = "waiting".into();
+        x.waiting_since = None;
         x.round = round + 1;
         x.started_at = None;
         x.ended_at = None;
@@ -1507,6 +1663,20 @@ fn move_old_runs(dir: &Path) {
     let _ = std::fs::remove_dir(&old); // if it's empty now
 }
 
+/// A run Paw stopped in the middle of, when only your approval or wait nodes
+/// were going (no agent at work): it waits on. A wait node takes up its wait
+/// again (since when it began). Whether it does.
+fn waits_on(r: &mut Run) -> bool {
+    let waits = |r: &Run, n: &NodeRun| n.gate || r.def_node(&n.id).is_some_and(|d| d.is_wait());
+    if !(active_run(r) && r.nodes.iter().any(|n| active(&n.state)) && r.nodes.iter().filter(|n| active(&n.state)).all(|n| waits(r, n))) {
+        return false;
+    }
+    for n in r.nodes.iter_mut().filter(|n| active(&n.state) && !n.gate) {
+        n.state = "waiting".into();
+    }
+    true
+}
+
 /// Runs from before; any that were going when Paw stopped are marked stopped.
 fn load_runs() -> Vec<Run> {
     let Some(d) = factories_dir() else { return vec![] };
@@ -1521,8 +1691,7 @@ fn load_runs() -> Vec<Run> {
         .collect();
     runs.sort_by_key(|r: &Run| r.started_at);
     for r in &mut runs {
-        // Waiting only for your approval: nothing was running, so it waits on.
-        if active_run(r) && r.nodes.iter().any(|n| n.gate) && r.nodes.iter().filter(|n| active(&n.state)).all(|n| n.gate) {
+        if waits_on(r) {
             continue;
         }
         if active_run(r) {
@@ -1804,5 +1973,97 @@ nodes:
         assert!(check("test 1 -eq 1 && echo ready", &d).0);
         let (ok, out) = check("echo not yet; exit 3", &d);
         assert!(!ok && out.contains("not yet"));
+    }
+
+    const WAITS: &str = r#"
+name: Waits
+model: anthropic/claude-sonnet-5-5
+nodes:
+  - { id: build, prompt: b }
+  - { id: ok, needs: [build], wait: { approval: "Ship it?" } }
+  - { id: alert, needs: [ok], wait: { webhook: s3cret } }
+  - { id: ship, needs: [alert], prompt: s }
+"#;
+
+    #[test]
+    fn a_wait_for_approval_holds_the_run_until_you_approve() {
+        let mut r = run_of(WAITS);
+        let mut busy = 0;
+        assert_eq!(started(&pump(&mut r, 9, &mut busy, "")), ["build"]);
+        finish(&mut r, "build", "built");
+        busy = 0;
+        assert_eq!(started(&pump(&mut r, 9, &mut busy, "")), ["ok"]);
+        let ok = r.node("ok").unwrap();
+        assert_eq!((ok.state.as_str(), ok.gate, ok.result.as_str()), ("needs", true, "Ship it?"));
+        assert!(ok.waiting_since.is_some());
+        assert_eq!(busy, 0, "a wait isn't an agent at work");
+        assert!(pump(&mut r, 9, &mut busy, "").is_empty(), "nothing goes on before you decide");
+        assert_eq!(r.state, "running");
+        decide_in(&mut r, "ok", true, None).unwrap();
+        assert_eq!(started(&pump(&mut r, 9, &mut busy, "")), ["alert"]);
+        // Rejected (no loop): the run stops there.
+        let mut r = run_of(WAITS);
+        pump(&mut r, 9, &mut 0, "");
+        finish(&mut r, "build", "built");
+        pump(&mut r, 9, &mut 0, "");
+        decide_in(&mut r, "ok", false, Some("not today".into())).unwrap();
+        assert!(pump(&mut r, 9, &mut 0, "").is_empty());
+        assert_eq!(r.state, "stopped");
+    }
+
+    #[test]
+    fn a_signal_resumes_only_runs_waiting_for_it_once() {
+        let mut a = run_of(WAITS);
+        a.factory = "waits".into();
+        let mut b = a.clone();
+        b.id = "r2".into();
+        let mut c = a.clone();
+        c.id = "r3".into();
+        for r in [&mut a, &mut b] {
+            for id in ["build", "ok"] {
+                finish(r, id, "x");
+            }
+            r.node_mut("alert").unwrap().state = "running".into();
+        }
+        // c hasn't reached the wait yet: a signal now isn't for it.
+        let runs = vec![a.clone(), b.clone(), c.clone()];
+        assert_eq!(signal_targets(&runs, "waits", "alert", None, Some("s3cret")).unwrap(), ["r1", "r2"]);
+        assert_eq!(signal_targets(&runs, "waits", "alert", Some("r2"), Some("s3cret")).unwrap(), ["r2"]);
+        assert_eq!(signal_targets(&runs, "waits", "alert", None, Some("nope")).unwrap_err().0, 401);
+        assert_eq!(signal_targets(&runs, "waits", "ship", None, None).unwrap_err().0, 404, "ship doesn't wait for a webhook");
+        assert_eq!(signal_targets(&runs, "other", "alert", None, None).unwrap_err().0, 404);
+        // Once it went on, the same signal again is ignored.
+        a.node_mut("alert").unwrap().state = "done".into();
+        b.node_mut("alert").unwrap().state = "done".into();
+        let runs = vec![a, b, c];
+        assert_eq!(signal_targets(&runs, "waits", "alert", None, Some("s3cret")).unwrap_err().0, 409);
+    }
+
+    #[test]
+    fn after_a_restart_a_run_at_wait_nodes_waits_on_and_one_with_an_agent_at_work_doesnt() {
+        let mut r = run_of(WAITS);
+        finish(&mut r, "build", "x");
+        finish(&mut r, "ok", "x");
+        let n = r.node_mut("alert").unwrap();
+        n.state = "running".into();
+        n.started_at = Some(5);
+        n.waiting_since = Some(5);
+        assert!(waits_on(&mut r));
+        assert_eq!(r.node("alert").unwrap().state, "waiting");
+        // Pumped again: the wait goes on from when it began.
+        let starts = pump(&mut r, 9, &mut 0, "");
+        assert!(matches!(&starts[..], [Start::Wait { since: 5, .. }]));
+        assert_eq!(r.node("alert").unwrap().started_at, Some(5));
+        // An agent node was at work: no.
+        let mut r = run_of(WAITS);
+        r.node_mut("build").unwrap().state = "running".into();
+        assert!(!waits_on(&mut r));
+    }
+
+    #[test]
+    fn a_time_of_day_comes_after_the_wait_began() {
+        let now = 1_800_000_000_000u64; // some moment
+        let t = super::super::triggers::next_after(&[(0, 0), (12, 0)], now).unwrap();
+        assert!(t > now && t <= now + 24 * 3600 * 1000);
     }
 }

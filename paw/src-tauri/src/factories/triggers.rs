@@ -10,6 +10,11 @@
 //! - `file: <path>`: a run when the file (or anything in the folder) changes,
 //!   once it has been quiet for a moment.
 //!
+//! Wait nodes are the other way round: a run waits at one until its event
+//! comes (`POST /factories/<id>/signal/<node>` for a wait on a webhook); what
+//! comes when no run waits there is turned away (409), so a signal resumes a
+//! run once, never starts one.
+//!
 //! A trigger has at most `parallel` runs of a factory going at once (default 1);
 //! what fires beyond that waits its turn (one waiting run per project folder).
 //! A webhook can name the project folder a run works in (`?folder=` or an
@@ -25,8 +30,8 @@ use tauri::{AppHandle, Manager};
 
 pub const DEFAULT_PORT: u16 = 4747;
 const RESCAN: Duration = Duration::from_secs(5);
-const FILE_POLL: Duration = Duration::from_secs(2);
-const FILE_QUIET: Duration = Duration::from_secs(2);
+pub(super) const FILE_POLL: Duration = Duration::from_secs(2);
+pub(super) const FILE_QUIET: Duration = Duration::from_secs(2);
 const BODY_LIMIT: usize = 1 << 20;
 const FILE_LIMIT: usize = 5000; // files looked at under a watched folder
 
@@ -151,12 +156,24 @@ fn next_at(times: &[(u32, u32)]) -> Option<u64> {
     Some((secs - secs % 60 + mins as u64 * 60) * 1000)
 }
 
+/// The first of these times of day after `after_ms` (ms since the epoch), in
+/// ms: where a wait node waiting since then goes on.
+pub(super) fn next_after(times: &[(u32, u32)], after_ms: u64) -> Option<u64> {
+    let secs = after_ms / 1000;
+    let t = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    let now_min = tm.tm_hour as u32 * 60 + tm.tm_min as u32;
+    let mins = times.iter().map(|(h, m)| h * 60 + m).map(|t| if t > now_min { t - now_min } else { t + 24 * 60 - now_min }).min()?;
+    Some((secs - secs % 60 + mins as u64 * 60) * 1000)
+}
+
 fn paused_path() -> Option<PathBuf> {
     super::runner::factories_dir().map(|d| d.join(".paused.json"))
 }
 
 /// (newest modification, how many files) of a file or a folder's files.
-fn file_signature(path: &Path) -> Option<(u64, usize)> {
+pub(super) fn file_signature(path: &Path) -> Option<(u64, usize)> {
     let mtime = |m: &std::fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_dir() {
@@ -573,6 +590,20 @@ impl Triggers {
         };
         if method != "POST" {
             return (405, json!({ "error": "Use POST." }));
+        }
+        // POST /factories/<id>/signal/<node>[?run=<run>]: resume the runs
+        // waiting at that node (a wait node with `webhook`).
+        if parts.get(2) == Some(&"signal") {
+            let Some(node) = parts.get(3).filter(|n| !n.is_empty()) else {
+                return (404, json!({ "error": "Use POST /factories/<id>/signal/<node>." }));
+            };
+            let q = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(&format!("{k}="))).map(url_decode);
+            let token = headers.get("x-paw-token").cloned().or_else(|| q("token"));
+            let payload = (!body.trim().is_empty()).then_some(body);
+            return match self.runner.signal(id, node, q("run").as_deref(), token.as_deref(), payload) {
+                Ok(runs) => (200, json!({ "resumed": runs })),
+                Err((code, e)) => (code, json!({ "error": e })),
+            };
         }
         let secret = {
             let entries = self.entries.lock().unwrap();

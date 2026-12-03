@@ -1,6 +1,6 @@
 # Factories
 
-A factory is a pipeline of agents that you describe once in a YAML file. Paw runs it in the background, so a run keeps going when the window is closed. Each **node** is one agent with its own task, model, skills, tools and MCP servers, or a **wait** that holds the run until a command succeeds.
+A factory is a pipeline of agents that you describe once in a YAML file. Paw runs it in the background, so a run keeps going when the window is closed. Each **node** is one agent with its own task, model, skills, tools and MCP servers, or a **wait** that holds the run until something happens: a command succeeds, you approve, a file changes, an alert calls its webhook, or a time of day comes. Triggers start runs; waits resume them.
 
 Factory files live in `~/.paw/factories/<id>.yaml`: the file name is the factory's **id** (`error-spike`), which webhooks, run folders and `/factory` use; `name` is what you see. The sidebar's **Factories** section lists them. Click one to open it, or press **+** to make a new one. In a tab, `/factories` lists them and `/factory new <name>` makes one.
 
@@ -71,6 +71,33 @@ nodes:
 - **Joins:** `join: all` (the default) waits for every input. `join: any` goes on as soon as the first input is done.
 - **Branches:** `when` runs a node only if an earlier node's answer matches `matches`, or doesn't match `not_matches`. Both are regular expressions and ignore case. The node in `from` has to come before it. A node whose condition doesn't hold is skipped, and so is a node whose inputs were all skipped.
 - **Waits:** a node with `wait` runs its command every `every` (30s by default) until it succeeds. Its output is passed on like an answer. A `timeout` makes it fail when the time runs out. The command runs in the run's project folder, with `$PAW_RUN_FILES` set to the run's shared files folder (and `$PAW_RUN_DIR` to the run's folder).
+- **Wait until:** a `wait` can also hold the run until an event, which resumes it (see below).
+
+### Wait until
+
+A wait node with one of these resumes the run when that happens. Only what happens while the node waits counts: an event from before it began to wait, or one that comes again after it went on, is ignored. So one alert resumes a run once, however often it fires.
+
+```yaml
+  - id: go-ahead
+    needs: [staging]
+    wait: { approval: "Staging looks fine. Release it?" }   # you approve in Paw (or reject: the run stops)
+  - id: alert-clear
+    needs: [deploy]
+    wait: { webhook: s3cret }       # something POSTs to its signal address (true: no secret)
+    timeout: 2h
+  - id: flag
+    wait: { file: deploy/done.flag } # the file, or anything in a folder, changes (relative to the run's folder)
+  - id: morning
+    wait: { at: "09:00" }           # that time of day comes (several: "09:00, 17:30")
+  - id: healthy
+    wait: { command: "curl -sf localhost:8080/health" }   # the same as wait: "<command>"
+```
+
+- **Approval** shows in the node's side panel like an answer to approve, with the text you gave. Approve to go on, reject to stop the run. You get a notification.
+- **Webhook:** `POST http://127.0.0.1:4747/factories/<id>/signal/<node>` resumes every run of the factory waiting at that node (`?run=<execution id>` picks one). The request's body becomes the node's answer, which the nodes after it get. With a secret, it has to come along (`X-Paw-Token` header, or `?token=`). The reply lists the runs it resumed; `409` means no run was waiting there, and the signal was ignored. It works whether or not the factory has a webhook trigger.
+- **File** checks every 2 seconds and goes on once the change has been quiet for a moment. The answer says what changed.
+- A `timeout` makes any of them fail when the time runs out.
+- When Paw restarts, a run that was only waiting (at wait nodes, or for your approval) waits on: a file changed or a time passed meanwhile still counts.
 - **Loops:** a node with `loop` sends the run back to an earlier node (or itself) until its answer meets a condition, for at most `max` rounds. See below.
 
 ### A node's settings

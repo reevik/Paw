@@ -5,7 +5,9 @@
 //! other run side by side, a node with several inputs waits for all of them
 //! (`join: all`) or the first (`join: any`), and `when` makes a branch (the node
 //! runs only if an earlier node's answer matches). A `wait` node holds the run
-//! until a command succeeds. Each agent node runs Paw Agent with its own model,
+//! until something happens: a command succeeds, you approve, a file changes,
+//! its webhook is called, a time of day comes (see [`Wait`]); triggers start
+//! runs, wait nodes resume them. Each agent node runs Paw Agent with its own model,
 //! skills, built-in tools and MCP servers.
 //!
 //! This file reads and checks factory files; `runner` (below) runs them.
@@ -119,6 +121,83 @@ pub struct Trigger {
     pub file: Option<String>,
 }
 
+/// What a wait node waits until. `wait: "<command>"`: the command succeeds
+/// (checked every `every`). `wait: { approval | file | webhook | at | command }`:
+/// that happens. Only what happens while the node waits counts: an event from
+/// before, or once it went on, is ignored.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Wait {
+    Command(String),
+    Until(WaitFor),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WaitFor {
+    /// Until this command succeeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Until you approve in Paw; what you're asked (may be empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<String>,
+    /// Until this file, or anything in this folder, changes (relative to the run's folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Until something posts to `/factories/<id>/signal/<node>` (true, or a secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<serde_yaml::Value>,
+    /// Until this time of day ("09:00", or several: "09:00, 17:30").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+}
+
+/// A wait node's wait, checked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WaitKind {
+    Command(String),
+    Approval(String),
+    File(String),
+    /// Its secret ("": none).
+    Webhook(String),
+    At(Vec<(u32, u32)>),
+}
+
+impl Wait {
+    pub fn kind(&self) -> Result<WaitKind, String> {
+        let w = match self {
+            Wait::Command(c) if c.trim().is_empty() => return Err("its wait command is empty.".into()),
+            Wait::Command(c) => return Ok(WaitKind::Command(c.trim().to_string())),
+            Wait::Until(w) => w,
+        };
+        let mut kinds = vec![];
+        if let Some(c) = &w.command {
+            kinds.push(if c.trim().is_empty() { Err("its wait command is empty.".to_string()) } else { Ok(WaitKind::Command(c.trim().to_string())) });
+        }
+        if let Some(a) = &w.approval {
+            kinds.push(Ok(WaitKind::Approval(a.trim().to_string())));
+        }
+        if let Some(f) = &w.file {
+            kinds.push(if f.trim().is_empty() { Err("its wait file is empty.".to_string()) } else { Ok(WaitKind::File(f.trim().to_string())) });
+        }
+        if let Some(h) = &w.webhook {
+            kinds.push(match h {
+                serde_yaml::Value::Bool(true) => Ok(WaitKind::Webhook(String::new())),
+                serde_yaml::Value::String(s) if !s.trim().is_empty() => Ok(WaitKind::Webhook(s.trim().to_string())),
+                _ => Err("its wait webhook is true, or a secret.".to_string()),
+            });
+        }
+        if let Some(t) = &w.at {
+            kinds.push(at_times(t).map(WaitKind::At).ok_or_else(|| format!("its wait time “{t}” isn't like 09:00 (or 09:00, 17:30).")));
+        }
+        match kinds.len() {
+            0 => Err("its wait says what to wait for: command, approval, file, webhook or at.".into()),
+            1 => kinds.pop().unwrap(),
+            _ => Err("its wait waits for one thing: command, approval, file, webhook or at.".into()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Join {
@@ -174,9 +253,10 @@ pub struct Node {
     /// MCP servers the node may use (by name); unset: all that are on.
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
-    /// A wait node: this command, run until it succeeds.
+    /// A wait node: what it holds the run until (a command succeeds, or an
+    /// event: your approval, a file changing, its webhook, a time of day).
     #[serde(default)]
-    pub wait: Option<String>,
+    pub wait: Option<Wait>,
     /// How often a wait node checks (default 30s).
     #[serde(default)]
     pub every: Option<String>,
@@ -406,8 +486,10 @@ pub fn check(f: &Factory) -> Result<(), String> {
             }
         }
         match (&n.wait, n.prompt.trim().is_empty()) {
-            (Some(cmd), _) if cmd.trim().is_empty() => return Err(at("its wait command is empty.".into())),
-            (None, true) => return Err(at("it needs a prompt (or a wait command).".into())),
+            (Some(w), _) => {
+                w.kind().map_err(at)?;
+            }
+            (None, true) => return Err(at("it needs a prompt (or a wait).".into())),
             _ => {}
         }
         if n.approve && n.wait.is_some() {
@@ -939,5 +1021,44 @@ nodes:
         assert_eq!(found.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["broken", "good"]);
         assert!(found[0].error.as_deref().unwrap().contains("no nodes"));
         assert!(found[1].factory.is_some());
+    }
+
+    #[test]
+    fn a_wait_is_a_command_or_one_event() {
+        let f = parse(r#"
+name: W
+nodes:
+  - { id: a, wait: "curl -sf localhost" }
+  - { id: b, wait: { approval: "Go?" } }
+  - { id: c, wait: { file: done.flag } }
+  - { id: d, wait: { webhook: true } }
+  - { id: e, wait: { webhook: tok } }
+  - { id: f, wait: { at: "09:00, 17:30" } }
+  - { id: g, wait: { command: "true" } }
+"#)
+        .unwrap();
+        let kinds: Vec<WaitKind> = f.nodes.iter().map(|n| n.wait.as_ref().unwrap().kind().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            [
+                WaitKind::Command("curl -sf localhost".into()),
+                WaitKind::Approval("Go?".into()),
+                WaitKind::File("done.flag".into()),
+                WaitKind::Webhook(String::new()),
+                WaitKind::Webhook("tok".into()),
+                WaitKind::At(vec![(9, 0), (17, 30)]),
+                WaitKind::Command("true".into()),
+            ]
+        );
+        assert!(f.nodes.iter().all(Node::is_wait));
+        for (bad, says) in [
+            ("{ file: a, at: '09:00' }", "one thing"),
+            ("{ at: 'noon' }", "isn't like 09:00"),
+            ("{ webhook: false }", "true, or a secret"),
+            ("{}", "what to wait for"),
+        ] {
+            let e = parse(&format!("name: x\nnodes:\n  - {{ id: w, wait: {bad} }}\n")).unwrap_err();
+            assert!(e.contains(says), "{bad}: {e}");
+        }
     }
 }

@@ -359,4 +359,12 @@ I18N.add("de", {
   "Share": "Teilen",
   "Save these settings to a file, or take them from one (another Mac, a teammate).": "Diese Einstellungen in einer Datei speichern oder aus einer übernehmen (anderer Mac, Teamkollegen).",
   "Import or export factories": "Fabriken importieren oder exportieren",
+  "Gives up after {timeout}.": "Gibt nach {timeout} auf.",
+  "Waits for your approval": "Wartet auf deine Freigabe",
+  "Approve to go on, or reject to stop the run.": "Gib frei, um weiterzumachen, oder lehne ab, um den Lauf anzuhalten.",
+  "Waits until this changes": "Wartet, bis sich das hier ändert",
+  "A file, or anything in a folder (relative to the run's folder). Only a change after it began to wait counts.": "Eine Datei oder irgendetwas in einem Ordner (relativ zum Ordner des Laufs). Nur eine Änderung, nachdem es zu warten begann, zählt.",
+  "Waits until": "Wartet bis",
+  "Waits for a signal": "Wartet auf ein Signal",
+  "The body becomes this node's answer. Every run waiting here goes on (?run=<id> picks one); a signal while no run waits here, or again after it went on, is ignored.": "Der Body wird zur Antwort dieses Knotens. Jeder Lauf, der hier wartet, geht weiter (?run=<id> wählt einen); ein Signal, während kein Lauf hier wartet, oder erneut, nachdem er weiterging, wird ignoriert.",
 });

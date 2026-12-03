@@ -566,4 +566,12 @@ I18N.add("de", {
   "Header lines are Name: value: {line}": "Header-Zeilen haben die Form Name: Wert: {line}",
   "Env lines are KEY=value: {line}": "Umgebungszeilen haben die Form KEY=Wert: {line}",
   "Saved {name}": "{name} gespeichert",
+  "Ask": "Fragen",
+  "Edits": "Bearbeiten",
+  "Plan": "Planen",
+  "Full": "Voll",
+  "Permissions in this tab: {level} — {what}. Click to change.": "Berechtigungen in diesem Tab: {level} — {what}. Zum Ändern klicken.",
+  "(for this prompt only)": "(nur für diesen Prompt)",
+  "Follow Settings' default ({level})": "Der Vorgabe aus den Einstellungen folgen ({level})",
+  "Settings › Agents…": "Einstellungen › Agenten…",
 });

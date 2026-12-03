@@ -566,4 +566,12 @@ I18N.add("tr", {
   "Header lines are Name: value: {line}": "Başlık satırları Ad: değer biçimindedir: {line}",
   "Env lines are KEY=value: {line}": "Ortam satırları KEY=değer biçimindedir: {line}",
   "Saved {name}": "{name} kaydedildi",
+  "Ask": "Sor",
+  "Edits": "Düzenleme",
+  "Plan": "Plan",
+  "Full": "Tam",
+  "Permissions in this tab: {level} — {what}. Click to change.": "Bu sekmedeki izinler: {level} — {what}. Değiştirmek için tıklayın.",
+  "(for this prompt only)": "(yalnızca bu istem için)",
+  "Follow Settings' default ({level})": "Ayarlardaki varsayılanı izle ({level})",
+  "Settings › Agents…": "Ayarlar › Ajanlar…",
 });

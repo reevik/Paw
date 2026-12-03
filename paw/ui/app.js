@@ -62,7 +62,7 @@ function replayEvents(events) {
 // pane being rendered (activePane). Everything else is a normal page id.
 const PANE_IDS = new Set(["session", "terminal", "output", "xterm-wrap", "xterm-title", "xterm-int", "xterm-back",
   "xterm-hosts", "busy", "busy-spin", "busy-text", "busy-time", "ac", "prompt-line", "att-tray", "input",
-  "attach-btn", "input-wrap", "input-backdrop", "mode-pill", "task-split", "task-lower", "task-timeline", "sl-left", "sl-sandbox", "sl-path", "sl-path-text", "sl-plugins", "sl-sessions", "eof", "prompt-glyph", "task-view"]);
+  "attach-btn", "input-wrap", "input-backdrop", "mode-pill", "perm-pill", "task-split", "task-lower", "task-timeline", "sl-left", "sl-sandbox", "sl-path", "sl-path-text", "sl-plugins", "sl-sessions", "eof", "prompt-glyph", "task-view"]);
 let activePane = null;
 const $ = (id) => (PANE_IDS.has(id) ? activePane?.root.querySelector(`[data-id="${id}"]`) : document.getElementById(id));
 /** The session shown in the pane being rendered (the focused one, normally). */
@@ -1195,22 +1195,14 @@ async function slashCommand(S, line) {
         return true;
       }
       // /approval default: this tab follows Settings' default again.
-      if (arg === "default") {
-        S.approvalOwn = false;
-        await setTabApproval(S, defaultApproval(S.agent), tx("approval → {level} (Settings' default; it follows Settings now)", { level: defaultApproval(S.agent) }));
-        saveWorkspaceSoon();
-        return true;
-      }
+      if (arg === "default") { await chooseApproval(S, "default"); return true; }
       if (!arg || !levels.includes(arg)) {
         if (arg) sys(S, tx("✗ {name} doesn't support \"{arg}\"", { name: S.agent.name, arg }));
         info(S, levels.map((l) => (l === S.approval ? `<span class="ok">● ${l.padEnd(6)}</span>` : `<span class="dim">○</span> ${l.padEnd(6)}`) +
           ` <span class="dim">${esc(approvalText(S.agent, l))}</span>`).join("\n"));
         return true;
       }
-      // Its own level from now on: Settings' default no longer changes it.
-      S.approvalOwn = true;
-      await setTabApproval(S, arg, tx("approval → {level}", { level: arg }));
-      saveWorkspaceSoon();
+      await chooseApproval(S, arg);
       return true;
     }
     case "/restart":
@@ -1470,6 +1462,55 @@ async function setTabApproval(S, level, note) {
     catch { await restart(S, note ? `${note} ${tx("(conversation continues)")}` : null, { resume: true }); }
   } else await restart(S, note ? `${note} ${tx("(conversation continues)")}` : null);
   refresh(S);
+}
+
+/** The level picked for this tab (/approval, or its pill): its own from now
+ *  on, so Settings' default no longer changes it. "default" follows Settings again. */
+async function chooseApproval(S, level) {
+  if (level === "default") {
+    S.approvalOwn = false;
+    const l = defaultApproval(S.agent);
+    await setTabApproval(S, l, tx("approval → {level} (Settings' default; it follows Settings now)", { level: l }));
+  } else {
+    S.approvalOwn = true;
+    await setTabApproval(S, level, tx("approval → {level}", { level }));
+  }
+  saveWorkspaceSoon();
+}
+
+// The status line's permission pill: this tab's level; a click picks another.
+const LEVEL_LABEL = { ask: tx("Ask"), edits: tx("Edits"), auto: tx("Auto"), plan: tx("Plan"), full: tx("Full") };
+function renderPermPill(S) {
+  const pill = $("perm-pill");
+  const levels = hasLevels(S.agent) ? approvalLevels(S.agent) : [];
+  pill.classList.toggle("hidden", !levels.length || S.mode === "stdin");
+  if (!levels.length) return;
+  const l = S.levelOverride ?? S.approval;
+  pill.dataset.level = l;
+  pill.textContent = LEVEL_LABEL[l] ?? l;
+  pill.title = tx("Permissions in this tab: {level} — {what}. Click to change.", { level: LEVEL_LABEL[l] ?? l, what: approvalText(S.agent, l) ?? "" })
+    + (S.levelOverride ? " " + tx("(for this prompt only)") : "");
+}
+function permMenu(e) {
+  const S = curS();
+  if (!S) return;
+  const levels = hasLevels(S.agent) ? approvalLevels(S.agent) : [];
+  if (!levels.length) return;
+  const items = levels.map((l) => ({
+    label: (l === S.approval ? "✓ " : "\u2003") + (LEVEL_LABEL[l] ?? l),
+    sub: approvalText(S.agent, l),
+    run: () => chooseApproval(S, l),
+  }));
+  if (S.approvalOwn) {
+    const d = defaultApproval(S.agent);
+    items.push("-", { label: tx("Follow Settings' default ({level})", { level: LEVEL_LABEL[d] ?? d }), run: () => chooseApproval(S, "default") });
+  }
+  items.push("-", { label: tx("Settings › Agents…"), run: () => invoke("open_preferences", { tab: "agents" }) });
+  const r = e.currentTarget.getBoundingClientRect();
+  contextMenu(r.left, r.top, items);
+  const menu = $("menu");
+  menu.classList.add("menu-stack");
+  menu.style.top = `${Math.max(8, r.top - menu.offsetHeight - 4)}px`;
 }
 
 /** Settings' default changed: tabs that didn't choose their own level follow it. */
@@ -3696,6 +3737,7 @@ function renameGroup(g) {
 function contextMenu(x, y, items) {
   const menu = $("menu");
   menu.innerHTML = "";
+  menu.classList.remove("menu-stack");
   for (const it of items) {
     if (it === "-") { menu.appendChild(div("menu-sep")); continue; }
     if (it.swatches) {
@@ -4247,6 +4289,7 @@ function renderHeader() {
   renderSandboxPill(S);
   $("sl-path").title = tx("{folder} — click to open in Finder", { folder: tildify(S.cwd) });
   renderModePill();
+  renderPermPill(S);
   renderBusy();
 }
 
@@ -6029,6 +6072,7 @@ function bindPane(P) {
 
     $("mode-pill").onclick = () => { const S = curS(); if (S) { cycleInputMode(S); $("input").focus(); } };
     $("sl-sandbox").onclick = sandboxMenu;
+    $("perm-pill").onclick = permMenu;
     $("prompt-glyph").onclick = () => $("mode-pill").click();
     $("eof").onclick = () => { const S = curS(); if (S && isRunning(S)) invoke("close_input", { id: S.proc }); };
   });

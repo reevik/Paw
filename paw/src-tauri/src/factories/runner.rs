@@ -894,7 +894,14 @@ impl Runner {
     /// an error with its HTTP status when none was waiting (a signal from
     /// before the node waits, or a repeat after it went on, is ignored).
     pub fn signal(self: &Arc<Self>, factory: &str, node: &str, run: Option<&str>, token: Option<&str>, payload: Option<String>) -> Result<Vec<String>, (u16, String)> {
-        let resumed = signal_targets(&self.state.lock().unwrap().runs, factory, node, run, token)?;
+        let found = signal_targets(&self.state.lock().unwrap().runs, factory, node, run, token);
+        let resumed = match found {
+            // No run has it yet, but the factory waits there: early, so ignored.
+            Err((404, _)) if factory_file(factory).and_then(|p| load(factory, &p).factory).is_some_and(|d| {
+                d.nodes.iter().any(|n| n.id == node && matches!(n.wait.as_ref().map(|w| w.kind()), Some(Ok(WaitKind::Webhook(_)))))
+            }) => return Err((409, format!("No run is waiting at “{node}” now, so the signal is ignored."))),
+            other => other?,
+        };
         let answer = payload.map(|p| clip_end(p.trim(), RESULT_CHARS)).unwrap_or_else(|| "(The signal came, with no body.)".into());
         for r in &resumed {
             {

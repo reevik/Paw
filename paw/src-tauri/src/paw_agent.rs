@@ -1338,13 +1338,13 @@ async fn run_turn(sess: Arc<Session>, prompt: String, mut cancel: oneshot::Recei
 /// `memory::LEARN`). It runs like a prompt (⌘. stops it), but adds nothing
 /// to the conversation. A conversation counts as learned once every part
 /// of it was read; one that failed is tried again next time.
-async fn run_learn(sess: Arc<Session>, mut cancel: oneshot::Receiver<()>) {
+async fn run_learn(sess: Arc<Session>, mut cancel: oneshot::Receiver<()>) -> memory::Outcome {
     let started = Instant::now();
     let mut st = TurnState::default();
     let say = |v: Value| sess.sink.line(sess.id, "stdout", event(v));
     let (Some(store), Some(home)) = (memory::Store::default(), memory::paw_home()) else {
         *sess.cancel.lock().unwrap() = None;
-        return;
+        return memory::Outcome::default();
     };
     let pasts = memory::unlearned(&store, &home, sess.cfg.history_path.as_deref());
     let parts: Vec<Vec<String>> = pasts.iter().map(|p| memory::parts(&p.transcript, memory::PART_SIZE)).collect();
@@ -1414,6 +1414,7 @@ async fn run_learn(sess: Arc<Session>, mut cancel: oneshot::Receiver<()>) {
     });
     *sess.cancel.lock().unwrap() = None;
     sess.sink.line(sess.id, "stdout", event(result));
+    memory::Outcome { sessions: pasts.len(), saved, deleted, failed }
 }
 
 /// Errors in words the user can act on.
@@ -1563,7 +1564,7 @@ impl PawAgents {
     }
 
     /// Start `/learn` (see `run_learn`). Returns the future that runs it.
-    pub fn learn(&self, id: u32) -> Result<impl std::future::Future<Output = ()> + Send + 'static, String> {
+    pub fn learn(&self, id: u32) -> Result<impl std::future::Future<Output = memory::Outcome> + Send + 'static, String> {
         let sess = self.get(id).ok_or("This Paw Agent session has ended")?;
         let (tx, rx) = oneshot::channel();
         {
@@ -1573,7 +1574,14 @@ impl PawAgents {
             }
             *c = Some(tx);
         }
-        Ok(run_learn(sess, rx))
+        let Some(learning) = memory::Learning::take() else {
+            *sess.cancel.lock().unwrap() = None;
+            return Err("Paw is already learning from past sessions (on its schedule, or in another tab). Try again when it's done.".into());
+        };
+        Ok(async move {
+            let _learning = learning;
+            run_learn(sess, rx).await
+        })
     }
 
     /// Add terminal output to the conversation: the agent sees it with the
@@ -2320,6 +2328,12 @@ pub async fn paw_agent_learn(paw: tauri::State<'_, PawAgents>, id: u32) -> Resul
     Ok(())
 }
 
+/// The last scheduled learning (Settings shows it).
+#[tauri::command]
+pub fn paw_learn_status() -> memory::LastLearn {
+    memory::Store::default().map(|s| memory::last_learn(&s)).unwrap_or_default()
+}
+
 /// The memories a folder's sessions start with (`/memory`), and where they're kept.
 #[tauri::command]
 pub fn paw_memory_list(cwd: String) -> Result<Value, String> {
@@ -2579,6 +2593,7 @@ pub async fn paw_openrouter_cancel_sign_in() -> Result<(), String> {
 pub mod auto;
 pub mod compact;
 pub mod memory;
+pub mod autolearn;
 pub mod sandbox;
 pub mod chatgpt;
 pub mod claude;

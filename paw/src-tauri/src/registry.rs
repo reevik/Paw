@@ -119,6 +119,10 @@ pub struct General {
     /// empty: your login shell ($SHELL).
     #[serde(default)]
     pub shell: String,
+    /// Learn from past sessions on its own (like /learn) this often:
+    /// "1h", "6h", "1d" or "7d"; empty: only when you ask.
+    #[serde(default)]
+    pub learn_every: String,
 }
 
 fn default_true() -> bool {
@@ -151,6 +155,7 @@ impl Default for General {
             check_updates: true,
             skip_version: String::new(),
             shell: String::new(),
+            learn_every: String::new(),
         }
     }
 }

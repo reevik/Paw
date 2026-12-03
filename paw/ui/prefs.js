@@ -70,6 +70,8 @@ function renderGeneral() {
   $("g-approval").value = settings.general.approval || "edits";
   $("g-share-shell").checked = settings.general.share_shell !== false;
   $("g-check-updates").checked = settings.general.check_updates !== false;
+  $("g-learn").value = settings.general.learn_every || "";
+  showLastLearn();
   showSkipped();
   showHistoryCount();
   // Deprecated: CLI agents (CLI_AGENTS). Without them new tabs open the default model.
@@ -90,6 +92,19 @@ $("g-mode").addEventListener("change", (e) => { settings.general.input_mode = e.
 $("g-approval").addEventListener("change", (e) => { settings.general.approval = e.target.value; save(); });
 $("g-share-shell").addEventListener("change", (e) => { settings.general.share_shell = e.target.checked; save(); });
 $("g-check-updates").addEventListener("change", (e) => { settings.general.check_updates = e.target.checked; save(); });
+$("g-learn").addEventListener("change", (e) => { settings.general.learn_every = e.target.value; save(); showLastLearn(); });
+
+/** How the last scheduled learning went, under its setting. */
+async function showLastLearn() {
+  const el = $("g-learn-last");
+  const last = await invoke("paw_learn_status").catch(() => null);
+  if (!last?.at) { el.textContent = settings.general.learn_every ? tx("It first learns within a few minutes.") : ""; return; }
+  const when = new Date(last.at).toLocaleString(I18N.locale(), { dateStyle: "medium", timeStyle: "short" });
+  el.textContent = last.error ? tx("Last time ({when}): {error}", { when, error: last.error })
+    : !last.sessions ? tx("Last looked {when}: nothing new to learn from.", { when })
+    : tx("Last learned {when}: {sessions} conversations read, {saved} memories saved, {deleted} deleted.", { when, sessions: last.sessions, saved: last.saved, deleted: last.deleted })
+      + (last.failed ? " " + tx("{failed} couldn't be read and are tried again next time.", { failed: last.failed }) : "");
+}
 
 /** A version you skipped (in the update window): said, with a way to undo it. */
 function showSkipped() {

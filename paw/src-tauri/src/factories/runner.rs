@@ -269,6 +269,12 @@ fn settings() -> (usize, String) {
     (if n == 0 { usize::MAX } else { n as usize }, model)
 }
 
+/// The model work without a tab of its own uses ("provider/model"): Settings'
+/// default, else the one the window last used; empty: none set.
+pub fn default_model() -> String {
+    settings().1
+}
+
 fn window_model_path() -> Option<PathBuf> {
     factories_dir().map(|d| d.join(".default-model"))
 }

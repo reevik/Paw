@@ -572,6 +572,8 @@ fn main() {
                 let runner = factories::runner::Runner::new(app.handle());
                 app.manage(factories::triggers::Triggers::new(app.handle(), runner.clone()));
                 app.manage(runner);
+                // Learning from past sessions on Settings' schedule.
+                paw_agent::autolearn::start(app.handle());
                 return Ok(());
             }
             // First start after the rename: bring Hive's settings along.
@@ -705,6 +707,7 @@ fn main() {
             paw_agent::paw_agent_send,
             paw_agent::paw_agent_learn,
             paw_agent::paw_memory_list,
+            paw_agent::paw_learn_status,
             paw_agent::paw_agent_cancel,
             paw_agent::paw_agent_note,
             paw_agent::paw_agent_close,

@@ -424,6 +424,84 @@ pub fn parts(transcript: &str, size: usize) -> Vec<String> {
 /// How big a part of a past conversation one learning call reads.
 pub const PART_SIZE: usize = 60_000;
 
+/// One learning at a time (a /learn, or the scheduled one): two would read
+/// the same conversations and keep the same memories twice.
+static LEARNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Held while learning; dropping it lets the next one start.
+pub struct Learning(());
+
+impl Learning {
+    pub fn take() -> Option<Learning> {
+        (!LEARNING.swap(true, std::sync::atomic::Ordering::SeqCst)).then_some(Learning(()))
+    }
+}
+
+impl Drop for Learning {
+    fn drop(&mut self) {
+        LEARNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// How often Settings says to learn on its own ("1h", "6h", "1d", "7d"); None: never.
+pub fn every(setting: &str) -> Option<std::time::Duration> {
+    let s = setting.trim();
+    let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit())?);
+    let n: u64 = n.parse().ok().filter(|n| *n > 0)?;
+    let secs = match unit {
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return None,
+    };
+    Some(std::time::Duration::from_secs(n * secs))
+}
+
+/// The last scheduled learning: when it started and how it went.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct LastLearn {
+    /// When it started (ms since the epoch).
+    pub at: u64,
+    #[serde(default)]
+    pub sessions: usize,
+    #[serde(default)]
+    pub saved: usize,
+    #[serde(default)]
+    pub deleted: usize,
+    #[serde(default)]
+    pub failed: usize,
+    /// Why it couldn't learn (no model, a model that won't start…).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+fn schedule_path(store: &Store) -> PathBuf {
+    store.root.join("schedule.json")
+}
+
+pub fn last_learn(store: &Store) -> LastLearn {
+    std::fs::read_to_string(schedule_path(store)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn set_last_learn(store: &Store, last: &LastLearn) {
+    let _ = std::fs::create_dir_all(&store.root);
+    let _ = std::fs::write(schedule_path(store), serde_json::to_string_pretty(last).unwrap_or_default());
+}
+
+/// Whether the scheduled learning is due: never learned yet, or `every`
+/// has passed since the last one.
+pub fn due(last: &LastLearn, every: std::time::Duration, now_ms: u64) -> bool {
+    last.at == 0 || now_ms.saturating_sub(last.at) >= every.as_millis() as u64
+}
+
+/// How a learning went.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Outcome {
+    pub sessions: usize,
+    pub saved: usize,
+    pub deleted: usize,
+    pub failed: usize,
+}
+
 /// The learner's system prompt.
 pub const LEARNER: &str = "You keep the long-term memory of Paw Agent, a coding agent. You read transcripts of its past sessions and keep \
 what a future session should know. You answer with the changes to the memory only, in the format asked for.";
@@ -613,6 +691,36 @@ mod tests {
         assert_eq!(applied.saved, ["project:release"]);
         assert_eq!(applied.deleted, ["global:old"]);
         assert_eq!(applied.refused.len(), 1);
+    }
+
+    #[test]
+    fn the_schedule_reads_its_setting_and_knows_when_it_is_due() {
+        assert_eq!(every(""), None);
+        assert_eq!(every("off"), None);
+        assert_eq!(every("0h"), None);
+        assert_eq!(every("6h"), Some(std::time::Duration::from_secs(6 * 3600)));
+        assert_eq!(every("1d"), Some(std::time::Duration::from_secs(86_400)));
+        assert_eq!(every("7d"), Some(std::time::Duration::from_secs(7 * 86_400)));
+        let hour = every("1h").unwrap();
+        // Never learned: due right away.
+        assert!(due(&LastLearn::default(), hour, 1_000));
+        let last = LastLearn { at: 10_000_000, ..Default::default() };
+        assert!(!due(&last, hour, 10_000_000 + 3_599_999));
+        assert!(due(&last, hour, 10_000_000 + 3_600_000));
+
+        let store = Store::new(tmp("schedule"));
+        assert_eq!(last_learn(&store), LastLearn::default());
+        let l = LastLearn { at: 5, sessions: 2, saved: 3, deleted: 1, failed: 0, error: String::new() };
+        set_last_learn(&store, &l);
+        assert_eq!(last_learn(&store), l);
+    }
+
+    #[test]
+    fn one_learning_at_a_time() {
+        let first = Learning::take().expect("nothing is learning yet");
+        assert!(Learning::take().is_none());
+        drop(first);
+        assert!(Learning::take().is_some());
     }
 
     #[test]

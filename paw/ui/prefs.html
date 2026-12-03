@@ -80,6 +80,19 @@
         <p class="hint" id="g-updates-hint">Paw looks on GitHub when it starts and every few hours, and asks you when there's a newer version. Paw › Check for Updates… looks now.</p>
       </div>
 
+      <label for="g-learn">Learn from past sessions</label>
+      <div>
+        <select id="g-learn">
+          <option value="">Only when you ask (/learn)</option>
+          <option value="1h">Every hour</option>
+          <option value="6h">Every 6 hours</option>
+          <option value="1d">Once a day</option>
+          <option value="7d">Once a week</option>
+        </select>
+        <p class="hint">Paw Agent learns from past sessions on its own, as /learn does: what's worth knowing later (infrastructure, deployments, how a project builds and runs) goes into memory, and new sessions start with it. Each time it reads only the conversations that are new or changed, with the model new tabs use, and that costs the model's tokens.</p>
+        <p class="hint" id="g-learn-last"></p>
+      </div>
+
       <label for="g-mode">Input mode</label>
       <div>
         <select id="g-mode">

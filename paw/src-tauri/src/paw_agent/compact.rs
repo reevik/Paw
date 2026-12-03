@@ -139,6 +139,50 @@ pub fn keep(messages: &[Message]) -> Vec<Message> {
 }
 
 /// The older part as a plain transcript for the summarizer.
+/// The most characters a tab's title has; longer ones end in "...".
+pub const TITLE_MAX: usize = 50;
+
+/// What a session is about, for its tab: asked once its conversation shows it.
+pub const TITLE: &str = "You name the sessions of a coding agent for its tab bar. Read the conversation and reply with only a \
+title saying what the session is about: a few words, at most 50 characters, in the language the user writes in, no quotes, \
+no period at the end. If the conversation doesn't show yet what it's about (only a greeting, a test message, a question \
+with no subject), reply with exactly: UNCLEAR";
+
+/// A title cut to `TITLE_MAX` characters, with "..." when it was longer.
+pub fn clip_title(s: &str) -> String {
+    let s = s.trim();
+    if s.chars().count() <= TITLE_MAX {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(TITLE_MAX - 3).collect();
+    format!("{}...", cut.trim_end())
+}
+
+/// The title in the model's reply; None when it said the subject isn't clear yet.
+pub fn title_of(reply: &str) -> Option<String> {
+    let line = reply.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = line.strip_prefix("Title:").or_else(|| line.strip_prefix("title:")).unwrap_or(line).trim();
+    let line = line.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '“' | '”' | '„' | '«' | '»')).trim();
+    let line = line.trim_end_matches('.').trim();
+    if line.is_empty() || line.eq_ignore_ascii_case("unclear") {
+        return None;
+    }
+    Some(clip_title(line))
+}
+
+/// A conversation to name: its start and its latest part, when it's long.
+pub fn title_transcript(messages: &[Message]) -> String {
+    const HALF: usize = 6_000;
+    let t = transcript(messages);
+    if t.chars().count() <= 2 * HALF {
+        return t;
+    }
+    let head: String = t.chars().take(HALF).collect();
+    let n = t.chars().count();
+    let tail: String = t.chars().skip(n - HALF).collect();
+    format!("{head}\n\n[…]\n\n{tail}")
+}
+
 pub fn transcript(messages: &[Message]) -> String {
     let mut out = String::new();
     for m in messages {

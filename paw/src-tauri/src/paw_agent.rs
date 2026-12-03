@@ -1584,6 +1584,22 @@ impl PawAgents {
         })
     }
 
+    /// A title for the session's tab, from its conversation, with the tab's
+    /// model (see `compact::TITLE`); None while it isn't clear what it's about.
+    pub async fn title(&self, id: u32) -> Result<Option<String>, String> {
+        let sess = self.get(id).ok_or("This Paw Agent session has ended")?;
+        let history = sess.history.lock().unwrap().clone();
+        let earlier = sess.earlier.lock().unwrap().clone();
+        let all: Vec<Message> = earlier.into_iter().chain(history).collect();
+        let transcript = compact::title_transcript(&all);
+        if !transcript.contains("[User]") {
+            return Ok(None);
+        }
+        let question = format!("<conversation>\n{transcript}\n</conversation>\n\nThe title, or UNCLEAR:");
+        let reply = sess.one_shot("Paw title", compact::TITLE, question, &mut TurnState::default()).await;
+        Ok(reply.as_deref().and_then(compact::title_of))
+    }
+
     /// Add terminal output to the conversation: the agent sees it with the
     /// next prompt (a running one has already been sent). Saved right away.
     pub fn note(&self, id: u32, text: String) -> Result<(), String> {
@@ -2326,6 +2342,12 @@ pub async fn paw_agent_learn(paw: tauri::State<'_, PawAgents>, id: u32) -> Resul
     let fut = paw.learn(id)?;
     tauri::async_runtime::spawn(fut);
     Ok(())
+}
+
+/// A title for a Paw Agent tab, once its conversation shows what it's about.
+#[tauri::command]
+pub async fn paw_agent_title(paw: tauri::State<'_, PawAgents>, id: u32) -> Result<Option<String>, String> {
+    paw.title(id).await
 }
 
 /// The last scheduled learning (Settings shows it).

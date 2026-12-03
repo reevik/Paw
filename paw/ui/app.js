@@ -25,7 +25,7 @@ const tauriListen = window.__TAURI__.event.listen;
 const DAEMON_COMMANDS = new Set([
   "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
   "shell_open", "shell_run", "shell_write", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
-  "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level",
+  "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level",
   "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
@@ -2862,6 +2862,7 @@ function sessionSummary(S) {
   if (S.task) return S.task.title || S.task.goal?.split("\n")[0] || "";
   if (S.factory) return tx("Factory {name}", { name: factoryTabLabel(S) });
   if (S.title) return S.title;
+  if (S.autoTitle) return S.autoTitle;
   const first = S.lines.find((l) => l.stream === "stdin" && !l.local && String(l.text ?? "").trim());
   return first ? String(first.text).trim().split("\n")[0].slice(0, 160) : "";
 }
@@ -2882,6 +2883,8 @@ function tabSnapshot(S) {
       lastActive: lastActive(S),
       group: S.group ?? undefined,
       title: S.title ?? undefined,
+      autoTitle: S.autoTitle ?? undefined,
+      titleTries: S.titleTries || undefined,
       agent: S.agent.id,
       cwd: S.cwd,
       model: S.model,
@@ -3091,6 +3094,8 @@ async function restoreTab(t, note = null) {
     session: fromCli ? null : t.session ?? t.claudeSession ?? null,
     turns: fromCli ? [] : t.turns ?? [],
     ...(t.title ? { title: t.title } : {}),
+    ...(t.autoTitle ? { autoTitle: t.autoTitle } : {}),
+    titleTries: t.titleTries ?? 0,
   };
   const oldName = settings.agents.find((a) => a.id === t.agent)?.name ?? t.agent;
   const convertedNote = () => fromCli && S.lines.push({ stream: "info", ts: Date.now(),
@@ -3447,13 +3452,43 @@ function stepFontSize(dir) {
 }
 
 // ---------- rendering: tabs, sidebar, header ----------
+/** At most TITLE_MAX characters; a longer title ends in "...". */
+const TITLE_MAX = 50;
+function clipTitle(s) {
+  const c = Array.from(String(s ?? "").trim());
+  return c.length <= TITLE_MAX ? c.join("") : c.slice(0, TITLE_MAX - 3).join("").trimEnd() + "...";
+}
 function tabLabel(S) {
+  return clipTitle(fullTabLabel(S));
+}
+function fullTabLabel(S) {
   if (S.task) return taskTabLabel(S);
   if (S.factory) return factoryTabLabel(S);
   if (S.title) return S.title; // the name the user gave it
+  if (S.autoTitle) return S.autoTitle; // what its conversation turned out to be about
   const step = stepOfTab(S)?.st;
   if (step) return step.title;
   return `${modelShort(S.model) || S.agent.name} · ${basename(S.cwd)}`;
+}
+
+/** A Paw Agent tab names itself once its conversation shows what it's
+ *  about: asked after a finished prompt, until the model can tell (a few
+ *  tries at most). A name you give the tab wins. */
+const TITLE_TRIES = 4;
+async function maybeAutoTitle(S) {
+  if (S.title || S.autoTitle || S.task || S.factory || S.nodeOf || stepOfTab(S) || !isPaw(S.agent) || S.proc == null) return;
+  if ((S.titleTries ?? 0) >= TITLE_TRIES || S.titling) return;
+  S.titling = true;
+  try {
+    const title = await invoke("paw_agent_title", { id: S.proc });
+    S.titleTries = (S.titleTries ?? 0) + 1;
+    if (title && !S.title) S.autoTitle = clipTitle(title);
+    refresh(S);
+  } catch {
+    // The session ended, or the model didn't answer: the next prompt tries again.
+  } finally {
+    S.titling = false;
+  }
 }
 
 function renderTabs() {
@@ -3969,10 +4004,10 @@ function renameSession(S) {
     ? $("sessions-body").querySelector(`.nav-item[data-sid="${S.sid}"] .nav-name`)
     : $("tabs").querySelector(`.tab[data-sid="${S.sid}"] .label`);
   if (!el) return;
-  editInPlace(el, tabLabel(S), (name) => {
+  editInPlace(el, S.title ?? tabLabel(S), (name) => {
     if (name != null) {
       delete S.title;
-      if (name && name !== tabLabel(S)) S.title = name;
+      if (name && name !== tabLabel(S)) S.title = clipTitle(name);
       saveWorkspaceSoon();
     }
     renderTabs();
@@ -5552,6 +5587,7 @@ function onAgentOutput(l) {
         if (isPaw(S.agent)) { expirePawCards(S); S.partial = null; inPane(S, () => renderPartial(S)); }
         refresh(S);
         setTimeout(() => { reloadNativeSkills(S); reloadForMcp(S); }, 0);
+        if (ended.ok && !ended.stopped) maybeAutoTitle(S);
       }
     } catch {}
   }

@@ -1209,3 +1209,26 @@ async fn learn_keeps_what_past_sessions_knew_and_reads_each_once() {
     let store = memory::Store::default().unwrap();
     assert!(memory::unlearned(&store, &memory::paw_home().unwrap(), None).iter().all(|p| p.path != past));
 }
+
+#[test]
+fn titles_are_read_from_the_reply_and_cut_at_fifty() {
+    use compact::{clip_title, title_of};
+    assert_eq!(title_of("Fix the login redirect loop").as_deref(), Some("Fix the login redirect loop"));
+    assert_eq!(title_of("\n  \"Deploy to staging.\"\n").as_deref(), Some("Deploy to staging"));
+    assert_eq!(title_of("Title: `MCP token refresh`").as_deref(), Some("MCP token refresh"));
+    assert_eq!(title_of("UNCLEAR"), None);
+    assert_eq!(title_of("unclear."), None);
+    assert_eq!(title_of("   "), None);
+    let long = "Migrate the billing service from the old queue to the new event bus";
+    let t = title_of(long).unwrap();
+    // At most 50: a cut that ends in a space drops it before the "...".
+    assert!(t.chars().count() <= 50 && t.chars().count() >= 45, "{t}");
+    assert!(t.ends_with("..."));
+    assert!(long.starts_with(t.trim_end_matches("...")));
+    // Characters, not bytes.
+    let tr = "Şirketin ödeme servisini yeni olay veri yoluna taşımak ve eski kuyruğu kapatmak";
+    let t = clip_title(tr);
+    assert!(t.chars().count() <= 50 && t.chars().count() >= 45, "{t}");
+    assert!(t.ends_with("..."));
+    assert_eq!(clip_title(&"x".repeat(50)), "x".repeat(50));
+}

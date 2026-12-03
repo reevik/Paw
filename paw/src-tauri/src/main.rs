@@ -706,6 +706,7 @@ fn main() {
             paw_agent::paw_agent_start,
             paw_agent::paw_agent_send,
             paw_agent::paw_agent_learn,
+            paw_agent::paw_agent_title,
             paw_agent::paw_memory_list,
             paw_agent::paw_learn_status,
             paw_agent::paw_agent_cancel,

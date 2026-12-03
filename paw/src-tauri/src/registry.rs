@@ -169,7 +169,9 @@ pub struct Appearance {
     pub custom: Vec<serde_json::Value>,
     /// "system", "light" or "dark" — forces the appearance of Paw's windows.
     pub mode: String,
-    /// Terminal background opacity, 0.3 … 1.0 (lower shows the frosted desktop).
+    /// Window background opacity, 0.3 … 1.0: lower lets the desktop show
+    /// through, frosted just below the default and clear from 60% down
+    /// ([`window_blur`]).
     pub opacity: f64,
     /// Font for the transcript, prompt and terminal view; empty: the system's monospace.
     pub font_family: String,
@@ -1228,8 +1230,41 @@ pub fn save_settings(app: AppHandle, reg: State<'_, Registry>, settings: Setting
     persist(&app, &settings)?;
     *reg.settings.lock().unwrap() = Some(settings.clone());
     apply_window_theme(&app, &settings.appearance.mode);
+    apply_window_blur(&app, settings.appearance.opacity);
     let _ = app.emit("settings:changed", settings);
     Ok(())
+}
+
+/// How much of the frosted blur behind the main window shows at an opacity:
+/// all of it at the default (94%) and above, none at 60% and below, so a
+/// lower opacity makes the window see-through instead of only more frosted.
+/// app.js › windowBlur matches it for the page's own blurs.
+pub fn window_blur(opacity: f64) -> f64 {
+    ((opacity - 0.6) / 0.34).clamp(0.0, 1.0)
+}
+
+/// The tag window-vibrancy (Tauri's window effects) gives its blur view.
+#[cfg(target_os = "macos")]
+const BLUR_VIEW_TAG: isize = 91376254;
+
+/// Fade the main window's blur (its `Effect::Sidebar` view) to match the
+/// opacity.
+pub fn apply_window_blur(app: &AppHandle, opacity: f64) {
+    #[cfg(target_os = "macos")]
+    if let Some(w) = app.get_webview_window("main") {
+        let alpha = window_blur(opacity);
+        let win = w.clone();
+        let _ = w.run_on_main_thread(move || {
+            let Ok(ptr) = win.ns_window() else { return };
+            // SAFETY: the pointer is this live window's NSWindow, used on the main thread.
+            let window = unsafe { &*(ptr as *const objc2_app_kit::NSWindow) };
+            if let Some(blur) = window.contentView().and_then(|v| v.viewWithTag(BLUR_VIEW_TAG)) {
+                blur.setAlphaValue(alpha);
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, opacity);
 }
 
 /// The macOS appearance for a mode: None follows the system.
@@ -1308,6 +1343,15 @@ pub fn reset_agent(id: String) -> Option<AgentConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_blur_fades_from_the_default_opacity_to_clear_at_60_percent() {
+        assert_eq!(window_blur(1.0), 1.0);
+        assert!((window_blur(0.94) - 1.0).abs() < 1e-9);
+        assert!((window_blur(0.77) - 0.5).abs() < 1e-9);
+        assert_eq!(window_blur(0.6), 0.0);
+        assert_eq!(window_blur(0.3), 0.0);
+    }
 
     fn vals(p: &str, m: &str) -> HashMap<&'static str, String> {
         HashMap::from([

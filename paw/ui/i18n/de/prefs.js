@@ -50,7 +50,7 @@ I18N.add("de", {
   "Light": "Hell",
   "Dark": "Dunkel",
   "Background opacity": "Hintergrund-Deckkraft",
-  "Lower values let the frosted desktop show through the terminal.": "Niedrigere Werte lassen den mattierten Schreibtisch durch das Terminal scheinen.",
+  "Lower values make the window see-through: frosted at first, clear from 60% down.": "Niedrigere Werte machen das Fenster durchsichtig: zuerst mattiert, ab 60 % abwärts klar.",
   "Font": "Schrift",
   "For the transcript, the prompt and the terminal view. Empty: the system's monospace (SF Mono).": "Für das Transkript, die Eingabe und die Terminalansicht. Leer: die Monospace-Schrift des Systems (SF Mono).",
   "Size": "Größe",

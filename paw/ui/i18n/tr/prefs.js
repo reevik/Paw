@@ -50,7 +50,7 @@ I18N.add("tr", {
   "Light": "Açık",
   "Dark": "Koyu",
   "Background opacity": "Arka plan opaklığı",
-  "Lower values let the frosted desktop show through the terminal.": "Düşük değerler buzlu masaüstünün terminalin arkasından görünmesini sağlar.",
+  "Lower values make the window see-through: frosted at first, clear from 60% down.": "Düşük değerler pencereyi saydam yapar: önce buzlu, %60 ve altında net.",
   "Font": "Yazı tipi",
   "For the transcript, the prompt and the terminal view. Empty: the system's monospace (SF Mono).": "Döküm, istem ve terminal görünümü için. Boş: sistemin eş aralıklı yazı tipi (SF Mono).",
   "Size": "Boyut",

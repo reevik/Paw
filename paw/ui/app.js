@@ -3266,6 +3266,11 @@ function renderApprovalCard(S, l) {
 // unless "extended palette" is off for that appearance.
 let ansiColors = true;
 const ansi = (text) => PawThemes.ansiToHtml(text, ansiColors);
+// How much blur shows behind the window at an opacity: all of it at the
+// default (94%) and above, none at 60% and below, so a lower opacity makes
+// the window see-through. registry.rs › window_blur fades the native blur
+// the same way.
+const windowBlur = (opacity) => Math.min(1, Math.max(0, (opacity - 0.6) / 0.34));
 
 function applyCurrentTheme() {
   const { theme, extended } = PawThemes.activeTheme(settings);
@@ -3273,6 +3278,7 @@ function applyCurrentTheme() {
   for (const P of panes.values()) PawThemes.applyTheme(P.root, theme, extended, opacity);
   PawThemes.applyChrome(document.documentElement, theme); // the tab bar and sidebar too
   document.documentElement.style.setProperty("--win-opacity", String(opacity));
+  document.documentElement.style.setProperty("--win-blur", String(windowBlur(opacity)));
   for (const s of sessions.values()) if (s.term) s.term.term.options.theme = xtermTheme();
   if (extended !== ansiColors) {
     ansiColors = extended;

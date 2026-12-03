@@ -523,6 +523,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
             ..Default::default()
         })
         .build()?;
+    registry::apply_window_blur(app, app.state::<Registry>().settings(app).appearance.opacity);
     Ok(())
 }
 

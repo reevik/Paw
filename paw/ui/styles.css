@@ -104,8 +104,9 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .main {
   flex: 1; min-width: 0; display: flex; flex-direction: column;
   background: var(--main-bg);
-  backdrop-filter: blur(30px) saturate(160%);
-  -webkit-backdrop-filter: blur(30px) saturate(160%);
+  /* Fades with the window's own blur (--win-blur, set from the opacity). */
+  backdrop-filter: blur(calc(30px * var(--win-blur, 1))) saturate(calc(100% + 60% * var(--win-blur, 1)));
+  -webkit-backdrop-filter: blur(calc(30px * var(--win-blur, 1))) saturate(calc(100% + 60% * var(--win-blur, 1)));
 }
 
 .tabbar {
@@ -226,8 +227,8 @@ button:disabled { opacity: .4; pointer-events: none; }
   background:
     radial-gradient(1200px 400px at 50% -10%, var(--t-glow), transparent 60%),
     var(--t-bg);
-  backdrop-filter: blur(24px) saturate(140%);
-  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  backdrop-filter: blur(calc(24px * var(--win-blur, 1))) saturate(calc(100% + 40% * var(--win-blur, 1)));
+  -webkit-backdrop-filter: blur(calc(24px * var(--win-blur, 1))) saturate(calc(100% + 40% * var(--win-blur, 1)));
 }
 .session .pill.running { color: var(--t-green); background: color-mix(in srgb, var(--t-green) 14%, transparent); }
 .session .pill.failed { color: var(--t-red); background: color-mix(in srgb, var(--t-red) 14%, transparent); }

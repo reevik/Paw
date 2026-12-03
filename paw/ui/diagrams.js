@@ -154,7 +154,8 @@
   function schedule() {
     if (scheduled) return;
     scheduled = true;
-    requestAnimationFrame(scan);
+    // Not requestAnimationFrame: it doesn't run while the window is hidden.
+    setTimeout(scan, 50);
   }
 
   new MutationObserver((muts) => {

@@ -811,12 +811,11 @@ impl Runner {
                             tokio::time::sleep(every).await;
                         },
                         WaitKind::Approval(_) => {
-                            let who = {
+                            {
                                 let st = me.state.lock().unwrap();
-                                st.runs.iter().find(|r| r.id == run).map(|r| who(r, &node))
-                            };
-                            if let Some(w) = who {
-                                notify(&w, "Waits for your approval.");
+                                if let Some(r) = st.runs.iter().find(|r| r.id == run) {
+                                    notify(r, &node, "Waits for your approval.");
+                                }
                             }
                             // Approving or rejecting is `decide`; here only the timeout.
                             if let Some(t) = timeout {
@@ -955,7 +954,7 @@ impl Runner {
             // A node you approve: its answer waits for you.
             gate(r, node);
             if r.node(node).is_some_and(|n| n.gate) {
-                notify(&who(r, node), "Done: its answer waits for your approval.");
+                notify(r, node, "Done: its answer waits for your approval.");
             }
             if let Some(a) = agent {
                 st.agents.remove(&a);
@@ -1043,7 +1042,7 @@ impl Runner {
             log(n, "ask", &format!("Waiting for your approval: {what}"));
             n.approval = Some(request);
             if let Some(r) = st.runs.iter().find(|r| r.id == run) {
-                notify(&who(r, &node), &format!("Waiting for your approval: {what}"));
+                notify(r, &node, &format!("Waiting for your approval: {what}"));
             }
             run
         };
@@ -1059,7 +1058,7 @@ impl Runner {
             log(n, "ask", &format!("Asks you: {}", q["question"].as_str().unwrap_or("")));
             n.question = Some(q.clone());
             if let Some(r) = st.runs.iter().find(|r| r.id == run) {
-                notify(&who(r, &node), q["question"].as_str().unwrap_or("A question for you"));
+                notify(r, &node, q["question"].as_str().unwrap_or("A question for you"));
             }
             run
         };
@@ -1576,18 +1575,11 @@ fn fmt_duration(d: Duration) -> String {
     }
 }
 
-/// A macOS notification (the window may be closed): a node needs you.
-fn notify(title: &str, body: &str) {
-    if cfg!(test) {
-        return;
-    }
-    let _ = std::process::Command::new("/usr/bin/osascript")
-        .args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run"])
-        .arg(clip(title, 80))
-        .arg(clip(body, 200))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+/// A macOS notification (the window may be closed): a node needs you. A
+/// click shows the run at that node.
+fn notify(r: &Run, node: &str, body: &str) {
+    let target = serde_json::json!({ "factory": r.factory, "run": r.id, "node": node });
+    crate::notify::send(&clip(&who(r, node), 80), &clip(body, 200), target);
 }
 
 /// "Factory · Node title" for a notification.

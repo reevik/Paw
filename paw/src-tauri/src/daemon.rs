@@ -322,6 +322,9 @@ use tauri::{AppHandle, Emitter, Listener, Manager};
 pub struct PendingOpen {
     tab: Option<String>,
     settings: bool,
+    /// What a notification was about (a factory run's node), shown in the window.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    target: Value,
 }
 
 pub struct DaemonState {
@@ -366,12 +369,21 @@ pub fn start_daemon(app: &AppHandle) {
 
 /// The menu bar's Open Paw (or a tab picked there): the window shows, or starts.
 pub fn open_window(app: &AppHandle, tab: Option<String>, settings: bool) {
+    show(app, PendingOpen { tab, settings, target: Value::Null });
+}
+
+/// Show the window at what a notification was about.
+pub fn open_window_at(app: &AppHandle, target: Value) {
+    show(app, PendingOpen { tab: None, settings: false, target });
+}
+
+fn show(app: &AppHandle, open: PendingOpen) {
     let st = app.state::<DaemonState>();
     if st.server.clients.load(Ordering::SeqCst) > 0 {
-        st.server.publish("daemon:show", json!({ "tab": tab, "settings": settings }));
+        st.server.publish("daemon:show", serde_json::to_value(&open).unwrap_or_default());
         return;
     }
-    *st.pending.lock().unwrap() = PendingOpen { tab, settings };
+    *st.pending.lock().unwrap() = open;
     if let Err(e) = start_window() {
         eprintln!("Paw daemon: couldn't open the window: {e}");
     }
@@ -660,6 +672,14 @@ fn follow_pending(app: &AppHandle, v: &Value) {
     if v.get("settings").and_then(Value::as_bool).unwrap_or(false) {
         let _ = crate::show_preferences(app, None);
     }
+    if let Some(t) = v.get("target").filter(|t| !t.is_null()) {
+        let _ = app.emit_to("main", "notification:open", t.clone());
+    }
+}
+
+/// In the window's process: a notification clicked there.
+pub fn show_target(app: &AppHandle, target: Value) {
+    follow_pending(app, &json!({ "target": target }));
 }
 
 /// A daemon command from the window (JavaScript's `invoke` passes them here).

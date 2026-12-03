@@ -6600,6 +6600,7 @@ function waitForDetections(timeoutMs) {
     const h = await tauriInvoke("daemon_hello");
     daemon.instance = h?.instance ?? null;
     daemon.last = h?.last ?? 0;
+    daemon.open = h?.open ?? null; // what a click that started this window asked for
   } catch (e) {
     console.error("daemon:", e);
   }
@@ -6640,8 +6641,10 @@ function waitForDetections(timeoutMs) {
     }
     saveWorkspaceSoon();
   });
-  // A tab picked in the menu bar.
   initFactories();
+  // This window was started by a click on a notification: show what it was about.
+  if (daemon.open?.target) openNotified(daemon.open.target);
+  // A tab picked in the menu bar.
   listen("tray:open", ({ payload: id }) => {
     const S = [...sessions.values()].find((x) => x.pawId === id);
     if (!S) return;

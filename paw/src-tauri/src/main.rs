@@ -14,6 +14,7 @@ mod sessions;
 mod stats;
 mod plugins;
 mod menubar;
+mod notify;
 mod daemon;
 mod factories;
 mod i18n;
@@ -567,6 +568,8 @@ fn main() {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 menubar::setup(app.handle())?;
                 daemon::start_daemon(app.handle());
+                // A click on a notification: the window, at what it was about.
+                notify::init(app.handle(), |app, target| daemon::open_window_at(app, target));
                 // Factories run here, whether a window is open or not, and
                 // their triggers (schedules, watches, webhooks, files) start them.
                 let runner = factories::runner::Runner::new(app.handle());
@@ -576,6 +579,8 @@ fn main() {
                 paw_agent::autolearn::start(app.handle());
                 return Ok(());
             }
+            // A click on a notification can come here too (macOS picks a process of the bundle).
+            notify::init(app.handle(), daemon::show_target);
             // First start after the rename: bring Hive's settings along.
             paths::move_to_paw_home(app.handle());
             if !daemon_mode {

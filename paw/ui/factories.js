@@ -33,7 +33,20 @@ function loadFactories() {
   return factoryState.loading;
 }
 
+/** A click on a factory's notification: its run, at the node that needs you. */
+async function openNotified(t) {
+  if (!t?.factory) return;
+  if (!factoryState.loaded) await loadFactories();
+  const F = await openFactory(t.factory);
+  if (!F?.factory) return;
+  if (t.run) F.factory.run = t.run;
+  if (t.node) F.factory.selected = t.node;
+  saveWorkspaceSoon();
+  renderFactoryTabs();
+}
+
 function initFactories() {
+  listen("notification:open", ({ payload }) => openNotified(payload));
   listen("factory:run", ({ payload }) => {
     const run = payload?.run;
     if (!run?.id) return;

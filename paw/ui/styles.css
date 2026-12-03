@@ -103,8 +103,13 @@ button, input, textarea, select { font: inherit; color: inherit; }
 /* ---------- Main ---------- */
 .main {
   flex: 1; min-width: 0; display: flex; flex-direction: column;
+}
+/* The main area's background sits on the tab bar and the welcome page, not
+   behind the tabs: a tab has its own (--t-bg), and two see-through layers
+   stacked would leave the console nearly opaque at any opacity. The blur
+   fades with the window's own (--win-blur, set from the opacity). */
+.tabbar, .welcome {
   background: var(--main-bg);
-  /* Fades with the window's own blur (--win-blur, set from the opacity). */
   backdrop-filter: blur(calc(30px * var(--win-blur, 1))) saturate(calc(100% + 60% * var(--win-blur, 1)));
   -webkit-backdrop-filter: blur(calc(30px * var(--win-blur, 1))) saturate(calc(100% + 60% * var(--win-blur, 1)));
 }

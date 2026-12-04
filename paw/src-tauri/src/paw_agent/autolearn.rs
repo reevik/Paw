@@ -96,6 +96,8 @@ async fn learn_with(app: &tauri::AppHandle, store: &Store, model: &str) -> Resul
         ask: false,
         shared: None,
         sandbox: None,
+        system: None,
+        app: None,
     };
     let reply = super::paw_agent_start(app.clone(), app.state(), app.state(), opts).await?;
     let id = reply.info.id;

@@ -435,6 +435,22 @@ fn arg<T: serde::de::DeserializeOwned>(a: &Value, k: &str) -> Result<T, String> 
     serde_json::from_value(a.get(k).cloned().unwrap_or(Value::Null)).map_err(|e| format!("{k}: {e}"))
 }
 
+/// A caller that names only the provider and model (another app) gets the
+/// provider's address and key source from Paw's settings.
+fn fill_provider(app: &AppHandle, provider: &str, model: &str, base_url: &mut String, key_source: &mut String) {
+    if !base_url.trim().is_empty() && !key_source.trim().is_empty() {
+        return;
+    }
+    let (provider, _) = crate::paw_agent::split_provider(provider, model);
+    let (base, source) = app.state::<crate::registry::Registry>().settings(app).providers.defaults(provider);
+    if base_url.trim().is_empty() {
+        *base_url = base;
+    }
+    if key_source.trim().is_empty() {
+        *key_source = source;
+    }
+}
+
 fn ok<T: Serialize>(v: T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| e.to_string())
 }
@@ -498,8 +514,24 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
         "paw_agent_start" => {
             // The window may have changed settings (skills, MCP) since.
             app.state::<crate::registry::Registry>().forget();
-            ok(paw_agent::paw_agent_start(app.clone(), app.state(), app.state(), arg(&a, "opts")?).await?)
+            let mut opts: paw_agent::StartOpts = arg(&a, "opts")?;
+            fill_provider(&app, &opts.provider, &opts.model, &mut opts.base_url, &mut opts.key_source);
+            ok(paw_agent::paw_agent_start(app.clone(), app.state(), app.state(), opts).await?)
         }
+        // For other apps (Fuchs): one answer, nothing kept; and the models to pick from.
+        "paw_complete" => {
+            app.state::<crate::registry::Registry>().forget();
+            let mut opts: paw_agent::CompleteOpts = arg(&a, "opts")?;
+            fill_provider(&app, &opts.provider, &opts.model, &mut opts.base_url, &mut opts.key_source);
+            let (server, stream) = (app.state::<DaemonState>().server.clone(), opts.stream.clone());
+            let on_text = move |text: &str| {
+                if let Some(s) = &stream {
+                    server.publish("paw:complete", json!({ "stream": s, "text": text }));
+                }
+            };
+            ok(paw_agent::paw_complete(opts, on_text).await?)
+        }
+        "paw_models" => crate::registry::paw_models(app.clone(), arg::<Option<bool>>(&a, "rescan")?.unwrap_or(false)).await,
         "paw_agent_send" => ok(paw_agent::paw_agent_send(app.state(), arg(&a, "id")?, arg(&a, "text")?).await?),
         "paw_agent_learn" => ok(paw_agent::paw_agent_learn(app.state(), arg(&a, "id")?).await?),
         "paw_agent_title" => ok(paw_agent::paw_agent_title(app.state(), arg(&a, "id")?).await?),

@@ -1232,3 +1232,45 @@ fn titles_are_read_from_the_reply_and_cut_at_fifty() {
     assert!(t.ends_with("..."));
     assert_eq!(clip_title(&"x".repeat(50)), "x".repeat(50));
 }
+
+// ---------- other apps (Fuchs) ----------
+
+#[test]
+fn default_models() {
+    assert_eq!(default_model("anthropic", ""), ANTHROPIC_MODELS[0]);
+    assert_eq!(default_model("copilot", ""), copilot::MODELS[0]);
+    assert_eq!(default_model("anthropic", "claude-opus-5-5"), "claude-opus-5-5");
+    // Ollama and added providers have none: the caller has to pick one.
+    assert_eq!(default_model("ollama", ""), "");
+    assert_eq!(default_model("my-server", ""), "");
+}
+
+#[test]
+fn app_sessions_live_apart_from_tabs() {
+    let home = crate::paths::home().unwrap();
+    assert_eq!(app_session_dir("fuchs", "doc-1234abcd"), Some(home.join("apps").join("fuchs").join("doc-1234abcd")));
+    // Never outside its folder, never a tab's.
+    assert_eq!(app_session_dir("../x", "doc-1234abcd"), None);
+    assert_eq!(app_session_dir("Fuchs", "doc-1234abcd"), None);
+    assert_eq!(app_session_dir("", "doc-1234abcd"), None);
+    assert_eq!(app_session_dir("fuchs", "../../session/x"), None);
+    assert_eq!(app_session_dir("fuchs", "short"), None);
+}
+
+#[tokio::test]
+async fn ask_once_answers_with_the_whole_reply() {
+    let model = script(vec![say("A tidier sentence.")]);
+    let seen = Mutex::new(String::new());
+    let on_text = |t: &str| *seen.lock().unwrap() = t.to_string();
+    let got = ask_once(model.into(), "anthropic", "claude-sonnet-5-5", "Rewrite it.".into(), "a sentense".into(), Some(100), &on_text).await;
+    assert_eq!(got.unwrap(), "A tidier sentence.");
+    // The text streamed as it came.
+    assert_eq!(*seen.lock().unwrap(), "A tidier sentence.");
+}
+
+#[tokio::test]
+async fn ask_once_reports_errors() {
+    let model = script(vec![fail("boom")]);
+    let got = ask_once(model.into(), "anthropic", "claude-sonnet-5-5", String::new(), "hi".into(), None, &|_| {}).await;
+    assert!(got.unwrap_err().contains("boom"));
+}

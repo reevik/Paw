@@ -1120,6 +1120,63 @@ pub fn start_scan(app: AppHandle) {
     });
 }
 
+impl Providers {
+    /// A provider's address and (Anthropic's) key source as Settings keep
+    /// them: for a caller that names only the provider (another app over
+    /// the daemon's socket).
+    pub fn defaults(&self, provider: &str) -> (String, String) {
+        let cfg = match provider {
+            "anthropic" => Some(&self.anthropic),
+            "copilot" => Some(&self.copilot),
+            "chatgpt" => Some(&self.chatgpt),
+            "openrouter" => Some(&self.openrouter),
+            "ollama" => Some(&self.ollama),
+            _ => None,
+        };
+        match cfg {
+            Some(c) => (c.base_url.clone(), if provider == "anthropic" { c.key_source.clone() } else { String::new() }),
+            None => (self.custom.iter().find(|c| c.id == provider).map(|c| c.base_url.clone()).unwrap_or_default(), String::new()),
+        }
+    }
+}
+
+/// What another app shows to pick a Paw Agent model from: each provider,
+/// whether it's connected, and its models (minus the ones hidden in
+/// Settings), and the default model. Checks the providers again when asked
+/// to (`rescan`) or when nothing was checked yet; else answers what the
+/// last check found.
+pub async fn paw_models(app: AppHandle, rescan: bool) -> Result<serde_json::Value, String> {
+    let reg = app.state::<Registry>();
+    // The window may have changed them since.
+    reg.forget();
+    let settings = reg.settings(&app);
+    let cached = reg.detections.lock().unwrap().get("paw").cloned();
+    let detection = match cached {
+        Some(d) if !rescan => d,
+        _ => {
+            let providers = settings.providers.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            // Detection blocks (`ollama list`, model lists): its own thread.
+            thread::spawn(move || {
+                let _ = tx.send(detect_paw(&providers));
+            });
+            let d = rx.await.map_err(|_| "Paw couldn't check its providers.".to_string())?;
+            reg.detections.lock().unwrap().insert("paw".into(), d.clone());
+            d
+        }
+    };
+    let hidden = &settings.models.hidden;
+    let providers: Vec<serde_json::Value> = detection
+        .providers
+        .iter()
+        .map(|p| {
+            let models: Vec<&String> = p.models.iter().filter(|m| !hidden.contains(&format!("{}/{m}", p.id))).collect();
+            serde_json::json!({ "id": p.id, "name": p.name, "kind": p.kind, "connected": p.connected, "status": p.status, "models": models })
+        })
+        .collect();
+    Ok(serde_json::json!({ "providers": providers, "default": settings.models.default }))
+}
+
 // ---------------------------------------------------------------------------
 // Command templates
 // ---------------------------------------------------------------------------
@@ -1356,6 +1413,20 @@ mod tests {
         assert!((window_blur(0.77) - 0.5).abs() < 1e-9);
         assert_eq!(window_blur(0.6), 0.0);
         assert_eq!(window_blur(0.3), 0.0);
+    }
+
+    #[test]
+    fn provider_defaults_come_from_settings() {
+        let mut p = Providers::default();
+        p.anthropic.key_source = "claude-code-keychain".into();
+        p.anthropic.base_url = "https://gw.example".into();
+        p.ollama.base_url = "http://box:11434".into();
+        p.ollama.key_source = "ignored".into();
+        p.custom.push(CustomProvider { id: "lab".into(), name: "Lab".into(), base_url: "http://lab:8000/v1".into(), custom_models: vec![] });
+        assert_eq!(p.defaults("anthropic"), ("https://gw.example".to_string(), "claude-code-keychain".to_string()));
+        assert_eq!(p.defaults("ollama"), ("http://box:11434".to_string(), String::new()));
+        assert_eq!(p.defaults("lab"), ("http://lab:8000/v1".to_string(), String::new()));
+        assert_eq!(p.defaults("nope"), (String::new(), String::new()));
     }
 
     fn vals(p: &str, m: &str) -> HashMap<&'static str, String> {

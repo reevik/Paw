@@ -1419,24 +1419,28 @@ async fn run_learn(sess: Arc<Session>, mut cancel: oneshot::Receiver<()>) -> mem
 
 /// Errors in words the user can act on.
 fn friendly_error(cfg: &SessionConfig, e: &str) -> String {
+    friendly_error_for(&cfg.provider, &cfg.model, e)
+}
+
+fn friendly_error_for(provider: &str, model: &str, e: &str) -> String {
     let lower = e.to_ascii_lowercase();
-    if cfg.provider == "ollama" && (lower.contains("connect") || lower.contains("connection refused")) {
+    if provider == "ollama" && (lower.contains("connect") || lower.contains("connection refused")) {
         return format!("Couldn't reach Ollama — is it running? (`ollama serve`)\n{e}");
     }
-    if cfg.provider == "ollama" && lower.contains("not found") && lower.contains("model") {
-        return format!("Ollama doesn't have the model {} — `ollama pull {}`\n{e}", cfg.model, cfg.model);
+    if provider == "ollama" && lower.contains("not found") && lower.contains("model") {
+        return format!("Ollama doesn't have the model {} — `ollama pull {}`\n{e}", model, model);
     }
-    if cfg.provider == "anthropic" && lower.contains("only authorized for use with claude code") {
+    if provider == "anthropic" && lower.contains("only authorized for use with claude code") {
         return format!("Anthropic refused the Claude sign-in for Paw: it takes subscription sign-ins only from Claude Code. Use an API key instead.\n{e}");
     }
-    if cfg.provider == "anthropic" && (lower.contains("401") || lower.contains("authentication") || lower.contains("invalid x-api-key")) {
+    if provider == "anthropic" && (lower.contains("401") || lower.contains("authentication") || lower.contains("invalid x-api-key")) {
         return format!("Anthropic didn't accept the key or sign-in — check it in Settings › Agents › Paw Agent.\n{e}");
     }
     if cut_off(e) {
-        return format!("{}'s reply ran past its output limit again, so nothing came of it. Ask for less at once (say, one file or one part at a time), or pick a model that can write longer replies with /model.\n{e}", cfg.model);
+        return format!("{}'s reply ran past its output limit again, so nothing came of it. Ask for less at once (say, one file or one part at a time), or pick a model that can write longer replies with /model.\n{e}", model);
     }
-    if cfg.provider == copilot::PROVIDER && (lower.contains("model_not_supported") || lower.contains("model is not supported")) {
-        return format!("GitHub Copilot doesn't offer {} to this account — pick another with /model.\n{e}", cfg.model);
+    if provider == copilot::PROVIDER && (lower.contains("model_not_supported") || lower.contains("model is not supported")) {
+        return format!("GitHub Copilot doesn't offer {} to this account — pick another with /model.\n{e}", model);
     }
     e.to_string()
 }
@@ -2170,6 +2174,161 @@ pub struct StartOpts {
     /// project's `.paw/sandbox.yaml` can only make it stricter.
     #[serde(default)]
     pub sandbox: Option<sandbox::Policy>,
+    /// A plain chat for another app (Fuchs, over the daemon's socket): these
+    /// instructions are the whole system prompt, and it has no tools, MCP
+    /// servers, skills or sandbox.
+    #[serde(default)]
+    pub system: Option<String>,
+    /// The app it's for (`fuchs`): its conversation is kept in
+    /// `~/.paw/apps/<app>/<paw_session>`, apart from the tabs' sessions
+    /// (which Paw lists and prunes).
+    #[serde(default)]
+    pub app: Option<String>,
+}
+
+/// An app's own folder for a session: `~/.paw/apps/<app>/<id>` (not created).
+fn app_session_dir(app: &str, id: &str) -> Option<PathBuf> {
+    let app_ok = (1..=32).contains(&app.len()) && app.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    (app_ok && crate::paths::valid_session_id(id)).then(crate::paths::home).flatten().map(|h| h.join("apps").join(app).join(id))
+}
+
+/// A provider's model to use when none is picked; empty: it has no default.
+fn default_model(provider: &str, model: &str) -> String {
+    match provider {
+        _ if !model.is_empty() => model.to_string(),
+        "anthropic" => ANTHROPIC_MODELS[0].to_string(),
+        copilot::PROVIDER => copilot::MODELS[0].to_string(),
+        chatgpt::PROVIDER => rig_core::providers::chatgpt::DEFAULT_MODEL.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A provider's credential: Anthropic's key or sign-in (from `key_source`),
+/// OpenRouter's or an added provider's key, Copilot's sign-in. Reads the
+/// Keychain: off the async threads.
+fn credential(provider: &str, key_source: &str) -> Result<(Option<keys::Credential>, Option<copilot::Source>), String> {
+    let cred = match provider {
+        "anthropic" => Some(keys::resolve(&keys::System, key_source)?),
+        copilot::PROVIDER | "ollama" => None,
+        chatgpt::PROVIDER if !chatgpt::status().signed_in => return Err(chatgpt::NOT_SIGNED_IN.to_string()),
+        chatgpt::PROVIDER => None,
+        // OpenRouter's key, or an added provider's.
+        p => keychain::get(p).map(|k| keys::Credential { secret: keys::Secret::ApiKey(k), base_url: None, source: p.to_string() }),
+    };
+    let copilot_source = (provider == copilot::PROVIDER).then(|| copilot::source(&copilot::user_home())).transpose()?;
+    Ok((cred, copilot_source))
+}
+
+/// The model to call, from what `credential` found. The agent's own
+/// address wins; else the one that came with the key.
+async fn connect_model(
+    provider: &str,
+    model: &str,
+    base_url: &mut String,
+    cred: Option<keys::Credential>,
+    copilot_source: Option<copilot::Source>,
+) -> Result<DynModel<Completion>, String> {
+    if base_url.is_empty() {
+        if let Some(b) = cred.as_ref().and_then(|c| c.base_url.clone()) {
+            *base_url = b;
+        }
+    }
+    match copilot_source {
+        Some(source) => copilot::model(source, model).await,
+        None => make_model(provider, model, base_url, cred).map_err(keychain::explain),
+    }
+}
+
+/// One question to a model, its answer back: no tools, nothing saved
+/// (Fuchs's one-shot actions, over the daemon's socket).
+#[derive(Deserialize, Debug)]
+pub struct CompleteOpts {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub key_source: String,
+    /// The system prompt.
+    #[serde(default)]
+    pub system: String,
+    pub prompt: String,
+    /// The reply's limit (Anthropic); unset: the model's.
+    #[serde(default)]
+    pub max_tokens: Option<u64>,
+    /// The caller's name for this request: the text so far streams as
+    /// `paw:complete` events `{stream, text}`. Unset: only the answer.
+    #[serde(default)]
+    pub stream: Option<String>,
+}
+
+/// How long a one-shot answer may take.
+const COMPLETE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// `on_text`: the answer so far, as it streams.
+pub async fn paw_complete(opts: CompleteOpts, on_text: impl Fn(&str) + Send + Sync) -> Result<String, String> {
+    if opts.prompt.trim().is_empty() {
+        return Err("There's nothing to ask.".into());
+    }
+    let (provider, model) = split_provider(&opts.provider, &opts.model);
+    let (provider, model) = (provider.to_string(), default_model(provider, model.trim()));
+    if model.is_empty() {
+        return Err("Pick a model first.".into());
+    }
+    let mut base_url = if opts.base_url.trim().is_empty() && provider == "ollama" { DEFAULT_OLLAMA_URL.to_string() } else { opts.base_url.trim().to_string() };
+    let (p2, source) = (provider.clone(), opts.key_source.clone());
+    let (cred, copilot_source) = tauri::async_runtime::spawn_blocking(move || credential(&p2, &source))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(keychain::explain)?;
+    let handle = connect_model(&provider, &model, &mut base_url, cred, copilot_source).await?;
+    ask_once(handle, &provider, &model, opts.system, opts.prompt, opts.max_tokens, &on_text).await
+}
+
+/// One prompt to `handle`, the whole answer back.
+async fn ask_once(
+    handle: DynModel<Completion>,
+    provider: &str,
+    model: &str,
+    system: String,
+    prompt: String,
+    max_tokens: Option<u64>,
+    on_text: &(dyn Fn(&str) + Send + Sync),
+) -> Result<String, String> {
+    use futures::StreamExt;
+    let mut b = AgentBuilder::new(handle).name("Paw completion").preamble(system).options(prompt_caching());
+    match provider {
+        "anthropic" => b = b.max_tokens(max_tokens.unwrap_or_else(|| anthropic_max_tokens(model))),
+        "ollama" => {
+            use rig_core::providers::ollama::extension::{KeepAlive, OllamaOptions};
+            b = b.provider_option(OllamaOptions::default().num_ctx(OLLAMA_NUM_CTX).keep_alive(KeepAlive::duration("30m")));
+        }
+        _ => {}
+    }
+    let agent = b.build();
+    let run = async {
+        let mut stream = agent.prompt(prompt).max_turns(1).stream();
+        let mut text = String::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text { text: t, .. }))) => {
+                    text.push_str(&t);
+                    on_text(&text);
+                }
+                Ok(MultiTurnStreamItem::ModelTurnRetried { .. }) => {
+                    text.clear();
+                    on_text("");
+                }
+                Ok(MultiTurnStreamItem::FinalResponse(r)) => return Ok(r.output()),
+                Err(e) => return Err(friendly_error_for(provider, model, &e.to_string())),
+                _ => {}
+            }
+        }
+        Err(format!("{model} gave no answer."))
+    };
+    tokio::time::timeout(COMPLETE_TIMEOUT, run).await.map_err(|_| format!("{model} took too long to answer."))?
 }
 
 fn valid_conversation_id(s: &str) -> bool {
@@ -2210,13 +2369,7 @@ pub async fn paw_agent_start(
     }
     let (provider, model) = split_provider(&opts.provider, &opts.model);
     let (provider, model) = (provider.to_string(), model.trim().to_string());
-    let model = match provider.as_str() {
-        _ if !model.is_empty() => model,
-        "anthropic" => ANTHROPIC_MODELS[0].to_string(),
-        copilot::PROVIDER => copilot::MODELS[0].to_string(),
-        chatgpt::PROVIDER => rig_core::providers::chatgpt::DEFAULT_MODEL.to_string(),
-        _ => model,
-    };
+    let model = default_model(&provider, &model);
     if model.is_empty() {
         return Err("Paw Agent needs a model — pick one with /model (Ollama models with tool support are listed).".into());
     }
@@ -2225,7 +2378,14 @@ pub async fn paw_agent_start(
 
     let conversation = opts.session.clone().filter(|s| valid_conversation_id(s)).unwrap_or_else(new_conversation_id);
     // The tab's folder (a tab from before session folders: its conversation's).
-    let session_dir = match &opts.dir {
+    let own_dir = opts.dir.clone().or_else(|| {
+        let app = opts.app.as_deref()?;
+        app_session_dir(app, opts.paw_session.as_deref().unwrap_or(&conversation))
+    });
+    if opts.app.is_some() && own_dir.is_none() {
+        return Err("Not a valid app or session id".into());
+    }
+    let session_dir = match &own_dir {
         Some(d) => ["files", "scripts", "conversations"].iter().all(|s| std::fs::create_dir_all(d.join(s)).is_ok()).then(|| d.clone()),
         None => crate::paths::ensure_session_dir(opts.paw_session.as_deref().filter(|s| crate::paths::valid_session_id(s)).unwrap_or(&conversation)).ok(),
     };
@@ -2236,17 +2396,15 @@ pub async fn paw_agent_start(
         (cwd.clone(), provider.clone(), model.clone(), base_url.clone(), approval.clone(), opts.key_source.clone());
     let only_skills = opts.skills.clone();
     let only_tools = opts.tools.clone();
+    // Another app's plain chat: its own instructions, nothing to act with.
+    let system = opts.system.clone().filter(|s| !s.trim().is_empty());
+    let plain = system.is_some();
     // Keys, the sign-ins, `ollama show` and the skill folders: off the async threads.
     let (cred, copilot_source, tools, preamble) = tauri::async_runtime::spawn_blocking(move || {
-        let cred = match provider2.as_str() {
-            "anthropic" => Some(keys::resolve(&keys::System, &source2)?),
-            copilot::PROVIDER | "ollama" => None,
-            chatgpt::PROVIDER if !chatgpt::status().signed_in => return Err(chatgpt::NOT_SIGNED_IN.to_string()),
-            chatgpt::PROVIDER => None,
-            // OpenRouter's key, or an added provider's.
-            p => keychain::get(p).map(|k| keys::Credential { secret: keys::Secret::ApiKey(k), base_url: None, source: p.to_string() }),
-        };
-        let copilot_source = (provider2 == copilot::PROVIDER).then(|| copilot::source(&copilot::user_home())).transpose()?;
+        let (cred, copilot_source) = credential(&provider2, &source2)?;
+        if let Some(system) = system {
+            return Ok((cred, copilot_source, false, system));
+        }
         let tools = provider2 != "ollama" || ollama_supports_tools(&base2, &model2).unwrap_or(true);
         let skills = crate::skills::agent_skills_index_of(&app2, &cwd2, only_skills.as_deref());
         Ok::<_, String>((cred, copilot_source, tools, build_preamble(&cwd2, &approval2, tools, &skills, scripts2.as_deref(), only_tools.as_deref())))
@@ -2254,16 +2412,7 @@ pub async fn paw_agent_start(
     .await
     .map_err(|e| e.to_string())?
     .map_err(keychain::explain)?;
-    // The agent's own address wins; else the one that came with the key.
-    if base_url.is_empty() {
-        if let Some(b) = cred.as_ref().and_then(|c| c.base_url.clone()) {
-            base_url = b;
-        }
-    }
-    let model_handle = match copilot_source {
-        Some(source) => copilot::model(source, &model).await?,
-        None => make_model(&provider, &model, &base_url, cred).map_err(keychain::explain)?,
-    };
+    let model_handle = connect_model(&provider, &model, &mut base_url, cred, copilot_source).await?;
     // Paw Agent's MCP servers (Settings-free: the MCP panel keeps the list).
     let path_env = crate::registry::login_path().to_string();
     let mcp = if tools {
@@ -2294,7 +2443,7 @@ pub async fn paw_agent_start(
         }
     }
     // The sandbox: the one asked for (else Settings'), made stricter by the project's file.
-    let sandbox = sandbox::effective(opts.sandbox.clone(), &cwd);
+    let sandbox = if plain { None } else { sandbox::effective(opts.sandbox.clone(), &cwd) };
     let preamble = match &sandbox {
         Some(p) => {
             let also: Vec<PathBuf> = scripts.iter().cloned().chain(opts.shared.clone()).collect();

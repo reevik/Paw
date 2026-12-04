@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <a href="https://github.com/reevik/Paw/releases/latest"><img src="https://img.shields.io/badge/Get%20it%20for-Apple%20Silicon-black?logo=apple&logoColor=white" alt="Get it for Apple Silicon"></a>
+  <a href="https://github.com/reevik/Paw/releases/latest"><img src="https://img.shields.io/badge/Get%20the%20latest%20Paw-black?logo=apple&logoColor=white" alt="Get it for Apple Silicon"></a>
 </p>
 
 <h1 align="center">Agentic Terminal Multiplexer</h1>

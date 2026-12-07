@@ -1310,10 +1310,10 @@ function follow(e, host, move, done, click) {
 
 /** Lines across the diagram where a box lines up with another. */
 function guideLines(zoomEl, x, y) {
-  for (const [cls, v, prop] of [["fa-guide-v", x, "left"], ["fa-guide-h", y, "top"]]) {
+  for (const [cls, v, prop] of [["fa-snapline-v", x, "left"], ["fa-snapline-h", y, "top"]]) {
     let el = zoomEl.querySelector(`:scope > .${cls}`);
     if (v == null) { el?.remove(); continue; }
-    if (!el) { el = document.createElement("div"); el.className = `fa-guide ${cls}`; zoomEl.appendChild(el); }
+    if (!el) { el = document.createElement("div"); el.className = `fa-snapline ${cls}`; zoomEl.appendChild(el); }
     el.style[prop] = `${v}px`;
   }
 }

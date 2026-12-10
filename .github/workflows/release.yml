@@ -1,4 +1,4 @@
-name: Release DMG
+name: Release
 
 # Cut a release by pushing a version tag that matches the app version
 # (paw/src-tauri/tauri.conf.json):
@@ -11,7 +11,8 @@ on:
       - "v*"
   workflow_dispatch:
 
-# Needed so tauri-action can create the release and upload the DMG.
+# Needed so tauri-action can create the release and upload the DMG, and the
+# Linux jobs can add their .deb and .tar.gz to it.
 permissions:
   contents: write
 
@@ -80,11 +81,61 @@ jobs:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.0.0-dev.{0}', github.run_number) }}
           releaseName: Paw ${{ github.ref_type == 'tag' && github.ref_name || format('dev build {0}', github.run_number) }}
           releaseBody: |
-            Automated macOS build.
+            Automated build.
 
-            Universal DMG (Intel + Apple Silicon), signed with a Developer ID
+            **macOS:** universal DMG (Intel + Apple Silicon), signed with a Developer ID
             certificate and notarized by Apple. Download, open the DMG, and drag
             **Paw** to Applications — no Gatekeeper warning, no `xattr` workaround.
+
+            **Linux** (Ubuntu 22.04 or later, x86_64 and arm64): the `.deb`
+            (`sudo apt install ./Paw_…_amd64.deb`; it brings bubblewrap for the
+            sandbox), or the `.tar.gz` with the binary, its icon and a `.desktop` file.
           releaseDraft: false
           # Mark manual runs and semver pre-releases (v1.2.3-alpha, -beta, -rc) as prereleases.
           prerelease: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-') }}
+
+  # Linux: a .deb and a .tar.gz per architecture, added to the release the
+  # macOS job made (so it runs after it, and only when it succeeded).
+  linux:
+    needs: release
+    strategy:
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # WebKitGTK 4.1 and the rest Tauri needs on Linux; libdbus for the
+      # Secret Service (sign-ins and keys).
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev \
+            librsvg2-dev libdbus-1-dev pkg-config file desktop-file-utils
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Tauri CLI
+        run: npm install -g @tauri-apps/cli@2
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: paw/src-tauri -> target
+          key: ${{ matrix.runner }}
+
+      - name: Build the .deb and the .tar.gz
+        run: paw/scripts/linux/package.sh "$RUNNER_TEMP/dist"
+
+      - name: Add them to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.0.0-dev.{0}', github.run_number) }}
+        run: gh release upload "$TAG" "$RUNNER_TEMP"/dist/*.deb "$RUNNER_TEMP"/dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"

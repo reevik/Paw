@@ -41,6 +41,16 @@
       "icons/icon.icns",
       "icons/icon.png"
     ],
-    "category": "DeveloperTool"
+    "category": "DeveloperTool",
+    "shortDescription": "Agentic terminal multiplexer",
+    "linux": {
+      "deb": {
+        "depends": [
+          "bubblewrap",
+          "xdg-utils"
+        ],
+        "section": "devel"
+      }
+    }
   }
 }

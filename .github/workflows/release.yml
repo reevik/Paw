@@ -94,48 +94,26 @@ jobs:
           # Mark manual runs and semver pre-releases (v1.2.3-alpha, -beta, -rc) as prereleases.
           prerelease: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-') }}
 
-  # Linux: a .deb and a .tar.gz per architecture, added to the release the
-  # macOS job made (so it runs after it, and only when it succeeded).
+  # Linux: a .deb and a .tar.gz per architecture, built (and tested) by the
+  # Linux build workflow alongside the macOS job.
   linux:
-    needs: release
-    strategy:
-      matrix:
-        runner: [ubuntu-22.04, ubuntu-22.04-arm]
-    runs-on: ${{ matrix.runner }}
+    uses: ./.github/workflows/linux.yml
+
+  # Added to the release the macOS job made, once both are done (and only
+  # when both succeeded).
+  linux-release:
+    needs: [release, linux]
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      # WebKitGTK 4.1 and the rest Tauri needs on Linux; libdbus for the
-      # Secret Service (sign-ins and keys).
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev \
-            librsvg2-dev libdbus-1-dev pkg-config file desktop-file-utils
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Get the Linux build's files
+        uses: actions/download-artifact@v4
         with:
-          node-version: 20
-
-      - name: Install Tauri CLI
-        run: npm install -g @tauri-apps/cli@2
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: paw/src-tauri -> target
-          key: ${{ matrix.runner }}
-
-      - name: Build the .deb and the .tar.gz
-        run: paw/scripts/linux/package.sh "$RUNNER_TEMP/dist"
+          pattern: Paw-linux-*
+          merge-multiple: true
+          path: dist
 
       - name: Add them to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.0.0-dev.{0}', github.run_number) }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP"/dist/*.deb "$RUNNER_TEMP"/dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" dist/*.deb dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"

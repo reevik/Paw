@@ -22,6 +22,10 @@ The `.deb` brings what Paw needs along: WebKitGTK, bubblewrap (for the [sandbox]
 - **Updates.** Check for Updates points you to the `.deb` or the `.tar.gz` (whichever you installed) for your machine; install it as you did the first one.
 - **Shell.** Tabs run your login shell when it's zsh or bash, else bash (Ubuntu comes without zsh).
 
+## Building it on GitHub
+
+The **Linux build** workflow (`.github/workflows/linux.yml`) builds Paw for x86_64 and arm64, runs the Rust tests and the sandbox's checks, and keeps the `.deb` and the `.tar.gz` as the run's artifacts (`Paw-linux-x86_64`, `Paw-linux-aarch64`). Start it from the Actions tab (**Run workflow**, on any branch), or with `gh workflow run linux.yml --ref <branch>`. A release runs it too and adds the files to the release.
+
 ## Building it from a Mac
 
 Tauri can't build Linux apps from macOS, so `paw/scripts/linux/build.sh` builds in an Ubuntu container (Docker, or Podman with `PAW_DOCKER=podman`):

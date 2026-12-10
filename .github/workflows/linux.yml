@@ -1,0 +1,75 @@
+name: Linux build
+
+# Builds Paw for Linux (x86_64 and arm64): runs the Rust tests and the
+# sandbox's checks, then makes the .deb and the .tar.gz and keeps them as the
+# run's artifacts (Paw-linux-x86_64, Paw-linux-aarch64).
+#
+# Start it from the Actions tab (Run workflow) to get the files for any
+# branch. The release workflow calls it too and adds the files to the release.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # WebKitGTK 4.1 and the rest Tauri needs on Linux; libdbus for the
+      # Secret Service (sign-ins and keys); bubblewrap for the sandbox's checks.
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev \
+            librsvg2-dev libdbus-1-dev pkg-config file desktop-file-utils bubblewrap
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Tauri CLI
+        run: npm install -g @tauri-apps/cli@2
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: paw/src-tauri -> target
+          key: ${{ matrix.runner }}
+
+      - name: Rust tests
+        working-directory: paw/src-tauri
+        run: cargo test
+
+      # Commands through the real sandbox (bubblewrap, and Landlock for "only
+      # these programs"): writes outside the project, the network when it's
+      # off and unlisted programs must fail.
+      - name: Sandbox checks
+        working-directory: paw/src-tauri
+        run: |
+          cargo build
+          ../scripts/linux/sandbox-check.sh "$PWD/target/debug/paw"
+
+      - name: Build the .deb and the .tar.gz
+        run: paw/scripts/linux/package.sh "$RUNNER_TEMP/dist"
+
+      - name: Keep them as the run's artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Paw-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
+          path: |
+            ${{ runner.temp }}/dist/*.deb
+            ${{ runner.temp }}/dist/*.tar.gz
+          if-no-files-found: error

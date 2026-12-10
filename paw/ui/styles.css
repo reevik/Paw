@@ -406,6 +406,12 @@ button:disabled { opacity: .4; pointer-events: none; }
 .app.sidebar-hidden .sidebar { width: 0; opacity: 0; border-right-width: 0; }
 /* Leave room for the traffic lights once the sidebar is gone. */
 .app.sidebar-hidden .tabbar { padding-left: 84px; }
+/* Linux: a plain window with the desktop's title bar and no see-through or
+   blur (platform.js marks the page): a solid ground, a little darker where
+   macOS shows the frosted sidebar, and no traffic lights to leave room for. */
+html.linux, html.linux body { background: color-mix(in srgb, var(--main-solid) 93%, #808080); }
+html.linux .app.sidebar-hidden .tabbar { padding-left: 12px; }
+html.linux .sidebar-top { height: 12px; }
 .app.no-anim .sidebar, .app.no-anim .tabbar, .app.resizing .sidebar { transition: none; }
 
 .sidebar-toggle {

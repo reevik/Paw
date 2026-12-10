@@ -505,6 +505,7 @@ I18N.add("tr", {
   // updates
   "GitHub asks to wait a little (too many checks)": "GitHub biraz beklemenizi istiyor (çok fazla denetim)",
   "Paw {version} is available": "Paw {version} çıktı",
+  "You have {version}. Download it and install it: the .deb with your software installer (or sudo apt install ./the-file.deb), or unpack the .tar.gz over your copy; your tabs and settings stay.": "Sizdeki sürüm {version}. İndirip kurun: .deb dosyasını yazılım yükleyicinizle (ya da sudo apt install ./dosya.deb ile) kurun veya .tar.gz arşivini kendi kopyanızın üzerine açın; sekmeleriniz ve ayarlarınız kalır.",
   "You have {version}. Download it, open the DMG and drag Paw to Applications; your tabs and settings stay.": "Sizdeki sürüm {version}. İndirin, DMG'yi açın ve Paw'ı Uygulamalar'a sürükleyin; sekmeleriniz ve ayarlarınız kalır.",
   "The release on GitHub": "GitHub'daki sürüm",
   "Skip This Version": "Bu Sürümü Atla",

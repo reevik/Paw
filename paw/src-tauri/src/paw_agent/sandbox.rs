@@ -10,6 +10,10 @@
 //! Commands run under macOS's sandbox (`sandbox-exec` with a profile Paw
 //! writes before each command, so the network can be allowed per command);
 //! file changes by Paw Agent's own tools are checked against the same folders.
+//!
+//! On Linux they run under bubblewrap instead (see `linux`): the system
+//! read-only but for the same folders, a network namespace of their own when
+//! the network is off, and Landlock's execute rules for "only these programs".
 //! Before a command runs, Paw checks the programs it names, so a blocked one
 //! is reported plainly (and can be allowed) instead of failing obscurely.
 
@@ -27,7 +31,11 @@ pub const STARTER: &[&str] = &[
 ];
 
 /// Shells and helpers a command always needs to start at all.
-const ALWAYS: &[&str] = &["sh", "bash", "zsh", "dash", "env", "xcrun", "xcode-select", "sandbox-exec"];
+const ALWAYS: &[&str] = if cfg!(target_os = "macos") {
+    &["sh", "bash", "zsh", "dash", "env", "xcrun", "xcode-select", "sandbox-exec"]
+} else {
+    &["sh", "bash", "zsh", "dash", "env"]
+};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -277,7 +285,8 @@ pub fn roots(p: &Policy, folder: &Path, also: &[PathBuf]) -> Vec<PathBuf> {
     let mut r = vec![folder.to_path_buf()];
     r.extend(p.write.iter().filter(|w| !w.trim().is_empty()).map(|w| crate::agents::expand_home(w.trim())));
     r.extend(also.iter().cloned());
-    for t in ["/private/tmp", "/private/var/folders", "/tmp"] {
+    let temp: &[&str] = if cfg!(target_os = "macos") { &["/private/tmp", "/private/var/folders", "/tmp"] } else { &["/tmp", "/var/tmp"] };
+    for t in temp {
         r.push(PathBuf::from(t));
     }
     if let Ok(t) = std::env::var("TMPDIR") {
@@ -331,10 +340,58 @@ pub fn profile(p: &Policy, roots: &[PathBuf], network: bool) -> String {
 
 /// Where a session's profile is written before each command.
 pub fn profile_path(session_dir: Option<&Path>, id: u32) -> PathBuf {
+    let name = if cfg!(target_os = "macos") { "sandbox.sb" } else { "sandbox.json" };
     match session_dir {
-        Some(d) => d.join("sandbox.sb"),
-        None => std::env::temp_dir().join(format!("paw-sandbox-{id}.sb")),
+        Some(d) => d.join(name),
+        None => std::env::temp_dir().join(format!("paw-sandbox-{id}-{name}")),
     }
+}
+
+/// Write the sandbox's rules for the next command: macOS's profile, or the
+/// settings Paw's bubblewrap helper reads on Linux.
+pub fn write_profile(path: &Path, p: &Policy, roots: &[PathBuf], network: bool) -> std::io::Result<()> {
+    if cfg!(target_os = "macos") {
+        std::fs::write(path, profile(p, roots, network))
+    } else {
+        let rules = Rules { write: roots.to_vec(), network, programs: (!p.any_program).then(|| p.programs.clone()) };
+        std::fs::write(path, serde_json::to_vec(&rules).unwrap_or_default())
+    }
+}
+
+/// What every command is started through: `sandbox-exec -f <profile>`, or on
+/// Linux Paw itself as the helper that starts bubblewrap.
+pub fn wrapper(path: &Path) -> Vec<std::ffi::OsString> {
+    #[cfg(target_os = "linux")]
+    {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("paw"));
+        vec![exe.into(), linux::HELPER.into(), path.into()]
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        vec!["/usr/bin/sandbox-exec".into(), "-f".into(), path.into()]
+    }
+}
+
+/// Can the sandbox run commands here? Err says plainly why not (bubblewrap
+/// missing, user namespaces not allowed, no Landlock for "only these programs").
+pub fn ready(p: &Policy) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return linux::ready(!p.any_program);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = p;
+        Ok(())
+    }
+}
+
+/// One command's rules for the Linux helper.
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq)]
+pub struct Rules {
+    /// Folders it may write.
+    pub write: Vec<PathBuf>,
+    pub network: bool,
+    /// Only these programs (by name); None: any.
+    pub programs: Option<Vec<String>>,
 }
 
 /// What Paw Agent is told about its sandbox.
@@ -441,5 +498,295 @@ mod tests {
         assert!(prof.contains("(deny process-exec)") && prof.contains("git"));
         let open = profile(&Policy { enabled: true, ..Policy::default() }, &[], true);
         assert!(!open.contains("deny network") && !open.contains("process-exec"));
+    }
+}
+
+/// The sandbox on Linux: Paw starts each command through itself
+/// (`paw --paw-sandbox <rules> <command…>`), which starts bubblewrap with the
+/// system read-only, the allowed folders writable and, when the network is
+/// off, a network of its own (no interfaces but its own loopback). For "only
+/// these programs", bubblewrap starts Paw again inside (`--paw-sandbox-exec`),
+/// which allows only those programs to be executed (Landlock) and starts the
+/// command.
+#[cfg(target_os = "linux")]
+pub mod linux {
+    use super::{Rules, ALWAYS};
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    pub const HELPER: &str = "--paw-sandbox";
+    const INNER: &str = "--paw-sandbox-exec";
+
+    /// What `bwrap` is started with for a command (after `bwrap`).
+    pub fn bwrap_args(rules: &Rules, exe: &Path, rules_path: &Path, command: &[OsString]) -> Vec<OsString> {
+        let mut a: Vec<OsString> = ["--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev"].iter().map(OsString::from).collect();
+        let mut seen: Vec<&PathBuf> = vec![];
+        for w in &rules.write {
+            if w.as_os_str().is_empty() || seen.contains(&w) || !w.exists() || w == Path::new("/") {
+                continue;
+            }
+            seen.push(w);
+            a.extend([OsString::from("--bind"), w.into(), w.into()]);
+        }
+        if !rules.network {
+            a.push("--unshare-net".into());
+        }
+        a.push("--".into());
+        if rules.programs.is_some() {
+            a.extend([exe.into(), OsString::from(INNER), rules_path.into()]);
+        }
+        a.extend(command.iter().cloned());
+        a
+    }
+
+    /// `paw --paw-sandbox …` and `paw --paw-sandbox-exec …`: run as the
+    /// helper (never returns when the command starts). None: not a helper call.
+    pub fn helper(args: &[OsString]) -> Option<i32> {
+        let which = args.get(1)?.to_str()?;
+        if which != HELPER && which != INNER {
+            return None;
+        }
+        let (Some(rules_path), command) = (args.get(2), args.get(3..).unwrap_or_default()) else {
+            eprintln!("paw: {which} needs its rules and a command");
+            return Some(2);
+        };
+        if command.is_empty() {
+            eprintln!("paw: {which} needs a command");
+            return Some(2);
+        }
+        let rules: Rules = match std::fs::read(rules_path).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            Some(r) => r,
+            None => {
+                eprintln!("Paw's sandbox: couldn't read its rules ({})", Path::new(rules_path).display());
+                return Some(126);
+            }
+        };
+        let err = if which == HELPER {
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
+            let Some(bwrap) = find_bwrap() else {
+                eprintln!("{}", MISSING);
+                return Some(127);
+            };
+            exec(std::process::Command::new(bwrap).args(bwrap_args(&rules, &exe, Path::new(rules_path), command)))
+        } else {
+            if let Err(e) = restrict_exec(rules.programs.as_deref().unwrap_or_default()) {
+                eprintln!("Paw's sandbox couldn't limit the programs this command may run, so it didn't run it: {e}");
+                return Some(126);
+            }
+            exec(std::process::Command::new(&command[0]).args(&command[1..]))
+        };
+        eprintln!("Paw's sandbox couldn't start {}: {err}", Path::new(&command[0]).display());
+        Some(if err.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 })
+    }
+
+    fn exec(cmd: &mut std::process::Command) -> std::io::Error {
+        use std::os::unix::process::CommandExt;
+        cmd.exec()
+    }
+
+    const MISSING: &str = "Paw's sandbox needs bubblewrap (bwrap), which isn't installed. Install it (on Ubuntu: sudo apt install bubblewrap), or turn the sandbox off for this tab.";
+
+    fn find_bwrap() -> Option<PathBuf> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        ["/usr/bin".into(), "/bin".into()]
+            .into_iter()
+            .chain(std::env::split_paths(&path))
+            .map(|d: PathBuf| d.join("bwrap"))
+            .find(|p| p.is_file())
+    }
+
+    /// Does bubblewrap work here (and Landlock, for "only these programs")?
+    /// A working answer is kept; a failing one is asked again next time, so
+    /// installing bubblewrap helps without restarting Paw.
+    pub fn ready(programs: bool) -> Result<(), String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static BWRAP_OK: AtomicBool = AtomicBool::new(false);
+        if !BWRAP_OK.load(Ordering::Relaxed) {
+            probe_bwrap()?;
+            BWRAP_OK.store(true, Ordering::Relaxed);
+        }
+        if programs {
+            landlock_ready()?;
+        }
+        Ok(())
+    }
+
+    fn probe_bwrap() -> Result<(), String> {
+        let bwrap = find_bwrap().ok_or_else(|| MISSING.to_string())?;
+        let out = std::process::Command::new(&bwrap)
+            .args(["--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "--", "true"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("Paw's sandbox couldn't start bubblewrap ({}): {e}", bwrap.display()))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(explain_bwrap(&why))
+    }
+
+    /// bubblewrap's complaint, said plainly.
+    pub fn explain_bwrap(stderr: &str) -> String {
+        let l = stderr.to_ascii_lowercase();
+        if l.contains("permission denied") || l.contains("operation not permitted") || l.contains("no permissions") || l.contains("namespace") {
+            let apparmor = std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").is_ok_and(|v| v.trim() == "1");
+            let why = if apparmor {
+                "this system's AppArmor doesn't let programs create user namespaces (Ubuntu 24.04: kernel.apparmor_restrict_unprivileged_userns = 1). \
+                 Ubuntu comes with an AppArmor profile that allows it for bubblewrap; turn it on with \
+                 sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
+            } else {
+                "this system doesn't let programs create user namespaces (kernel.unprivileged_userns_clone or user.max_user_namespaces), \
+                 or Paw itself runs in a container that doesn't"
+            };
+            format!("Paw's sandbox can't start: bubblewrap couldn't set up its namespaces ({stderr}), because {why}. Until then, commands can't run in the sandbox; turn it off for this tab to run them without it.")
+        } else {
+            format!("Paw's sandbox can't start: bubblewrap failed ({stderr}). Until that's fixed, commands can't run in the sandbox; turn it off for this tab to run them without it.")
+        }
+    }
+
+    fn landlock_ready() -> Result<(), String> {
+        use landlock::{Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, ABI};
+        Ruleset::default()
+            .set_compatibility(CompatLevel::HardRequirement)
+            .handle_access(AccessFs::from_all(ABI::V1) & AccessFs::Execute)
+            .and_then(|r| r.create())
+            .map(|_| ())
+            .map_err(|e| {
+                format!(
+                    "Paw's sandbox can't keep commands to “only these programs” here: that needs Landlock (Linux 5.13 or later, with Landlock on), and this system doesn't have it ({e}). \
+                     Choose “any program” in Settings › Sandbox, or turn the sandbox off for this tab."
+                )
+            })
+    }
+
+    /// Allow only these programs (and the shells, and their helpers named
+    /// `<program>-…`) to be executed from now on, in this process and every
+    /// one it starts.
+    fn restrict_exec(programs: &[String]) -> Result<(), String> {
+        use landlock::{Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, ABI};
+        let exec = AccessFs::from_all(ABI::V1) & AccessFs::Execute;
+        let mut ruleset = Ruleset::default()
+            .set_compatibility(CompatLevel::HardRequirement)
+            .handle_access(exec)
+            .and_then(|r| r.create())
+            .map_err(|e| format!("this system has no Landlock (Linux 5.13 or later, with Landlock on), which “only these programs” needs ({e})"))?;
+        for file in allowed_files(programs) {
+            let Ok(fd) = PathFd::new(&file) else { continue };
+            ruleset = ruleset.add_rule(PathBeneath::new(fd, exec)).map_err(|e| e.to_string())?;
+        }
+        let status = ruleset.restrict_self().map_err(|e| e.to_string())?;
+        if status.ruleset != RulesetStatus::FullyEnforced {
+            return Err("Landlock isn't enforced on this system".into());
+        }
+        Ok(())
+    }
+
+    /// Where programs are looked for: the command's PATH, the usual places,
+    /// the folders git and the like keep their helpers in, rustup's
+    /// toolchains, and the project's node_modules/.bin.
+    fn search_dirs(names: &[String]) -> Vec<PathBuf> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        dirs.extend(["/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/sbin"].map(PathBuf::from));
+        for n in names {
+            for d in [format!("/usr/lib/{n}-core"), format!("/usr/libexec/{n}-core"), format!("/usr/lib/{n}"), format!("/usr/libexec/{n}")] {
+                dirs.push(d.into());
+            }
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let rustup = std::env::var_os("RUSTUP_HOME").map(PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".rustup")));
+        if let Some(toolchains) = rustup.map(|r| r.join("toolchains")) {
+            if let Ok(rd) = std::fs::read_dir(toolchains) {
+                dirs.extend(rd.flatten().map(|e| e.path().join("bin")));
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            dirs.push(cwd.join("node_modules/.bin"));
+        }
+        dirs
+    }
+
+    /// The files these programs are: by name (or `<name>-…`) in the search
+    /// folders, each as the file its links lead to; and the dynamic loader,
+    /// which every program needs.
+    pub fn allowed_files(programs: &[String]) -> Vec<PathBuf> {
+        let names: Vec<String> = programs.iter().map(String::as_str).chain(ALWAYS.iter().copied()).filter(|n| !n.is_empty()).map(str::to_string).collect();
+        let mut out: Vec<PathBuf> = vec![];
+        let mut add = |p: PathBuf| {
+            if let Ok(real) = std::fs::canonicalize(&p) {
+                if real.is_file() && !out.contains(&real) {
+                    out.push(real);
+                }
+            }
+        };
+        for dir in search_dirs(&names) {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let file = e.file_name();
+                let Some(f) = file.to_str() else { continue };
+                if names.iter().any(|n| f == n || f.strip_prefix(n.as_str()).is_some_and(|rest| rest.starts_with('-') && rest.len() > 1)) {
+                    add(e.path());
+                }
+            }
+        }
+        for dir in ["/lib", "/lib64", "/usr/lib", "/usr/lib64", "/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu"] {
+            let Ok(rd) = std::fs::read_dir(dir) else { continue };
+            for e in rd.flatten() {
+                let f = e.file_name();
+                let f = f.to_string_lossy();
+                if f.starts_with("ld-linux") || f.starts_with("ld-musl") || f == "ld.so" {
+                    add(e.path());
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn bubblewrap_gets_the_rules() {
+            let tmp = std::env::temp_dir();
+            let rules = Rules { write: vec![tmp.clone(), PathBuf::from("/nowhere/at/all")], network: false, programs: None };
+            let a: Vec<String> = bwrap_args(&rules, Path::new("/usr/bin/paw"), Path::new("/r.json"), &["sh".into(), "-c".into(), "ls".into()])
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect();
+            let t = tmp.display().to_string();
+            assert!(a.windows(3).any(|w| w == ["--bind", t.as_str(), t.as_str()]), "{a:?}");
+            assert!(!a.iter().any(|x| x == "/nowhere/at/all"), "a folder that isn't there is left out");
+            assert!(a.contains(&"--unshare-net".to_string()));
+            assert_eq!(a[a.len() - 4..], ["--", "sh", "-c", "ls"]);
+            let only = Rules { programs: Some(vec!["git".into()]), network: true, ..rules };
+            let a: Vec<String> = bwrap_args(&only, Path::new("/usr/bin/paw"), Path::new("/r.json"), &["sh".into()]).iter().map(|s| s.to_string_lossy().into_owned()).collect();
+            assert!(!a.contains(&"--unshare-net".to_string()));
+            assert_eq!(a[a.len() - 5..], ["--", "/usr/bin/paw", INNER, "/r.json", "sh"]);
+        }
+
+        #[test]
+        fn bubblewraps_complaints_said_plainly() {
+            // Ubuntu 24.04's AppArmor, and a kernel without unprivileged user namespaces.
+            for e in ["bwrap: setting up uid map: Permission denied", "bwrap: No permissions to creating new namespace, likely because the kernel does not allow non-privileged user namespaces."] {
+                let m = explain_bwrap(e);
+                assert!(m.contains("namespaces") && m.contains("turn it off for this tab"), "{m}");
+            }
+            assert!(explain_bwrap("bwrap: Can't mount proc").contains("bubblewrap failed"));
+        }
+
+        #[test]
+        fn not_a_helper_call() {
+            assert_eq!(helper(&["paw".into()]), None);
+            assert_eq!(helper(&["paw".into(), "--daemon".into()]), None);
+            assert_eq!(helper(&["paw".into(), HELPER.into()]), Some(2));
+        }
+
+        #[test]
+        fn the_shells_are_always_allowed() {
+            let files = allowed_files(&[]);
+            assert!(files.iter().any(|f| f.file_name().is_some_and(|n| n == "dash" || n == "bash")), "{files:?}");
+            assert!(files.iter().any(|f| f.to_string_lossy().contains("ld-")), "the dynamic loader: {files:?}");
+        }
     }
 }

@@ -581,12 +581,13 @@ impl Session {
             if let Some(p) = &self.cfg.path_env {
                 launcher = launcher.with_env("PATH", p.clone());
             }
-            // In a sandbox, every command runs under macOS's sandbox with the
-            // profile written for it just before it runs (see the gate below).
+            // In a sandbox, every command runs under macOS's sandbox (on
+            // Linux, bubblewrap) with the rules written for it just before it
+            // runs (see the gate below).
             if let Some(p) = self.sandbox.lock().unwrap().clone() {
                 let path = self.sandbox_profile_path();
-                let _ = std::fs::write(&path, sandbox::profile(&p, &self.sandbox_roots(&p), p.network == "on"));
-                launcher = launcher.wrapped([std::ffi::OsString::from("/usr/bin/sandbox-exec"), std::ffi::OsString::from("-f"), path.into_os_string()]);
+                let _ = sandbox::write_profile(&path, &p, &self.sandbox_roots(&p), p.network == "on");
+                launcher = launcher.wrapped(sandbox::wrapper(&path));
             }
             // A factory node may have only some of the built-in tools.
             let has = |t: &str| self.cfg.has_tool(t);
@@ -668,7 +669,11 @@ impl Session {
                         format!("Blocked by the sandbox: `{program}` isn't on the list of programs this session may run. Tell the user it's needed and why, so they can allow it; don't try to get around it."),
                     ),
                     sandbox::Verdict::Run { network } => {
-                        let _ = std::fs::write(self.sandbox_profile_path(), sandbox::profile(&p, &self.sandbox_roots(&p), network));
+                        // Can it run here at all (Linux: bubblewrap there and allowed)?
+                        if let Err(why) = sandbox::ready(&p) {
+                            return blocked(json!({ "unavailable": true, "command": line }), why);
+                        }
+                        let _ = sandbox::write_profile(&self.sandbox_profile_path(), &p, &self.sandbox_roots(&p), network);
                         None
                     }
                 }
@@ -1977,7 +1982,79 @@ pub mod keychain {
     //! so status ("signed in?", "key saved?") uses `has*`, and the names shown
     //! next to sign-ins come from `~/.paw/signins.json` (not secret), not from
     //! the Keychain.
-    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+    //!
+    //! On Linux the items are in the Secret Service (GNOME Keyring, KWallet),
+    //! under the same service names and accounts.
+    use store::{delete_generic_password, get_generic_password, set_generic_password};
+
+    #[cfg(target_os = "macos")]
+    mod store {
+        pub use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+
+        /// Does this item exist? Its attributes only: no secret, no prompt.
+        pub fn exists(service: &str, account: &str) -> bool {
+            use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+            ItemSearchOptions::new()
+                .class(ItemClass::generic_password())
+                .service(service)
+                .account(account)
+                .load_attributes(true)
+                .limit(Limit::Max(1))
+                .search()
+                .is_ok_and(|r| !r.is_empty())
+        }
+
+        /// Removing an item that isn't there succeeds.
+        pub fn delete(service: &str, account: &str) -> Result<(), String> {
+            match delete_generic_password(service, account) {
+                Ok(()) => Ok(()),
+                Err(e) if e.code() == -25300 => Ok(()), // errSecItemNotFound
+                Err(e) => Err(e.to_string()),
+            }
+        }
+    }
+
+    /// The Secret Service, with the Keychain's calls.
+    #[cfg(not(target_os = "macos"))]
+    mod store {
+        fn entry(service: &str, account: &str) -> Result<keyring::Entry, String> {
+            keyring::Entry::new(service, account).map_err(|e| explain(&e))
+        }
+
+        fn explain(e: &keyring::Error) -> String {
+            match e {
+                keyring::Error::PlatformFailure(_) | keyring::Error::NoStorageAccess(_) => format!(
+                    "Paw couldn't reach the desktop's keyring (the Secret Service: GNOME Keyring or KWallet), where it keeps sign-ins and keys: {e}"
+                ),
+                _ => e.to_string(),
+            }
+        }
+
+        pub fn get_generic_password(service: &str, account: &str) -> Result<Vec<u8>, String> {
+            entry(service, account)?.get_secret().map_err(|e| explain(&e))
+        }
+
+        pub fn set_generic_password(service: &str, account: &str, secret: &[u8]) -> Result<(), String> {
+            entry(service, account)?.set_secret(secret).map_err(|e| explain(&e))
+        }
+
+        pub fn delete_generic_password(service: &str, account: &str) -> Result<(), String> {
+            entry(service, account)?.delete_credential().map_err(|e| explain(&e))
+        }
+
+        /// Does this item exist? (An unlocked keyring answers without asking.)
+        pub fn exists(service: &str, account: &str) -> bool {
+            entry(service, account).is_ok_and(|e| e.get_secret().is_ok())
+        }
+
+        /// Removing an item that isn't there succeeds.
+        pub fn delete(service: &str, account: &str) -> Result<(), String> {
+            match entry(service, account)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(explain(&e)),
+            }
+        }
+    }
 
     fn account(provider: &str) -> String {
         format!("{provider}-api-key")
@@ -2019,15 +2096,7 @@ that older process read Paw's sign-ins and keys from the Keychain. Quit Paw from
 
     /// Does this item exist? Its attributes only: no secret, no prompt.
     fn exists(service: &str, account: &str) -> bool {
-        use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
-        ItemSearchOptions::new()
-            .class(ItemClass::generic_password())
-            .service(service)
-            .account(account)
-            .load_attributes(true)
-            .limit(Limit::Max(1))
-            .search()
-            .is_ok_and(|r| !r.is_empty())
+        store::exists(service, account)
     }
 
     /// Is a key saved for this provider (here, or from before the rename)? Never asks.
@@ -2099,11 +2168,7 @@ that older process read Paw's sign-ins and keys from the Keychain. Quit Paw from
 
     /// Removing an item that isn't there succeeds.
     pub fn delete_item(account: &str) -> Result<(), String> {
-        match delete_generic_password(crate::paths::keychain_service(), account) {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == -25300 => Ok(()), // errSecItemNotFound
-            Err(e) => Err(e.to_string()),
-        }
+        store::delete(crate::paths::keychain_service(), account)
     }
 }
 
@@ -2630,7 +2695,7 @@ pub async fn paw_copilot_sign_in(app: tauri::AppHandle) -> Result<String, String
     // A sign-in already waiting ends (its sender is dropped).
     *CANCEL_SIGN_IN.lock().unwrap() = Some(tx);
     let show = move |device: copilot::DeviceCode| {
-        let _ = std::process::Command::new("/usr/bin/open").arg(&device.uri).spawn();
+        let _ = crate::platform::open(&device.uri);
         let _ = app.emit("copilot:device", device);
     };
     tokio::select! {
@@ -2669,7 +2734,7 @@ pub async fn paw_claude_sign_in(app: tauri::AppHandle) -> Result<String, String>
     // A sign-in already waiting ends (its sender is dropped).
     *CANCEL_CLAUDE_SIGN_IN.lock().unwrap() = Some(tx);
     let show = move |url: String| {
-        let _ = std::process::Command::new("/usr/bin/open").arg(&url).spawn();
+        let _ = crate::platform::open(&url);
         let _ = app.emit("claude:auth", url);
     };
     tokio::select! {
@@ -2711,12 +2776,12 @@ pub async fn paw_chatgpt_sign_in(app: tauri::AppHandle) -> Result<String, String
     let app2 = app.clone();
     let page = move |url: String, opened: bool| {
         if !opened {
-            let _ = std::process::Command::new("/usr/bin/open").arg(&url).spawn();
+            let _ = crate::platform::open(&url);
         }
         let _ = app.emit("chatgpt:auth", json!({ "url": url }));
     };
     let code = move |device: copilot::DeviceCode| {
-        let _ = std::process::Command::new("/usr/bin/open").arg(&device.uri).spawn();
+        let _ = crate::platform::open(&device.uri);
         let _ = app2.emit("chatgpt:device", device);
     };
     tokio::select! {
@@ -2750,7 +2815,7 @@ pub async fn paw_openrouter_sign_in(app: tauri::AppHandle) -> Result<(), String>
     // A sign-in already waiting ends (its sender is dropped).
     *CANCEL_OPENROUTER_SIGN_IN.lock().unwrap() = Some(tx);
     let show = move |url: String| {
-        let _ = std::process::Command::new("/usr/bin/open").arg(&url).spawn();
+        let _ = crate::platform::open(&url);
         let _ = app.emit("openrouter:auth", json!({ "url": url }));
     };
     tokio::select! {

@@ -33,6 +33,8 @@ const KEY_ACTIONS = [
   { id: "delete-word", group: "Prompt", label: () => tx("Delete the word before the cursor"), keys: ["Ctrl+W"], where: "prompt" },
   { id: "prompt-interrupt", group: "Prompt", label: () => tx("Stop (with nothing selected)"), keys: ["Ctrl+C"], where: "prompt" },
 ];
+// On Linux, the defaults with Linux's keys (platform.js › keyForPlatform).
+for (const a of KEY_ACTIONS) a.keys = a.keys.map(keyForPlatform);
 const KEY_GROUPS = ["Tabs", "Panes and panels", "Text size", "Prompt"];
 const keyGroupLabel = (g) => ({ Tabs: tx("Tabs"), "Panes and panels": tx("Panes and panels"), "Text size": tx("Text size"), Prompt: tx("Prompt") })[g] ?? g;
 
@@ -45,8 +47,15 @@ const KEY_FIXED = [
   { label: () => tx("Complete (commands, files)"), keys: ["Tab"] },
   { label: () => tx("Quit Paw"), keys: ["Cmd+Q"] },
 ];
+for (const f of KEY_FIXED) {
+  f.keys = f.keys.map(keyForPlatform);
+  if (f.show) f.show = keyText(f.show);
+}
 // macOS's own (editing, hiding, minimizing): never taken.
-const KEY_SYSTEM = ["Cmd+C", "Cmd+V", "Cmd+X", "Cmd+A", "Cmd+Z", "Shift+Cmd+Z", "Cmd+H", "Alt+Cmd+H", "Cmd+M", "Cmd+`", "Cmd+Space", "Cmd+Tab", "Escape"];
+// (On Linux: editing, and the desktop's own.)
+const KEY_SYSTEM = IS_MAC
+  ? ["Cmd+C", "Cmd+V", "Cmd+X", "Cmd+A", "Cmd+Z", "Shift+Cmd+Z", "Cmd+H", "Alt+Cmd+H", "Cmd+M", "Cmd+`", "Cmd+Space", "Cmd+Tab", "Escape"]
+  : ["Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+A", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y", "Alt+Tab", "Alt+F4", "Cmd+Space", "Cmd+Tab", "Escape"];
 
 const CODE_KEYS = {
   BracketLeft: "[", BracketRight: "]", Comma: ",", Period: ".", Minus: "-", Equal: "=", Slash: "/", Semicolon: ";",
@@ -95,7 +104,7 @@ function keyActionFor(settings, e, where) {
 }
 
 /** What already uses this key (another action, a fixed key, macOS), else null. */
-const KEY_MACOS = "macOS"; // keyConflict's answer for macOS's own keys
+const KEY_MACOS = "macOS"; // keyConflict's answer for macOS's (or Linux's) own keys
 function keyConflict(settings, combo, forId) {
   combo = keyNorm(combo);
   const other = KEY_ACTIONS.find((a) => a.id !== forId && keysOf(settings, a.id).includes(combo));
@@ -118,10 +127,15 @@ function keyProblem(combo) {
 
 const KEY_GLYPHS = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Cmd: "⌘" };
 const KEY_NAMES = { Up: "↑", Down: "↓", Left: "←", Right: "→", Tab: "⇥", Enter: "↩", Escape: "⎋", Backspace: "⌫", Delete: "⌦", Space: "Space" };
-/** "Shift+Cmd+D" as macOS shows it: ⇧⌘D (⌃⌥⇧⌘ order). */
+/** "Shift+Cmd+D" as macOS shows it: ⇧⌘D (⌃⌥⇧⌘ order). On Linux in words:
+ *  "Ctrl+Shift+D" (and the Super key, which comes as "Cmd"). */
 function keyLabel(combo) {
   const parts = combo.split("+");
   const key = parts.pop();
   const order = ["Ctrl", "Alt", "Shift", "Cmd"];
+  if (!IS_MAC) {
+    const words = { Cmd: "Super" };
+    return [...parts.sort((a, b) => order.indexOf(a) - order.indexOf(b)).map((m) => words[m] ?? m), KEY_NAMES[key] ?? key].join("+");
+  }
   return parts.sort((a, b) => order.indexOf(a) - order.indexOf(b)).map((m) => KEY_GLYPHS[m] ?? m).join("") + (KEY_NAMES[key] ?? key);
 }

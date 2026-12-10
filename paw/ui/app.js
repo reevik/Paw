@@ -591,6 +591,11 @@ function sandboxMenu(e) {
 listen("paw:sandbox", ({ payload: e }) => {
   const S = sessions.get(procToSid.get(e.id));
   if (!S || S.proc !== e.id) return;
+  // The sandbox can't run here at all (Linux: bubblewrap missing or not allowed): say why.
+  if (e.unavailable) {
+    info(S, `<span class="sb-blocked">${esc(e.reason ?? "")}</span>` + (S.nodeOf ? "" : ` <span class="sb-acts"><button class="tk-btn" data-sb-settings>${tx("Settings › Sandbox…")}</button></span>`));
+    return;
+  }
   // A factory node's tab: its sandbox is the factory's (its file, or Settings').
   if (S.nodeOf) {
     info(S, `<span class="sb-blocked">${e.program ? tx("Blocked by the sandbox: {program} isn't on the list of programs this tab may run.", { program: `<code>${esc(e.program)}</code>` })
@@ -993,7 +998,7 @@ function helpHtml(S) {
     row(kl("history-search"), tx("search earlier prompts and commands")),
     row("/", tx("the commands as you type, then their parameters (models, factories, folders…); Tab takes one")),
     row("Tab · ↑↓", tx("complete commands and paths · previous prompts")),
-    row("+ · ⌘V · drop", tx("attach files · paste an image · drop files on the prompt · each goes in as a badge at the cursor (Backspace removes it; double-click pasted text to edit it)")),
+    row(keyText("+ · ⌘V · drop"), tx("attach files · paste an image · drop files on the prompt · each goes in as a badge at the cursor (Backspace removes it; double-click pasted text to edit it)")),
   ];
   if (settings.general.share_shell !== false) {
     out.push(row(tx("shell output"), isPaw(S.agent)
@@ -1039,10 +1044,10 @@ function helpHtml(S) {
     row("vim, top, ssh…", tx("full-screen and interactive programs open in a terminal view")),
     "", head(tx("Window")),
     row(kl("new-tab", "new-tab-with", "close-tab"), CLI_AGENTS ? tx("new tab · new tab with another agent · close tab") : tx("new tab · new tab with another model · close tab")),
-    row(`⌘1–9 · ${kl("prev-tab", "next-tab")}`, tx("go to tab · previous / next tab")),
+    row(`${keyText("⌘1–9")} · ${kl("prev-tab", "next-tab")}`, tx("go to tab · previous / next tab")),
     row(kl("split-row", "split-column"), tx("split side by side · split stacked")),
     row(kl("delete-line", "delete-word"), tx("delete to the start of the line · the word before the cursor")),
-    row("⌘⌥ arrows", tx("move between panes")),
+    row(keyText("⌘⌥ arrows"), tx("move between panes")),
     row(kl("toggle-sidebar", "toggle-panel", "settings"), tx("show / hide the sidebar (specs, factories, sessions) · the right panel (MCPs, skills) · settings")),
   );
   return out.join("\n");
@@ -2179,7 +2184,7 @@ function ensureTerm(S) {
   // ⌘C with text selected in the terminal copies it. (The Edit menu's Copy
   // needs a selection in the page, which a terminal selection isn't.)
   term.attachCustomKeyEventHandler((e) => {
-    if (e.type === "keydown" && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.code === "KeyC" && term.hasSelection()) {
+    if (e.type === "keydown" && primaryKey(e) && !otherKey(e) && !e.altKey && !e.shiftKey && e.code === "KeyC" && term.hasSelection()) {
       navigator.clipboard.writeText(term.getSelection()).catch(() => {});
       e.preventDefault();
       return false;
@@ -3868,7 +3873,7 @@ document.addEventListener("contextmenu", (e) => {
   const { text, S } = hit;
   const lines = text.trim().split("\n").length;
   contextMenu(e.clientX, e.clientY, [
-    { label: tx("Copy"), sub: "⌘C", run: () => copyText(text) },
+    { label: tx("Copy"), sub: keyText("⌘C"), run: () => copyText(text) },
     { label: tx("Make a plan"), sub: lines > 1 ? tx("{n} lines", { n: lines }) : "", run: () => taskFromText(S, text) },
   ]);
 });
@@ -3885,7 +3890,7 @@ function tabMenu(S, x, y) {
   if (!S.task) items.unshift({ label: tx("Rename…"), run: () => renameSession(S) }, "-");
   // A copy of its conversation in a new tab, going its own way from here.
   if (canFork(S)) items.splice(1, 0, { label: tx("Fork Tab"), run: () => forkTab(S) });
-  items.push("-", { label: tx("Close tab"), sub: "⌘W", run: () => closeSession(S.sid) });
+  items.push("-", { label: tx("Close tab"), sub: keyText("⌘W"), run: () => closeSession(S.sid) });
   contextMenu(x, y, items);
 }
 
@@ -5734,6 +5739,7 @@ const inPane = (S, fn) => { const P = paneOf(S); if (P) withPane(P, fn); };
 function createPane() {
   const root = $("pane-template").content.firstElementChild.cloneNode(true);
   I18N.translateDom(root); // a template's content isn't in the page when it loads
+  platformDom(root);
   const P = { id: nextPaneId++, root, sid: null };
   panes.set(P.id, P);
   root.dataset.pane = P.id;
@@ -6142,7 +6148,7 @@ function modelMenuItems(menu) {
       b.className = "menu-item";
       b.title = m;
       b.innerHTML = `${agentAvatar({ name: providerName(p) })}<span class="mi-name">${esc(modelShort(m))}</span>` +
-        `<span class="mi-sub">${m === def ? "⌘T" : ""}</span>`;
+        `<span class="mi-sub">${m === def ? keyText("⌘T") : ""}</span>`;
       b.onclick = () => newSession("paw", { model: m });
       box.appendChild(b);
     }
@@ -6164,7 +6170,7 @@ function openMenu() {
     b.className = "menu-item";
     const d = detections[a.id];
     b.innerHTML = `${agentAvatar(a)}<span class="mi-name">${esc(a.name)}</span>` +
-      `<span class="mi-sub">${a.id === def?.id ? "⌘T" : esc(d?.version?.match(/\d+(\.\d+)+/)?.[0] ?? "")}</span>`;
+      `<span class="mi-sub">${a.id === def?.id ? keyText("⌘T") : esc(d?.version?.match(/\d+(\.\d+)+/)?.[0] ?? "")}</span>`;
     b.onclick = () => newSession(a.id);
     menu.appendChild(b);
   }
@@ -6339,12 +6345,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeMenu();
   const S = curS();
   // Fixed: ⌘1–⌘9 go to a tab, ⌥⌘ arrows to the pane beside.
-  if (e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && /^Digit[1-9]$/.test(e.code)) {
+  if (primaryKey(e) && !otherKey(e) && !e.shiftKey && !e.altKey && /^Digit[1-9]$/.test(e.code)) {
     const sid = openTabs[Number(e.code.slice(5)) - 1];
     if (sid != null) { e.preventDefault(); select(sid); }
     return;
   }
-  if (e.metaKey && e.altKey && e.key.startsWith("Arrow")) { e.preventDefault(); focusNeighbour(e.key); return; }
+  if (primaryKey(e) && e.altKey && e.key.startsWith("Arrow")) { e.preventDefault(); focusNeighbour(e.key); return; }
   // The menu's shortcuts come from the native menu (ui:menu): handling the
   // key a menu item shows here too would act twice. Its other keys (⌘N for a
   // new tab…) and everything without a native menu (a browser) are handled here.
@@ -6418,6 +6424,18 @@ function newerVersion(a, b) {
 
 const laterOf = () => { try { return JSON.parse(localStorage.getItem("paw.update.later") || "null"); } catch { return null; } };
 
+/** The release's file for this Paw: the DMG on macOS; on Linux, for this
+ *  machine's architecture, the .deb when Paw was installed from one, else the
+ *  .tar.gz (then the other). */
+async function updateAsset(assets) {
+  if (IS_MAC) return assets.find((a) => /\.dmg$/i.test(a.name));
+  const info = await invoke("about_info").catch(() => null);
+  const arm = /^(aarch64|arm64)$/.test(info?.arch ?? "");
+  const deb = assets.find((a) => new RegExp(`_${arm ? "arm64" : "amd64"}\\.deb$`, "i").test(a.name));
+  const tar = assets.find((a) => new RegExp(`linux[_-]${arm ? "aarch64" : "x86_64"}\\.tar\\.gz$`, "i").test(a.name));
+  return info?.packaged === "deb" ? deb ?? tar : tar ?? deb;
+}
+
 async function checkForUpdates({ manual = false } = {}) {
   if (!manual && settings.general?.check_updates === false) return;
   if (updateShown) return;
@@ -6454,7 +6472,8 @@ function showUpdate({ rel, latest, mine, upToDate, error }) {
   if (rel) {
     const notes = String(rel.body ?? "").trim();
     body = `<div class="upd-title">${tx("Paw {version} is available", { version: esc(latest) })}</div>
-      <div class="upd-sub">${tx("You have {version}. Download it, open the DMG and drag Paw to Applications; your tabs and settings stay.", { version: esc(mine) })}</div>
+      <div class="upd-sub">${IS_MAC ? tx("You have {version}. Download it, open the DMG and drag Paw to Applications; your tabs and settings stay.", { version: esc(mine) })
+        : tx("You have {version}. Download it and install it: the .deb with your software installer (or sudo apt install ./the-file.deb), or unpack the .tar.gz over your copy; your tabs and settings stay.", { version: esc(mine) })}</div>
       ${notes ? `<div class="upd-notes tk-md">${renderMarkdown(notes.length > 4000 ? notes.slice(0, 4000) + "…" : notes)}</div>` : ""}
       <a class="upd-link" data-upd="notes" href="#">${tx("The release on GitHub")}</a>`;
     buttons = `<button class="tk-btn" data-upd="skip">${tx("Skip This Version")}</button><span class="grow"></span>
@@ -6478,8 +6497,8 @@ function showUpdate({ rel, latest, mine, upToDate, error }) {
     e.preventDefault();
     switch (b.dataset.upd) {
       case "download": {
-        const dmg = (rel.assets ?? []).find((a) => /\.dmg$/i.test(a.name));
-        invoke("open_url", { url: dmg?.browser_download_url ?? rel.html_url }).catch(() => {});
+        const asset = await updateAsset(rel.assets ?? []);
+        invoke("open_url", { url: asset?.browser_download_url ?? rel.html_url }).catch(() => {});
         remindLater();
         break;
       }

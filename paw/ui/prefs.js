@@ -1449,7 +1449,7 @@ $("ap-import").onclick = async () => {
 })();
 
 document.addEventListener("keydown", (e) => {
-  if (e.metaKey && e.key === "w") { e.preventDefault(); window.__TAURI__.window.getCurrentWindow().close(); }
+  if (primaryKey(e) && e.key.toLowerCase() === "w" && (!IS_MAC || e.key === "w")) { e.preventDefault(); window.__TAURI__.window.getCurrentWindow().close(); }
 });
 
 // About: the version, and the About window for the license and the projects Paw is built on.
@@ -1703,7 +1703,7 @@ document.addEventListener("keydown", (e) => {
   const by = problem ? null : keyConflict(settings, combo, id);
   if (problem || by) {
     // Turned down: the old keys stay, and you can try another.
-    keyNote = { id, text: problem ?? (by === KEY_MACOS ? tx("{key} belongs to macOS.", { key: keyLabel(combo) }) : tx("{key} is already used by “{action}”.", { key: keyLabel(combo), action: by })), bad: true };
+    keyNote = { id, text: problem ?? (by === KEY_MACOS ? tx("{key} belongs to macOS.", { key: keyLabel(combo) }).replace("macOS", IS_MAC ? "macOS" : "Linux") : tx("{key} is already used by “{action}”.", { key: keyLabel(combo), action: by })), bad: true };
     renderKeys();
     return;
   }

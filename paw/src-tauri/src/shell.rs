@@ -300,8 +300,11 @@ fn pick_shell() -> String {
     let user = std::env::var("SHELL").unwrap_or_default();
     if user.ends_with("/zsh") || user.ends_with("/bash") {
         user
-    } else {
+    } else if is_executable(std::path::Path::new("/bin/zsh")) || !is_executable(std::path::Path::new("/bin/bash")) {
         "/bin/zsh".into()
+    } else {
+        // Linux without zsh (Ubuntu's default).
+        "/bin/bash".into()
     }
 }
 
@@ -922,13 +925,18 @@ mod tests {
         assert_eq!(resolve_shell(None).unwrap(), pick_shell());
         assert_eq!(resolve_shell(Some("  ")).unwrap(), pick_shell());
         // A name is looked up, a path taken as it is.
-        assert_eq!(resolve_shell(Some("zsh")).unwrap(), "/bin/zsh");
+        // (Ubuntu comes without zsh.)
+        let zsh = is_executable(std::path::Path::new("/bin/zsh"));
+        if zsh {
+            assert_eq!(resolve_shell(Some("zsh")).unwrap(), "/bin/zsh");
+        }
         assert_eq!(resolve_shell(Some("/bin/bash")).unwrap(), "/bin/bash");
         // Others are turned down, with where to change it.
         assert!(resolve_shell(Some("/bin/sh")).unwrap_err().contains("isn't zsh or bash"));
         assert!(resolve_shell(Some("/nowhere/zsh")).unwrap_err().contains("isn't there"));
         let c = shell_choices();
-        assert!(c.installed.iter().any(|p| p == "/bin/zsh"), "{:?}", c.installed);
+        let mine = if zsh { "/bin/zsh" } else { "/bin/bash" };
+        assert!(c.installed.iter().any(|p| p == mine), "{:?}", c.installed);
         assert!(!c.installed.iter().any(|p| p.ends_with("/sh")), "{:?}", c.installed);
     }
 

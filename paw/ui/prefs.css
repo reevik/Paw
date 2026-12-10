@@ -6,6 +6,9 @@ body.prefs { display: flex; flex-direction: column; height: 100vh; }
   padding-bottom: 8px; border-bottom: 0.5px solid var(--hair);
 }
 .ptabs { display: flex; gap: 4px; }
+/* Linux: the desktop's title bar is above it; no traffic lights to clear. */
+html.linux .toolbar { height: 52px; }
+html.linux, html.linux body { background: var(--main-solid, Canvas); }
 .ptabs button {
   display: flex; flex-direction: column; align-items: center; gap: 3px;
   min-width: 72px; padding: 5px 10px 4px; border: 0; border-radius: 8px;

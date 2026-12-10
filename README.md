@@ -22,6 +22,8 @@
 
 Paw is a terminal multiplexer built for working with agents. Jump between an agent and your shell without missing a beat.
 
+Paw runs on macOS and on Linux (Ubuntu 22.04 or later, x86_64 and arm64). [The latest release](https://github.com/reevik/Paw/releases/latest) has a DMG for macOS, and for Linux a `.deb` (`sudo apt install ./Paw_…_amd64.deb`) and a `.tar.gz`. On Linux, Ctrl does what ⌘ does on macOS (⌘W, close tab, is Ctrl+Shift+W there); [what else differs](docs/linux.md).
+
 
 ## Main features
 
@@ -57,7 +59,7 @@ Paw is a terminal multiplexer built for working with agents. Jump between an age
   <img src="docs/anim/fork.webp" width="720" alt="Fork Tab from a tab's menu: a new tab carries on the conversation and tries another way, while the first stays as it was">
 
 - **Plugins.** Extend Paw with commands, status bar items and plan board views, from the [official catalog](plugins) or your own.
-- **Sandbox.** Paw Agent can work in macOS's sandbox: changes only in its project folder, only the programs you allow, and the network only if you let it. See [Sandbox](docs/sandbox.md).
+- **Sandbox.** Paw Agent can work in a sandbox (macOS's own; bubblewrap on Linux): changes only in its project folder, only the programs you allow, and the network only if you let it. See [Sandbox](docs/sandbox.md).
 
   <img src="docs/anim/sandbox.webp" width="720" alt="The sandbox turned on from the status bar: Paw Agent tries curl, the sandbox blocks it, and Allow in this tab lets it run">
 

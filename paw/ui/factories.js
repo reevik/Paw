@@ -1246,7 +1246,7 @@ function undoLayout(S, redo = false) {
 }
 document.addEventListener("keydown", (e) => {
   const S = curS();
-  if (!S?.factory || !e.metaKey || e.altKey || e.ctrlKey || e.code !== "KeyZ") return;
+  if (!S?.factory || !primaryKey(e) || e.altKey || otherKey(e) || e.code !== "KeyZ") return;
   if (document.activeElement?.matches?.("textarea, input, select, [contenteditable]")) return;
   if (undoLayout(S, e.shiftKey)) { e.preventDefault(); e.stopPropagation(); }
 }, true);

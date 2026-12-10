@@ -851,12 +851,7 @@ pub fn reveal_path(path: String) -> Result<(), String> {
     if !Path::new(&path).exists() {
         return Err("It no longer exists".into());
     }
-    std::process::Command::new("/usr/bin/open")
-        .arg("-R")
-        .arg(&path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    crate::platform::reveal(Path::new(&path)).map_err(|e| e.to_string())
 }
 
 fn tilde(p: &Path) -> String {

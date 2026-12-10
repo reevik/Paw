@@ -1301,6 +1301,7 @@ pub fn save_settings(app: AppHandle, reg: State<'_, Registry>, settings: Setting
 /// all of it at the default (94%) and above, none at 60% and below, so a
 /// lower opacity makes the window see-through instead of only more frosted.
 /// app.js › windowBlur matches it for the page's own blurs.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn window_blur(opacity: f64) -> f64 {
     ((opacity - 0.6) / 0.34).clamp(0.0, 1.0)
 }

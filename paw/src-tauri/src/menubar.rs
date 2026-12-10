@@ -38,8 +38,14 @@ pub struct MenuBar {
     quitting: AtomicBool,
 }
 
+/// macOS: a template image (black, tinted by the menu bar). Linux panels
+/// don't tint it, and black would vanish on a dark one: Paw's own icon there.
 fn icon() -> tauri::image::Image<'static> {
-    tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")).expect("icons/tray.png")
+    #[cfg(target_os = "macos")]
+    let bytes = include_bytes!("../icons/tray.png");
+    #[cfg(not(target_os = "macos"))]
+    let bytes = include_bytes!("../icons/32x32.png");
+    tauri::image::Image::from_bytes(bytes).expect("the tray icon")
 }
 
 fn mark(state: &str) -> &'static str {
@@ -230,8 +236,12 @@ mod tests {
     #[test]
     fn the_icon_loads() {
         let i = icon();
-        // 22 pt @2x tall; the menu bar draws it 18 pt tall, so the paw fills it.
-        assert_eq!(i.height(), 44);
-        assert!((40..=48).contains(&i.width()));
+        if cfg!(target_os = "macos") {
+            // 22 pt @2x tall; the menu bar draws it 18 pt tall, so the paw fills it.
+            assert_eq!(i.height(), 44);
+            assert!((40..=48).contains(&i.width()));
+        } else {
+            assert_eq!((i.width(), i.height()), (32, 32), "Paw's own icon, which a panel scales");
+        }
     }
 }

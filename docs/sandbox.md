@@ -1,6 +1,6 @@
 # Sandbox
 
-Paw Agent can work in a sandbox: its commands and file changes stay inside the folder it works in, run only the programs you allow, and reach the network only if you let them. It uses macOS's own sandbox, so the agent keeps your real tools (git, npm, cargo, Homebrew…) and starts no slower.
+Paw Agent can work in a sandbox: its commands and file changes stay inside the folder it works in, run only the programs you allow, and reach the network only if you let them. It uses macOS's own sandbox (on Linux, bubblewrap: see [On Linux](#on-linux)), so the agent keeps your real tools (git, npm, cargo, Homebrew…) and starts no slower.
 
 The sandbox limits what an action can do once it runs; the approval level (ask, edits, auto…) still decides whether it runs at all. In a sandbox you can usually let the agent ask less, since a command can't reach beyond the project.
 
@@ -51,3 +51,20 @@ It turns the sandbox on there and can only take things away: fewer programs, les
 ## What it covers
 
 Paw Agent's commands (its shell tool) run under the sandbox, and its file tools (edit, write) are held to the same folders. Reading isn't limited. MCP servers run as their own programs and aren't sandboxed. Your own commands in a tab's shell are yours, never sandboxed.
+
+## On Linux
+
+On Linux the same settings work through [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`, which the `.deb` installs) and Landlock:
+
+- **Where it may write:** each command sees the whole system read-only, except the folders it may write (the project folder, the extra ones, its session's scripts, a factory run's files, `/tmp` and `/var/tmp`).
+- **Programs:** "only these programs" uses Landlock's execute rules (Linux 5.13 or later, with Landlock on, as on Ubuntu 22.04 and later). Paw allows the listed programs and their helpers (`git` brings `git-remote-https`) as Paw finds them: on the command's `PATH`, in the usual system folders, in `/usr/lib/<program>-core` and `/usr/libexec`, in rustup's toolchains and in the project's `node_modules/.bin`. On macOS a program is allowed by its name wherever it is; on Linux one somewhere else, even with a listed name, is refused. Without Landlock, Paw doesn't run commands under "only these programs" and says why; "any program" still works.
+- **Network:** Paw decides it for each command, as on macOS: on, off, or on when every program the command names is on the list. Off, the command gets a network of its own with nothing in it, so unlike macOS it can't reach this computer's local servers (`localhost`) either. Unix sockets (an SSH agent, Docker's socket) still work, as on macOS.
+
+When the sandbox can't start (bubblewrap not installed, or the system doesn't let it create user namespaces), the tab says so plainly instead of running the command. On Ubuntu 24.04, AppArmor keeps programs from creating user namespaces; Ubuntu comes with a profile that allows it for bubblewrap, which you turn on with:
+
+```sh
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+(Ubuntu 25.04 and later have it on already.)

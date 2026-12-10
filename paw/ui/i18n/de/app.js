@@ -505,6 +505,7 @@ I18N.add("de", {
   // updates
   "GitHub asks to wait a little (too many checks)": "GitHub bittet, kurz zu warten (zu viele Abfragen)",
   "Paw {version} is available": "Paw {version} ist verfügbar",
+  "You have {version}. Download it and install it: the .deb with your software installer (or sudo apt install ./the-file.deb), or unpack the .tar.gz over your copy; your tabs and settings stay.": "Du hast {version}. Lade es herunter und installiere es: das .deb mit deiner Softwareverwaltung (oder sudo apt install ./die-datei.deb), oder entpacke das .tar.gz über deine Kopie; deine Tabs und Einstellungen bleiben.",
   "You have {version}. Download it, open the DMG and drag Paw to Applications; your tabs and settings stay.": "Du hast {version}. Lade es herunter, öffne das DMG und zieh Paw in „Programme“; deine Tabs und Einstellungen bleiben.",
   "The release on GitHub": "Die Version auf GitHub",
   "Skip This Version": "Diese Version überspringen",

@@ -19,6 +19,7 @@ mod daemon;
 mod factories;
 mod i18n;
 mod transfer;
+mod platform;
 
 use agents::AgentManager;
 use history::History;
@@ -26,9 +27,13 @@ use paw_agent::PawAgents;
 use registry::Registry;
 use shell::ShellManager;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+#[cfg(target_os = "macos")]
 use tauri::utils::config::WindowEffectsConfig;
+#[cfg(target_os = "macos")]
 use tauri::window::{Effect, EffectState};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, TitleBarStyle, WebviewUrl, WebviewWindowBuilder};
+#[cfg(target_os = "macos")]
+use tauri::TitleBarStyle;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 const PREFS_LABEL: &str = "prefs";
 const ABOUT_LABEL: &str = "about";
@@ -40,8 +45,7 @@ fn open_url(url: String) -> Result<(), String> {
     if !(lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")) {
         return Err("only http(s) and mailto links can be opened".into());
     }
-    std::process::Command::new("/usr/bin/open").arg(&url).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    platform::open(&url).map_err(|e| e.to_string())
 }
 
 /// Open a folder in Finder (the status bar's folder).
@@ -52,7 +56,7 @@ fn open_folder(path: String) -> Result<(), String> {
     if !dir.exists() {
         return Err(format!("{} isn't there any more", dir.display()));
     }
-    std::process::Command::new("/usr/bin/open").arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    platform::open(&dir).map_err(|e| e.to_string())
 }
 
 /// A tab's session folder (`~/.paw/session/<id>`), created if needed;
@@ -61,7 +65,7 @@ fn open_folder(path: String) -> Result<(), String> {
 fn session_dir(id: String, reveal: Option<bool>) -> Result<String, String> {
     let dir = paths::ensure_session_dir(&id)?;
     if reveal.unwrap_or(false) {
-        std::process::Command::new("/usr/bin/open").arg(&dir).spawn().map_err(|e| e.to_string())?;
+        platform::open(&dir).map_err(|e| e.to_string())?;
     }
     Ok(dir.display().to_string())
 }
@@ -138,22 +142,12 @@ pub(crate) fn show_preferences(app: &AppHandle, tab: Option<&str>) -> tauri::Res
         None => "prefs.html".into(),
     };
     let mode = app.state::<Registry>().settings(app).appearance.mode;
-    WebviewWindowBuilder::new(app, PREFS_LABEL, WebviewUrl::App(url.into()))
+    chrome(WebviewWindowBuilder::new(app, PREFS_LABEL, WebviewUrl::App(url.into())))
         .theme(registry::window_theme(&mode))
         .title(i18n::t("Settings"))
         .inner_size(820.0, 580.0)
         .min_inner_size(680.0, 460.0)
-        .transparent(true)
-        .title_bar_style(TitleBarStyle::Overlay)
-        .hidden_title(true)
         .minimizable(false)
-        .effects(WindowEffectsConfig {
-            effects: vec![Effect::Sidebar],
-            state: Some(EffectState::FollowsWindowActiveState),
-            radius: Some(12.0),
-            color: None,
-            ..Default::default()
-        })
         .center()
         .build()?
         .on_window_event({
@@ -175,6 +169,12 @@ struct AboutInfo {
     version: String,
     identifier: String,
     tauri: &'static str,
+    /// "macos" or "linux", and the CPU ("aarch64", "x86_64"): for updates.
+    os: &'static str,
+    arch: &'static str,
+    /// How this Paw was installed: "app" (macOS), "deb" (Linux, from the
+    /// .deb: under /usr), or "tarball".
+    packaged: &'static str,
 }
 
 #[tauri::command]
@@ -185,6 +185,15 @@ fn about_info(app: AppHandle) -> AboutInfo {
         version: info.version.to_string(),
         identifier: app.config().identifier.clone(),
         tauri: tauri::VERSION,
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        packaged: if cfg!(target_os = "macos") {
+            "app"
+        } else if std::env::current_exe().is_ok_and(|e| e.starts_with("/usr/")) {
+            "deb"
+        } else {
+            "tarball"
+        },
     }
 }
 
@@ -208,23 +217,13 @@ fn show_about(app: &AppHandle, view: Option<&str>) -> tauri::Result<()> {
         None => "about.html".into(),
     };
     let mode = app.state::<Registry>().settings(app).appearance.mode;
-    WebviewWindowBuilder::new(app, ABOUT_LABEL, WebviewUrl::App(url.into()))
+    chrome(WebviewWindowBuilder::new(app, ABOUT_LABEL, WebviewUrl::App(url.into())))
         .theme(registry::window_theme(&mode))
         .title(i18n::t("About Paw"))
         .inner_size(440.0, 560.0)
         .resizable(false)
         .maximizable(false)
         .minimizable(false)
-        .transparent(true)
-        .title_bar_style(TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .effects(WindowEffectsConfig {
-            effects: vec![Effect::Sidebar],
-            state: Some(EffectState::FollowsWindowActiveState),
-            radius: Some(12.0),
-            color: None,
-            ..Default::default()
-        })
         .center()
         .build()?;
     Ok(())
@@ -251,8 +250,34 @@ fn menu_shortcuts(app: AppHandle, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The menu to start from: macOS's standard one. On Linux the same shape
+/// (an application menu first, then File, Window and Help), but without an
+/// Edit menu: its keys would take Ctrl+C and Ctrl+V from the page, which
+/// handles editing itself.
+fn base_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    #[cfg(target_os = "macos")]
+    {
+        Menu::default(app)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let none = None::<&str>;
+        let paw = Submenu::with_items(
+            app,
+            "Paw",
+            true,
+            &[&MenuItem::new(app, "About", true, none)?, &PredefinedMenuItem::separator(app)?, &MenuItem::new(app, "Quit", true, none)?],
+        )?;
+        let file = Submenu::new(app, "File", true)?;
+        let view = Submenu::new(app, "View", true)?;
+        let window = Submenu::new(app, "Window", true)?;
+        let help = Submenu::new(app, "Help", true)?;
+        Menu::with_items(app, &[&paw, &file, &view, &window, &help])
+    }
+}
+
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let menu = Menu::default(app)?;
+    let menu = base_menu(app)?;
     // The first submenu on macOS is the application menu ("Paw").
     if let Some(app_menu) = menu.items()?.first().and_then(|i| i.as_submenu().cloned()) {
         // Paw's own About window instead of the standard panel.
@@ -473,8 +498,10 @@ fn keyed_item(app: &AppHandle, id: &str, action: &str, text: String, default: &s
         Some(list) => list.first().and_then(|k| k.as_str()).map(str::to_string),
         None => Some(default.to_string()),
     };
+    let default = platform::key(default);
+    let key = key.map(|k| if mine.is_some() { k } else { default.clone() });
     MenuItem::with_id(app, id, &text, true, key.as_deref())
-        .or_else(|_| MenuItem::with_id(app, id, &text, true, Some(default)))
+        .or_else(|_| MenuItem::with_id(app, id, &text, true, Some(default.as_str())))
         .or_else(|_| MenuItem::with_id(app, id, &text, true, None::<&str>))
 }
 
@@ -503,32 +530,49 @@ mod tests {
     }
 }
 
-/// The main window (created here rather than in tauri.conf.json, so the
-/// daemon, which shares the binary, never opens one).
-fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
-    let mode = app.state::<Registry>().settings(app).appearance.mode;
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .theme(registry::window_theme(&mode))
-        .title("Paw")
-        .inner_size(1200.0, 780.0)
-        .min_inner_size(760.0, 480.0)
-        .transparent(true)
-        .title_bar_style(TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(18.0, 22.0))
-        .effects(WindowEffectsConfig {
+/// Paw's window look: on macOS see-through, with the frosted sidebar blur and
+/// the content under the title bar (the traffic lights over it); elsewhere a
+/// plain window with the desktop's own title bar.
+fn chrome<'a, R: tauri::Runtime, M: Manager<R>>(b: WebviewWindowBuilder<'a, R, M>) -> WebviewWindowBuilder<'a, R, M> {
+    #[cfg(target_os = "macos")]
+    {
+        b.transparent(true).title_bar_style(TitleBarStyle::Overlay).hidden_title(true).effects(WindowEffectsConfig {
             effects: vec![Effect::Sidebar],
             state: Some(EffectState::FollowsWindowActiveState),
             radius: Some(12.0),
             color: None,
             ..Default::default()
         })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        b.decorations(true)
+    }
+}
+
+/// The main window (created here rather than in tauri.conf.json, so the
+/// daemon, which shares the binary, never opens one).
+fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
+    let mode = app.state::<Registry>().settings(app).appearance.mode;
+    let b = chrome(WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into())));
+    #[cfg(target_os = "macos")]
+    let b = b.traffic_light_position(tauri::LogicalPosition::new(18.0, 22.0));
+    b
+        .theme(registry::window_theme(&mode))
+        .title("Paw")
+        .inner_size(1200.0, 780.0)
+        .min_inner_size(760.0, 480.0)
         .build()?;
     registry::apply_window_blur(app, app.state::<Registry>().settings(app).appearance.opacity);
     Ok(())
 }
 
 fn main() {
+    // `paw --paw-sandbox …`: Paw as its sandbox's helper on Linux, not the app.
+    #[cfg(target_os = "linux")]
+    if let Some(code) = paw_agent::sandbox::linux::helper(&std::env::args_os().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // Before anything reads the Keychain: an update or rebuild while this runs is told apart.
     paths::note_binary();
     // `paw --daemon` runs the agents and the menu bar; `paw` is the window.

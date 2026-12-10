@@ -776,9 +776,10 @@ pub(crate) fn to_trash(p: &Path) -> Result<(), String> {
         .map_err(|e| e.localizedDescription().to_string())
 }
 
+/// The freedesktop Trash (the file manager's Restore works).
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn to_trash(p: &Path) -> Result<(), String> {
-    if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }.map_err(|e| e.to_string())
+    trash::delete(p).map_err(|e| e.to_string())
 }
 
 /// A factory by its id or its name (any case): its id and definition.

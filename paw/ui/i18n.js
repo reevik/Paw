@@ -68,7 +68,11 @@ function tx(text, vars) {
     if (d && Object.hasOwn(d, text)) out = d[text];
   }
   if (vars) out = out.replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : m));
-  return out;
+  // Linux's keys for macOS's (platform.js).
+  return typeof keyText === "function" ? keyText(out) : out;
 }
 
-document.addEventListener("DOMContentLoaded", () => I18N.translateDom());
+document.addEventListener("DOMContentLoaded", () => {
+  I18N.translateDom();
+  if (typeof platformDom === "function") platformDom();
+});

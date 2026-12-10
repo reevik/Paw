@@ -5,6 +5,9 @@
 //! Paw may. A development build isn't a bundle, and UserNotifications won't
 //! work without one, so it falls back to `osascript` (Script Editor's icon,
 //! and a click does nothing useful).
+//!
+//! On Linux they go to the desktop's notification server (freedesktop
+//! notifications); a click on one brings the window up the same way.
 
 use serde_json::Value;
 use tauri::AppHandle;
@@ -20,7 +23,7 @@ pub fn init(app: &AppHandle, on_click: OnClick) {
         mac::init(app.clone(), on_click);
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (app, on_click);
+    linux::init(app.clone(), on_click);
 }
 
 /// Post a notification. `target` says what a click opens (null: just the window).
@@ -33,7 +36,14 @@ pub fn send(title: &str, body: &str, target: Value) {
         mac::send(title, body, &target);
         return;
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        linux::send(title, body, target);
+        return;
+    }
+    #[cfg(target_os = "macos")]
     let _ = target;
+    #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("/usr/bin/osascript")
         .args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run"])
         .arg(title)
@@ -45,6 +55,7 @@ pub fn send(title: &str, body: &str, target: Value) {
 
 /// The request's identifier carries the target, so a click still knows it
 /// after Paw has restarted.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn identifier(target: &Value) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
@@ -52,8 +63,47 @@ fn identifier(target: &Value) -> String {
     serde_json::json!({ "open": target, "n": format!("{now}-{}", N.fetch_add(1, Ordering::Relaxed)) }).to_string()
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn target_of(identifier: &str) -> Value {
     serde_json::from_str::<Value>(identifier).ok().and_then(|v| v.get("open").cloned()).unwrap_or(Value::Null)
+}
+
+#[cfg(not(target_os = "macos"))]
+mod linux {
+    use super::OnClick;
+    use serde_json::Value;
+    use std::sync::OnceLock;
+    use tauri::AppHandle;
+
+    static CLICK: OnceLock<(AppHandle, OnClick)> = OnceLock::new();
+
+    pub fn init(app: AppHandle, on_click: OnClick) {
+        let _ = CLICK.set((app, on_click));
+    }
+
+    /// Post it, and wait (on a thread of its own) for a click on it.
+    pub fn send(title: &str, body: &str, target: Value) {
+        let (title, body) = (title.to_string(), body.to_string());
+        std::thread::spawn(move || {
+            let shown = notify_rust::Notification::new()
+                .appname("Paw")
+                .summary(&title)
+                .body(&body)
+                .icon("paw")
+                .action("default", "Open")
+                .show();
+            let Ok(handle) = shown else { return };
+            handle.wait_for_action(|action| {
+                if action != "default" {
+                    return;
+                }
+                if let Some((app, on_click)) = CLICK.get() {
+                    let (app, on_click, target) = (app.clone(), *on_click, target.clone());
+                    let _ = app.clone().run_on_main_thread(move || on_click(&app, target));
+                }
+            });
+        });
+    }
 }
 
 #[cfg(target_os = "macos")]

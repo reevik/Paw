@@ -4775,7 +4775,7 @@ function checkMcpSignIns() {
 function mcpAuthHtml(s) {
   if (!canSignIn(s)) return "";
   if (mcp.signing === s.url) return `<span class="sk-tag" title="${tx("Finish signing in in the browser")}">${tx("signing in…")}</span>`;
-  if (s.signed_in) return `<span class="sk-tag added" title="${tx("Paw Agent is signed in to this server. Right-click to sign out.")}">${tx("signed in")}</span>`;
+  if (s.signed_in) return `<span class="sk-tag added" title="${tx("Paw Agent is signed in to this server. Right-click to sign in again or sign out.")}">${tx("signed in")}</span>`;
   if (mcp.needs.get(s.url)) return `<button type="button" class="mcp-signin" data-mcp-signin title="${tx("This server wants you to sign in: the browser opens at its sign-in page")}">${tx("Sign in")}</button>`;
   return "";
 }
@@ -4885,7 +4885,10 @@ function mcpMenu(row, x, y) {
   const items = [];
   if (sc.writable) items.push({ label: tx("Edit…"), run: () => { mcp.adding = null; mcp.editing = { scope: sc.id, name: s.name }; renderMcp(); } });
   if (sc.can_toggle) items.push({ label: s.enabled ? tx("Switch off") : tx("Switch on"), run: () => row.querySelector("[data-mcp-toggle]")?.click() });
-  if (canSignIn(s) && mcp.signing !== s.url) items.push(s.signed_in ? { label: tx("Sign out"), run: () => mcpSignOut(s) } : { label: tx("Sign in…"), run: () => mcpSignIn(s) });
+  if (canSignIn(s) && mcp.signing !== s.url) {
+    items.push(s.signed_in ? { label: tx("Sign in again…"), run: () => mcpSignIn(s) } : { label: tx("Sign in…"), run: () => mcpSignIn(s) });
+    if (s.signed_in) items.push({ label: tx("Sign out"), run: () => mcpSignOut(s) });
+  }
   if (sc.writable) items.push("-", { label: tx("Remove…"), run: () => row.querySelector("[data-mcp-remove]")?.click() });
   if (!items.length) items.push({ label: sc.note || tx("This file can't be changed from Paw."), run: () => {} });
   contextMenu(x, y, items);

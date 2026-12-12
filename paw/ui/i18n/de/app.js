@@ -580,7 +580,7 @@ I18N.add("de", {
   "Copied": "Kopiert",
   "Finish signing in in the browser": "Melde dich im Browser fertig an",
   "signing in…": "Anmeldung läuft…",
-  "Paw Agent is signed in to this server. Right-click to sign out.": "Paw Agent ist bei diesem Server angemeldet. Rechtsklick zum Abmelden.",
+  "Paw Agent is signed in to this server. Right-click to sign in again or sign out.": "Paw Agent ist bei diesem Server angemeldet. Rechtsklick zum neu Anmelden oder Abmelden.",
   "signed in": "angemeldet",
   "This server wants you to sign in: the browser opens at its sign-in page": "Dieser Server verlangt eine Anmeldung: Der Browser öffnet seine Anmeldeseite",
   "Sign in": "Anmelden",
@@ -589,4 +589,5 @@ I18N.add("de", {
   "Sign in to {name} in the browser…": "Melde dich im Browser bei {name} an…",
   "Signed in to {name}": "Bei {name} angemeldet",
   "Signed out of {name}": "Von {name} abgemeldet",
+  "Sign in again…": "Neu anmelden…",
 });

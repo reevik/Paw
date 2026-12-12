@@ -73,7 +73,7 @@ impl CredentialStore for KeychainStore {
 fn say(e: &AuthError) -> String {
     match e {
         AuthError::AuthorizationRequired | AuthError::TokenRefreshRejected(..) => {
-            "the sign-in ran out: sign in again (MCP panel › the server's Sign in)".into()
+            "the sign-in ran out: sign in again (MCP panel › right-click the server › Sign in again)".into()
         }
         other => other.to_string(),
     }
@@ -180,9 +180,9 @@ pub fn explain(error: &str, signed_in: bool) -> Option<String> {
     let auth = error.contains("Auth required") || error.contains("AuthRequired") || error.contains("401");
     auth.then(|| {
         if signed_in {
-            "the sign-in ran out or was refused: sign in again (MCP panel › the server's Sign in)".into()
+            "the sign-in ran out or was refused: sign in again (MCP panel › right-click the server › Sign in again)".into()
         } else {
-            "it wants you to sign in: MCP panel › the server's Sign in".into()
+            "it wants you to sign in: MCP panel › the server's Sign in button".into()
         }
     })
 }

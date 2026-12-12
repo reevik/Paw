@@ -580,7 +580,7 @@ I18N.add("tr", {
   "Copied": "Kopyalandı",
   "Finish signing in in the browser": "Girişi tarayıcıda tamamla",
   "signing in…": "giriş yapılıyor…",
-  "Paw Agent is signed in to this server. Right-click to sign out.": "Paw Agent bu sunucuda oturum açtı. Çıkış yapmak için sağ tıkla.",
+  "Paw Agent is signed in to this server. Right-click to sign in again or sign out.": "Paw Agent bu sunucuda oturum açtı. Yeniden giriş ya da çıkış için sağ tıkla.",
   "signed in": "giriş yapıldı",
   "This server wants you to sign in: the browser opens at its sign-in page": "Bu sunucu giriş yapmanı istiyor: tarayıcı giriş sayfasını açar",
   "Sign in": "Giriş yap",
@@ -589,4 +589,5 @@ I18N.add("tr", {
   "Sign in to {name} in the browser…": "Tarayıcıda {name} hesabına giriş yap…",
   "Signed in to {name}": "{name} hesabına giriş yapıldı",
   "Signed out of {name}": "{name} hesabından çıkış yapıldı",
+  "Sign in again…": "Yeniden giriş yap…",
 });

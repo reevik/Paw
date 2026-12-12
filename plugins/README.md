@@ -175,6 +175,12 @@ const img = await paw.images.load("~/Pictures/cat.webp", { tab });
 // for zooming in); bytes: the file itself (e.g. to play a GIF's frames).
 const path = await paw.images.pick({ tab });       // a file dialog; null if cancelled
 const inFolder = await paw.images.nearby(img.path); // the images beside it, by name
+// A small one for a gallery: at most 256 px on its long side, without bytes
+// (width and height are still the image's own).
+const thumb = await paw.images.load(img.path, { tab, thumb: 256 });
+// A folder's images ("." is the tab's folder), by name: img2 before img10.
+const folder = await paw.images.folder("~/Pictures", { tab });
+// { path, name, images: [{ path, name, size }] }
 
 // Paw's language ("en", "de" or "tr"), for a plugin's own texts.
 paw.language;

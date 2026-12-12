@@ -252,19 +252,99 @@ pub fn frame(info: &ImageInfo, bytes: &[u8]) -> Vec<u8> {
 /// going to the next and previous one.
 pub fn nearby_in(path: &Path) -> Vec<String> {
     let Some(dir) = path.parent() else { return vec![] };
+    images_in(dir).into_iter().map(|(p, _)| p.display().to_string()).collect()
+}
+
+/// The images in a folder (by their names: no hidden files, at most 10,000),
+/// sorted by name the way people count (img2 before img10), with their sizes.
+pub fn images_in(dir: &Path) -> Vec<(PathBuf, u64)> {
     let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
-    let mut out: Vec<PathBuf> = entries
+    let mut out: Vec<(PathBuf, u64)> = entries
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
+        .filter(|e| {
+            let p = e.path();
             !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'))
                 && p.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
-                && p.is_file()
+        })
+        .filter_map(|e| {
+            let p = e.path();
+            let m = std::fs::metadata(&p).ok()?; // links followed
+            m.is_file().then_some((p, m.len()))
         })
         .take(10_000)
         .collect();
-    out.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default());
-    out.into_iter().map(|p| p.display().to_string()).collect()
+    out.sort_by(|(a, _), (b, _)| natural_cmp(&name_of(a), &name_of(b)));
+    out
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Names compared with their runs of digits as numbers: "img2" < "img10".
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let mut take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut s = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        s.push(c);
+                        it.next();
+                    }
+                    s
+                };
+                let (na, nb) = (take(&mut a), take(&mut b));
+                let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
+                let o = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb)).then_with(|| na.len().cmp(&nb.len()));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(x), Some(y)) => {
+                if x != y {
+                    return x.cmp(&y);
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Debug)]
+pub struct FolderImage {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Folder {
+    /// The folder's canonical path.
+    pub path: String,
+    pub name: String,
+    pub images: Vec<FolderImage>,
+}
+
+/// A folder's images, for a gallery. Refused unless it's a folder.
+pub fn folder(source: &str, cwd: Option<&str>) -> Result<Folder, String> {
+    let dir = resolve_path(source, cwd);
+    if !dir.is_dir() {
+        return Err(format!("{} isn't a folder", dir.display()));
+    }
+    let dir = dir.canonicalize().unwrap_or(dir);
+    let images = images_in(&dir)
+        .into_iter()
+        .map(|(p, size)| FolderImage { name: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), path: p.display().to_string(), size })
+        .collect();
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
+    Ok(Folder { path: dir.display().to_string(), name, images })
 }
 
 // ---------------------------------------------------------------------------
@@ -305,6 +385,12 @@ pub async fn image_pick(app: tauri::AppHandle, cwd: Option<String>) -> Result<Op
 #[tauri::command]
 pub fn image_nearby(path: String) -> Vec<String> {
     nearby_in(&resolve_path(&path, None))
+}
+
+/// A folder's images (a path, `~/…` or relative to `cwd`), for a gallery.
+#[tauri::command]
+pub async fn image_folder(path: String, cwd: Option<String>) -> Result<Folder, String> {
+    tauri::async_runtime::spawn_blocking(move || folder(&path, cwd.as_deref())).await.map_err(|e| e.to_string())?
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +605,34 @@ mod tests {
         assert!(probe("gone.png", Some(&dir)).unwrap_err().contains("isn't there"));
         let u = probe(" https://example.com/a.png ", None).unwrap();
         assert_eq!((u.kind, u.path.as_str()), ("url", "https://example.com/a.png"));
+    }
+
+    #[test]
+    fn lists_a_folders_images_in_order() {
+        let d = tmp("folder");
+        for n in ["img10.png", "img2.png", "IMG1.JPG", "a.txt", ".hidden.png", "b.svg"] {
+            std::fs::write(d.join(n), PNG).unwrap();
+        }
+        std::fs::create_dir(d.join("sub.png")).unwrap(); // a folder named like an image
+        let f = folder(".", Some(&d.display().to_string())).unwrap();
+        let names: Vec<&str> = f.images.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["b.svg", "IMG1.JPG", "img2.png", "img10.png"]);
+        assert_eq!(f.images[0].size, PNG.len() as u64);
+        assert!(f.images[0].path.starts_with('/') && f.images[0].path.ends_with("/b.svg"));
+        assert!(f.name.starts_with("paw-images-folder"), "{}", f.name);
+        assert!(folder("img2.png", Some(&d.display().to_string())).unwrap_err().contains("isn't a folder"));
+        assert!(folder("nowhere", Some(&d.display().to_string())).is_err());
+    }
+
+    #[test]
+    fn counts_in_names() {
+        use std::cmp::Ordering::*;
+        assert_eq!(natural_cmp("img2", "img10"), Less);
+        assert_eq!(natural_cmp("img10", "img9"), Greater);
+        assert_eq!(natural_cmp("a01", "a1"), Greater);
+        assert_eq!(natural_cmp("a1b", "a1c"), Less);
+        assert_eq!(natural_cmp("x", "x1"), Less);
+        assert_eq!(natural_cmp("99999999999999999999999", "100000000000000000000000"), Less);
     }
 
     #[test]

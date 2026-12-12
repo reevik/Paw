@@ -5,13 +5,20 @@
 //   /image <path or URL>           in a new tab
 //   /image --right <path or URL>   in a pane on the right (--below: under it)
 //   /image                         pick a file
+//   /gallery [folder]              a folder's images as a grid (the tab's
+//                                  folder when none is given; --right, --below)
 //
 // In the tab: type a path or URL in the prompt, drop a file, or click Open…
 // Clicking the preview Paw's own /open shows of an image shows it here too,
 // in a pane on the right.
 // Zoom with the buttons, + / − / 0 (fit) / 1 (100 %), ⌘+ / ⌘−, a pinch or
 // ⌘-scroll; drag or scroll to move around; double-click switches between fit
-// and 100 %; ← and → go to the previous and next image in the folder.
+// and 100 %; ← and → go to the previous and next image in the folder; G or
+// Esc shows the folder as a gallery.
+//
+// In the gallery: click a picture (or pick one with the arrow keys and press
+// Return) to see it; + / −, ⌘+ / ⌘−, a pinch or ⌘-scroll make the pictures
+// bigger or smaller. A folder typed or dropped in the tab opens as a gallery.
 //
 // Paw reads the files and downloads the images (the "images" permission)
 // and only hands over images; this plugin never touches the network itself.
@@ -37,6 +44,16 @@ const T = {
     "Couldn't open {source}": "{source} konnte nicht geöffnet werden",
     "Show an image from disk or the web, in a tab of its own (--right or --below: beside this one)": "Ein Bild von der Festplatte oder aus dem Web zeigen, in einem eigenen Tab (--right oder --below: neben diesem)",
     "[--right | --below] <path or URL>": "[--right | --below] <Pfad oder URL>",
+    "Path or URL of an image, or a folder… (or drop one here)": "Pfad oder URL eines Bildes oder ein Ordner… (oder hierher ziehen)",
+    "Gallery": "Galerie",
+    "All the images in this folder (G)": "Alle Bilder in diesem Ordner (G)",
+    "Smaller pictures (−)": "Kleinere Bilder (−)",
+    "Bigger pictures (+)": "Größere Bilder (+)",
+    "{n} images": "{n} Bilder",
+    "1 image": "1 Bild",
+    "No images in {folder}": "Keine Bilder in {folder}",
+    "Show a folder's images as a gallery (the tab's folder when none is given; --right or --below: beside this tab)": "Die Bilder eines Ordners als Galerie zeigen (ohne Angabe der Ordner des Tabs; --right oder --below: neben diesem Tab)",
+    "[--right | --below] [folder]": "[--right | --below] [Ordner]",
   },
   tr: {
     "Image Viewer": "Görsel Görüntüleyici",
@@ -56,6 +73,16 @@ const T = {
     "Couldn't open {source}": "{source} açılamadı",
     "Show an image from disk or the web, in a tab of its own (--right or --below: beside this one)": "Diskten veya web'den bir görseli kendi sekmesinde göster (--right ya da --below: bu sekmenin yanında)",
     "[--right | --below] <path or URL>": "[--right | --below] <yol veya URL>",
+    "Path or URL of an image, or a folder… (or drop one here)": "Bir görselin yolu veya URL'si ya da bir klasör… (ya da buraya bırakın)",
+    "Gallery": "Galeri",
+    "All the images in this folder (G)": "Bu klasördeki tüm görseller (G)",
+    "Smaller pictures (−)": "Daha küçük resimler (−)",
+    "Bigger pictures (+)": "Daha büyük resimler (+)",
+    "{n} images": "{n} görsel",
+    "1 image": "1 görsel",
+    "No images in {folder}": "{folder} içinde görsel yok",
+    "Show a folder's images as a gallery (the tab's folder when none is given; --right or --below: beside this tab)": "Bir klasördeki görselleri galeri olarak göster (verilmezse sekmenin klasörü; --right ya da --below: bu sekmenin yanında)",
+    "[--right | --below] [folder]": "[--right | --below] [klasör]",
   },
 };
 const t = (text, vars) => {
@@ -190,6 +217,7 @@ class Viewer {
     this.s = 1; this.ox = 0; this.oy = 0;
     this.error = ""; this.loading = "";
     this.list = null; this.index = -1;
+    this.gallery = null;      // a Gallery while it shows a folder's pictures
     this.seq = 0;
     this.shown = true;
     this.resize(ctx);
@@ -204,18 +232,23 @@ class Viewer {
     ctx.on("pointer", (e) => this.pointer(e));
     ctx.on("wheel", (e) => this.wheel(e));
     ctx.on("gesture", (e) => this.gesture(e));
-    ctx.on("close", () => { this.release(); viewers.delete(ctx.tab); });
-    ctx.setPlaceholder(t("Path or URL of an image… (or drop one here)"));
+    ctx.on("close", () => { this.release(); if (this.gallery) this.gallery.release(); viewers.delete(ctx.tab); });
+    ctx.setPlaceholder(t("Path or URL of an image, or a folder… (or drop one here)"));
     viewers.set(ctx.tab, this);
-    const source = ctx.state && ctx.state.source;
-    if (source) this.open(source);
+    const state = ctx.state || {};
+    if (state.source) this.open(state.source);
+    else if (state.folder) this.openFolder(state.folder);
     else { ctx.setTitle(t("Image Viewer")); this.chrome(); this.draw(); }
   }
+
+  /** In the gallery: it gets the events. */
+  get g2() { return this.gallery && this.gallery.on ? this.gallery : null; }
 
   resize({ width, height, dpr }) {
     this.w = width; this.h = height; this.dpr = dpr || 1;
     this.ctx.canvas.width = Math.max(1, Math.round(width * this.dpr));
     this.ctx.canvas.height = Math.max(1, Math.round(height * this.dpr));
+    if (this.g2) { this.g2.layout(); this.draw(); return; }
     if (this.fit) this.fitIn(); else this.clamp();
     if (this.img && this.fit) this.chrome(); // the zoom it fits at changed
     this.draw();
@@ -234,6 +267,7 @@ class Viewer {
     const seq = ++this.seq;
     this.error = "";
     this.loading = source;
+    if (this.gallery) this.gallery.on = false;
     this.ctx.setStatus(t("Loading {name}…", { name: source.split("/").filter(Boolean).pop() || source }));
     this.draw();
     let img = preloaded.get(source);
@@ -242,6 +276,12 @@ class Viewer {
       if (!img) img = await paw.images.load(source, { tab: this.ctx.tab });
     } catch (e) {
       if (seq !== this.seq) return;
+      // Not an image: a folder is shown as a gallery.
+      if (!/^https?:/i.test(source)) {
+        const f = await paw.images.folder(source, { tab: this.ctx.tab }).catch(() => null);
+        if (seq !== this.seq) return;
+        if (f) { this.loading = ""; return this.showFolder(f); }
+      }
       this.release();
       this.list = null;
       this.loading = "";
@@ -258,6 +298,8 @@ class Viewer {
     this.fit = true;
     this.fitIn();
     this.ctx.setTitle(img.name);
+    // Its gallery stays, for G and Esc, while it's of this image's folder.
+    if (this.gallery && !(img.path && dirname(img.path) === this.gallery.folder.path)) { this.gallery.release(); this.gallery = null; }
     this.ctx.setState({ source: img.path || img.url });
     if (img.mime === "image/gif") this.animate(img, seq);
     img.bytes = null;
@@ -271,6 +313,57 @@ class Viewer {
       this.index = this.list ? this.list.indexOf(img.path) : -1;
       this.chrome();
     } else { this.list = null; this.index = -1; }
+  }
+
+  // ---------- the gallery ----------
+  /** A folder's pictures; `select`: the image to start at. */
+  async openFolder(path, select) {
+    const seq = ++this.seq;
+    this.error = "";
+    this.loading = path;
+    this.ctx.setStatus(t("Loading {name}…", { name: path.split("/").filter(Boolean).pop() || path }));
+    this.draw();
+    let f;
+    try { f = await paw.images.folder(path, { tab: this.ctx.tab }); } catch (e) {
+      if (seq !== this.seq) return;
+      this.loading = "";
+      this.error = `${t("Couldn't open {source}", { source: path })}\n${e.message}`;
+      this.ctx.setStatus("");
+      this.chrome();
+      this.draw();
+      return;
+    }
+    if (seq !== this.seq) return;
+    this.loading = "";
+    this.showFolder(f, select);
+  }
+
+  showFolder(f, select) {
+    ++this.seq;
+    this.release();
+    this.error = "";
+    if (!this.gallery || this.gallery.folder.path !== f.path) {
+      if (this.gallery) this.gallery.release();
+      this.gallery = new Gallery(this, f);
+    } else this.gallery.folder = f;
+    const g = this.gallery;
+    g.on = true;
+    const i = select ? f.images.findIndex((im) => im.path === select) : -1;
+    if (i >= 0) g.sel = i;
+    g.layout();
+    g.reveal(g.sel, true);
+    this.ctx.setTitle(f.name);
+    this.ctx.setState({ folder: f.path });
+    this.chrome();
+    this.draw();
+  }
+
+  /** From an image to its folder's gallery (G, Esc, the Gallery button). */
+  toGallery() {
+    if (this.g2) return;
+    const path = this.img && this.img.path;
+    if (this.gallery && (!path || dirname(path) === this.gallery.folder.path)) return this.showFolder(this.gallery.folder, path);
+    if (path) this.openFolder(dirname(path), path);
   }
 
   async animate(img, seq) {
@@ -333,6 +426,8 @@ class Viewer {
 
   act(id) {
     if (id === "open") return this.pick();
+    if (id === "gallery") return this.toGallery();
+    if (this.g2) return this.g2.act(id);
     if (id === "prev" || id === "next") return this.step(id === "next" ? 1 : -1);
     if (!this.img) return;
     if (id === "fit") { this.fit = true; this.fitIn(); this.chrome(); this.draw(); }
@@ -352,12 +447,15 @@ class Viewer {
     this.open(this.list[this.index]);
   }
 
-  key({ key }) {
-    const k = { "+": "in", "=": "in", "-": "out", "_": "out", "0": "fit", "1": "actual", ArrowLeft: "prev", ArrowRight: "next", PageUp: "prev", PageDown: "next", o: "open", O: "open" }[key];
-    if (k) this.act(k);
+  key(k) {
+    if (this.g2) return this.g2.key(k);
+    const { key } = k;
+    const a = { "+": "in", "=": "in", "-": "out", "_": "out", "0": "fit", "1": "actual", ArrowLeft: "prev", ArrowRight: "next", PageUp: "prev", PageDown: "next", o: "open", O: "open", g: "gallery", G: "gallery", Escape: "gallery" }[key];
+    if (a) this.act(a);
   }
 
   pointer(e) {
+    if (this.g2) return this.g2.pointer(e);
     if (e.type === "dblclick") {
       if (!this.img) return;
       if (this.fit || Math.abs(this.s - 1) > 1e-6) this.zoomTo(1, e.x, e.y); else this.act("fit");
@@ -382,6 +480,7 @@ class Viewer {
   }
 
   wheel(e) {
+    if (this.g2) return this.g2.wheel(e);
     if (!this.img) return;
     if (e.ctrl || e.meta) {
       // A pinch on a trackpad (outside WebKit) or ⌘/⌃ and the wheel: zoom where the pointer is.
@@ -395,6 +494,7 @@ class Viewer {
   }
 
   gesture(e) {
+    if (this.g2) return this.g2.gesture(e);
     if (!this.img) return;
     if (e.type === "start") this.pinch = this.s;
     else if (e.type === "change" && this.pinch) this.zoomTo(this.pinch * e.scale, e.x, e.y);
@@ -403,6 +503,7 @@ class Viewer {
 
   // ---------- the head: status and buttons ----------
   chrome() {
+    if (this.g2) return this.g2.chrome();
     const img = this.img;
     const zoom = img ? `${Math.round(this.s * 100)} %` : "";
     if (img) {
@@ -413,6 +514,7 @@ class Viewer {
       this.ctx.setStatus(parts.join(" · "));
     } else if (!this.loading) this.ctx.setStatus("");
     const actions = [{ id: "open", label: t("Open…"), title: t("Open an image file (O)") }];
+    if ((img && img.path) || this.gallery) actions.push({ id: "gallery", label: t("Gallery"), title: t("All the images in this folder (G)") });
     if (this.list) actions.push({ id: "prev", label: "‹", title: t("Previous image in the folder (←)") }, { id: "next", label: "›", title: t("Next image in the folder (→)") });
     if (img) {
       const actual = !this.fit && Math.abs(this.s - 1) < 1e-6;
@@ -433,6 +535,7 @@ class Viewer {
     const theme = this.ctx.theme || {};
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
+    if (this.g2 && !this.loading) return this.g2.paint(g, theme);
     const bitmap = this.anim ? this.anim.frames[this.anim.i].bitmap : this.img && this.img.bitmap;
     if (bitmap) {
       const dw = this.iw * this.s, dh = this.ih * this.s;
@@ -484,6 +587,296 @@ class Viewer {
   }
 }
 
+const dirname = (p) => p.replace(/\/[^/]*$/, "") || "/";
+
+// ---------- the gallery: a folder's pictures in a grid ----------
+const TILE = { min: 72, max: 400, start: 160, gap: 12, pad: 16, label: 20 };
+const THUMBS_AT_ONCE = 4;
+const THUMBS_KEPT = 400; // bitmaps; the ones furthest from the view go first
+
+class Gallery {
+  constructor(viewer, folder) {
+    this.v = viewer;
+    this.folder = folder;
+    this.on = false;
+    this.tile = TILE.start;
+    this.sel = 0;
+    this.y = 0;               // how far it's scrolled
+    this.hover = -1;
+    this.thumbs = new Map();  // path → { bitmap, px } | { failed: true }
+    this.wanted = new Set();  // paths waiting for a thumbnail, or loading
+    this.running = 0;
+    this.gen = 0;             // thumbnails asked for before a release are dropped
+  }
+  get n() { return this.folder.images.length; }
+
+  release() {
+    this.gen++;
+    for (const th of this.thumbs.values()) if (th.bitmap) th.bitmap.close();
+    this.thumbs.clear();
+    this.wanted.clear();
+  }
+
+  // ---------- the grid ----------
+  layout() {
+    const { w } = this.v;
+    const cw = this.tile + TILE.gap;
+    this.cols = Math.max(1, Math.floor((w - 2 * TILE.pad + TILE.gap) / cw));
+    this.rowH = this.tile + TILE.label + TILE.gap;
+    this.x0 = Math.max(TILE.pad, (w - (this.cols * cw - TILE.gap)) / 2);
+    this.rows = Math.ceil(this.n / this.cols);
+    this.clampY();
+  }
+  get contentH() { return 2 * TILE.pad + this.rows * this.rowH - TILE.gap; }
+  clampY() { this.y = Math.max(0, Math.min(this.y, this.contentH - this.v.h)); }
+  cell(i) {
+    const r = Math.floor(i / this.cols), c = i % this.cols;
+    return { x: this.x0 + c * (this.tile + TILE.gap), y: TILE.pad + r * this.rowH - this.y };
+  }
+  at(x, y) {
+    const c = Math.floor((x - this.x0) / (this.tile + TILE.gap));
+    const r = Math.floor((y + this.y - TILE.pad) / this.rowH);
+    if (c < 0 || c >= this.cols || r < 0) return -1;
+    const i = r * this.cols + c;
+    const p = this.cell(i);
+    return i < this.n && x <= p.x + this.tile && y <= p.y + this.tile + TILE.label ? i : -1;
+  }
+  /** Scroll so picture i is in view (centred when `center`). */
+  reveal(i, center) {
+    if (!this.n) return;
+    const top = TILE.pad + Math.floor(i / this.cols) * this.rowH;
+    if (center) this.y = top - (this.v.h - this.rowH) / 2;
+    else if (top < this.y + TILE.pad) this.y = top - TILE.pad;
+    else if (top + this.rowH > this.y + this.v.h) this.y = top + this.rowH - this.v.h + TILE.pad;
+    this.clampY();
+  }
+  /** Bigger or smaller pictures. */
+  resizeTiles(tile, x, y) {
+    tile = Math.round(Math.min(TILE.max, Math.max(TILE.min, tile)));
+    if (tile === this.tile) return;
+    // The picture under the pointer (or the selected one) stays where it is.
+    const i = x == null ? this.sel : Math.max(0, this.at(x, y));
+    const before = this.cell(i).y;
+    this.tile = tile;
+    this.layout();
+    this.y += this.cell(i).y - before;
+    this.clampY();
+    this.chrome();
+    this.draw();
+  }
+
+  // ---------- input ----------
+  act(id) {
+    if (id === "in") this.resizeTiles(this.tile * STEP);
+    else if (id === "out") this.resizeTiles(this.tile / STEP);
+    else if (id === "fit") this.resizeTiles(TILE.start);
+  }
+  select(i) {
+    if (!this.n) return;
+    this.sel = Math.max(0, Math.min(this.n - 1, i));
+    this.reveal(this.sel);
+    this.chrome();
+    this.draw();
+  }
+  show(i) {
+    const im = this.folder.images[i];
+    if (!im) return;
+    this.sel = i;
+    this.v.open(im.path);
+  }
+  key({ key }) {
+    const page = Math.max(1, Math.floor(this.v.h / this.rowH)) * this.cols;
+    const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -this.cols, ArrowDown: this.cols, PageUp: -page, PageDown: page };
+    if (key in moves) return this.select(this.sel + moves[key]);
+    if (key === "Home") return this.select(0);
+    if (key === "End") return this.select(this.n - 1);
+    if (key === "Enter" || key === " ") return this.show(this.sel);
+    const a = { "+": "in", "=": "in", "-": "out", "_": "out", "0": "fit" }[key];
+    if (a) return this.act(a);
+    if (key === "o" || key === "O") this.v.pick();
+  }
+  pointer(e) {
+    if (e.type === "pointermove") {
+      const i = this.at(e.x, e.y);
+      if (i !== this.hover) { this.hover = i; this.v.ctx.setCursor(i >= 0 ? "pointer" : "default"); this.draw(); }
+    } else if (e.type === "pointerdown" && e.button === 0) {
+      this.down = this.at(e.x, e.y);
+    } else if (e.type === "pointerup") {
+      const i = this.at(e.x, e.y);
+      if (i >= 0 && i === this.down) this.show(i);
+      this.down = -1;
+    }
+  }
+  wheel(e) {
+    if (e.ctrl || e.meta) return this.resizeTiles(this.tile * Math.exp(-e.dy * 0.01), e.x, e.y);
+    this.y += e.dy;
+    this.clampY();
+    this.hover = this.at(e.x, e.y);
+    this.draw();
+  }
+  gesture(e) {
+    if (e.type === "start") this.pinch = this.tile;
+    else if (e.type === "change" && this.pinch) this.resizeTiles(this.pinch * e.scale, e.x, e.y);
+    else this.pinch = 0;
+  }
+
+  // ---------- the head ----------
+  chrome() {
+    const im = this.folder.images[this.sel];
+    const count = this.n === 1 ? t("1 image") : t("{n} images", { n: this.n });
+    this.v.ctx.setStatus(im ? [`${this.sel + 1}/${this.n}`, im.name, fmtSize(im.size)].join(" · ") : count);
+    this.v.ctx.setActions([
+      { id: "open", label: t("Open…"), title: t("Open an image file (O)") },
+      { id: "out", label: "−", title: t("Smaller pictures (−)"), disabled: this.tile <= TILE.min },
+      { id: "in", label: "+", title: t("Bigger pictures (+)"), disabled: this.tile >= TILE.max },
+    ]);
+    this.v.ctx.setCursor(this.hover >= 0 ? "pointer" : "default");
+  }
+
+  // ---------- drawing ----------
+  draw() { if (this.on) this.v.draw(); }
+  paint(g, theme) {
+    const { w, h, dpr } = this.v;
+    if (!this.n) {
+      g.font = "400 13px -apple-system, system-ui, sans-serif";
+      g.fillStyle = theme.dim || "#8b8f98";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillText(t("No images in {folder}", { folder: this.folder.name }), w / 2, h / 2);
+      return;
+    }
+    const first = Math.max(0, Math.floor((this.y - TILE.pad) / this.rowH) * this.cols);
+    const last = Math.min(this.n - 1, Math.ceil((this.y + h) / this.rowH) * this.cols + this.cols - 1);
+    const px = Math.min(1024, Math.ceil((this.tile * dpr) / 64) * 64);
+    const fg = theme.fg || "#e4e4e7", dim = theme.dim || "#8b8f98", accent = theme.accent || "#7dcfff";
+    g.font = "400 11.5px -apple-system, system-ui, sans-serif";
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    for (let i = first; i <= last; i++) {
+      const im = this.folder.images[i];
+      const { x, y } = this.cell(i);
+      const ts = this.tile;
+      // The tile.
+      g.fillStyle = theme.dark ? "rgba(255,255,255,0.045)" : "rgba(0,0,0,0.04)";
+      roundRect(g, x, y, ts, ts, 8);
+      g.fill();
+      const th = this.thumbs.get(im.path);
+      if (th && th.bitmap) {
+        const k = Math.min((ts - 8) / th.bitmap.width, (ts - 8) / th.bitmap.height, th.scale);
+        const dw = th.bitmap.width * k, dh = th.bitmap.height * k;
+        const dx = x + (ts - dw) / 2, dy = y + (ts - dh) / 2;
+        g.save();
+        g.fillStyle = this.v.checker(theme);
+        g.fillRect(dx, dy, dw, dh);
+        g.restore();
+        g.imageSmoothingEnabled = true;
+        g.imageSmoothingQuality = "high";
+        g.drawImage(th.bitmap, dx, dy, dw, dh);
+      } else {
+        g.fillStyle = dim;
+        g.fillText(th && th.failed ? "⚠︎" : "…", x + ts / 2, y + ts / 2);
+      }
+      if (!th || (th.bitmap && th.px < px * 0.75 && th.px < th.max)) this.want(im.path);
+      // The selected one, and the one under the pointer.
+      if (i === this.sel || i === this.hover) {
+        g.save();
+        g.lineWidth = i === this.sel ? 2 : 1;
+        g.strokeStyle = i === this.sel ? accent : dim;
+        roundRect(g, x - 1, y - 1, ts + 2, ts + 2, 9);
+        g.stroke();
+        g.restore();
+      }
+      g.fillStyle = i === this.sel ? fg : dim;
+      g.fillText(ellipsize(g, im.name, ts), x + ts / 2, y + ts + TILE.label / 2 + 2);
+    }
+    this.pump(first, last, px);
+    // How far down it is.
+    if (this.contentH > h) {
+      const bh = Math.max(24, (h * h) / this.contentH);
+      const by = (this.y / (this.contentH - h)) * (h - bh);
+      g.fillStyle = theme.dark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.18)";
+      roundRect(g, w - 6, by + 2, 3, bh - 4, 1.5);
+      g.fill();
+    }
+  }
+
+  // ---------- thumbnails ----------
+  want(path) { this.wanted.add(path); }
+  /** Load the wanted thumbnails, a few at a time, those in view first. */
+  pump(first, last, px) {
+    this.view = [first, last, px];
+    const gen = this.gen;
+    while (this.running < THUMBS_AT_ONCE) {
+      const [a, b] = this.view;
+      let path = null;
+      for (let i = a; i <= b && !path; i++) {
+        const p = this.folder.images[i].path;
+        if (this.wanted.has(p) && !(this.thumbs.get(p) || {}).loading) path = p;
+      }
+      if (!path) break;
+      this.wanted.delete(path);
+      const old = this.thumbs.get(path);
+      this.thumbs.set(path, { ...(old || {}), loading: true });
+      this.running++;
+      const want = this.view[2];
+      paw.images.load(path, { tab: this.v.ctx.tab, thumb: want })
+        .then((img) => {
+          if (gen !== this.gen) { img.bitmap.close(); return; }
+          const prev = this.thumbs.get(path);
+          if (prev && prev.bitmap) prev.bitmap.close();
+          // scale: an SVG drawn bigger than its size isn't shown bigger than it.
+          const max = Math.max(img.width, img.height);
+          this.thumbs.set(path, { bitmap: img.bitmap, px: want, max, scale: img.mime === "image/svg+xml" ? Infinity : max / Math.max(img.bitmap.width, img.bitmap.height) });
+        })
+        .catch(() => { if (gen === this.gen) this.thumbs.set(path, { failed: true }); })
+        .finally(() => {
+          if (gen !== this.gen) return;
+          this.running--;
+          this.evict();
+          this.draw();
+        });
+    }
+    // What's no longer in view needn't load.
+    for (const p of this.wanted) {
+      const i = this.index(p);
+      if (i < this.view[0] || i > this.view[1]) this.wanted.delete(p);
+    }
+  }
+  index(path) {
+    this.byPath = this.byPath && this.byPath.images === this.folder.images ? this.byPath : { images: this.folder.images, map: new Map(this.folder.images.map((im, i) => [im.path, i])) };
+    const i = this.byPath.map.get(path);
+    return i == null ? -1 : i;
+  }
+  evict() {
+    const kept = [...this.thumbs.entries()].filter(([, th]) => th.bitmap);
+    if (kept.length <= THUMBS_KEPT) return;
+    const mid = (this.view[0] + this.view[1]) / 2;
+    kept.sort((a, b) => Math.abs(this.index(b[0]) - mid) - Math.abs(this.index(a[0]) - mid));
+    for (const [p, th] of kept.slice(0, kept.length - THUMBS_KEPT)) { th.bitmap.close(); this.thumbs.delete(p); }
+  }
+}
+
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+
+/** Text cut to `max` pixels, with … where it's cut. */
+function ellipsize(g, text, max) {
+  if (g.measureText(text).width <= max) return text;
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (g.measureText(text.slice(0, mid) + "…").width <= max) lo = mid; else hi = mid - 1;
+  }
+  return text.slice(0, lo) + "…";
+}
+
 /** A line broken into lines that fit `max` pixels. */
 function wrap(g, text, max) {
   const out = [];
@@ -496,13 +889,18 @@ function wrap(g, text, max) {
 }
 
 // files: Paw's /open previews of images open here when clicked.
-paw.tab(KEY, { label: t("Image Viewer"), placeholder: t("Path or URL of an image… (or drop one here)"), files: ["image/*"] }, (ctx) => new Viewer(ctx));
+paw.tab(KEY, { label: t("Image Viewer"), placeholder: t("Path or URL of an image, or a folder… (or drop one here)"), files: ["image/*"] }, (ctx) => new Viewer(ctx));
+
+/** --right or --below at the start of a command's arguments. */
+function splitFlag(args) {
+  let rest = String(args || "").trim();
+  const flag = rest.match(/^--(right|below|down)(\s+|$)/);
+  if (!flag) return { split: null, rest };
+  return { split: flag[1] === "right" ? "right" : "down", rest: rest.slice(flag[0].length).trim() };
+}
 
 paw.command("image", { description: t("Show an image from disk or the web, in a tab of its own (--right or --below: beside this one)"), usage: t("[--right | --below] <path or URL>") }, async (args, tab) => {
-  let source = String(args || "").trim();
-  let split = null;
-  const flag = source.match(/^--(right|below|down)(\s+|$)/);
-  if (flag) { split = flag[1] === "right" ? "right" : "down"; source = source.slice(flag[0].length).trim(); }
+  let { split, rest: source } = splitFlag(args);
   // In a viewer's own tab: show it there.
   const here = tab && viewers.get(tab.id);
   if (here && !split) {
@@ -514,11 +912,28 @@ paw.command("image", { description: t("Show an image from disk or the web, in a 
     if (!source) return "";
   }
   // Loaded before the tab opens: a path that isn't there, or a page that
-  // isn't an image, is said here instead of in a new tab.
-  const img = await paw.images.load(source, { tab });
+  // isn't an image, is said here instead of in a new tab. A folder: its gallery.
+  let img;
+  try { img = await paw.images.load(source, { tab }); } catch (e) {
+    const f = /^https?:/i.test(source) ? null : await paw.images.folder(source, { tab }).catch(() => null);
+    if (!f) throw e;
+    await paw.openTab(KEY, { state: { folder: f.path }, title: f.name, split });
+    return "";
+  }
   const key = img.path || img.url;
   preloaded.set(key, img);
   setTimeout(() => { const left = preloaded.get(key); if (left === img) { preloaded.delete(key); img.bitmap.close(); } }, 30000);
   await paw.openTab(KEY, { state: { source: key }, title: img.name, split });
+  return "";
+});
+
+paw.command("gallery", { description: t("Show a folder's images as a gallery (the tab's folder when none is given; --right or --below: beside this tab)"), usage: t("[--right | --below] [folder]") }, async (args, tab) => {
+  const { split, rest } = splitFlag(args);
+  const f = await paw.images.folder(rest || ".", { tab });
+  if (!f.images.length) return t("No images in {folder}", { folder: f.path });
+  // In a viewer's own tab: show it there.
+  const here = tab && viewers.get(tab.id);
+  if (here && !split) { here.showFolder(f); return ""; }
+  await paw.openTab(KEY, { state: { folder: f.path }, title: f.name, split });
   return "";
 });

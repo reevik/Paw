@@ -726,6 +726,7 @@ fn main() {
             images::image_load,
             images::image_pick,
             images::image_nearby,
+            images::image_folder,
             images::open_probe,
             images::open_path,
             images::open_image_externally,

@@ -183,9 +183,12 @@ const PLUGIN_BOOTSTRAP = String.raw`
     images: Object.freeze({
       /** A path (~, relative to the tab's folder, file://) or an http(s) URL;
        *  resolves to { name, path | url, mime, size, modified, width, height,
-       *  bitmap (an ImageBitmap), bytes (an ArrayBuffer) }. Refused unless it is an image. */
+       *  bitmap (an ImageBitmap), bytes (an ArrayBuffer) }. Refused unless it is an image.
+       *  opts.thumb (16 to 1024): the bitmap at most that many pixels on its
+       *  long side, and no bytes (width and height stay the image's own). */
       async load(source, opts) {
-        const r = await call({ type: "image-load", source: String(source), tab: tabId(opts && opts.tab) });
+        const thumb = opts && opts.thumb ? Number(opts.thumb) : 0;
+        const r = await call({ type: "image-load", source: String(source), tab: tabId(opts && opts.tab), thumb });
         const { info, bytes } = unframe(r.data);
         return { ...info, width: r.width, height: r.height, bitmap: r.bitmap, bytes };
       },
@@ -193,6 +196,10 @@ const PLUGIN_BOOTSTRAP = String.raw`
       pick(opts) { return call({ type: "image-pick", tab: tabId(opts && opts.tab) }); },
       /** The images in the same folder as a file, by name (it included). */
       nearby(path) { return call({ type: "image-nearby", path: String(path) }); },
+      /** A folder's images (a path, ~, or relative to the tab's folder; "."
+       *  is the tab's folder): { path, name, images: [{ path, name, size }] },
+       *  by name (img2 before img10). Refused unless it's a folder. */
+      folder(path, opts) { return call({ type: "image-folder", path: String(path), tab: tabId(opts && opts.tab) }); },
     }),
     /** The plugin's own storage, kept between launches. */
     storage: Object.freeze({
@@ -398,8 +405,11 @@ async function pluginMessage(entry, m) {
         const data = await invoke("image_load", { source: String(m.source ?? ""), cwd: S?.cwd ?? null });
         const n = new DataView(data).getUint32(0);
         const info = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, n)));
-        const { bitmap, width, height } = await decodeImage(new Uint8Array(data, 4 + n), info.mime);
-        entry.worker?.postMessage({ type: "reply", req: m.req, value: { data, bitmap, width, height } }, [data, bitmap]);
+        const thumb = Math.min(1024, Math.max(16, Math.round(Number(m.thumb) || 0)));
+        const { bitmap, width, height } = await decodeImage(new Uint8Array(data, 4 + n), info.mime, m.thumb ? thumb : 0);
+        // A thumbnail goes without the bytes.
+        const out = m.thumb ? data.slice(0, 4 + n) : data;
+        entry.worker?.postMessage({ type: "reply", req: m.req, value: { data: out, bitmap, width, height } }, [out, bitmap]);
       } catch (e) {
         reply(entry, m.req, null, String(e?.message ?? e));
       }
@@ -409,6 +419,12 @@ async function pluginMessage(entry, m) {
       if (!need("images")) return;
       const S = tabByPluginId(m.tab);
       try { reply(entry, m.req, await invoke("image_pick", { cwd: S?.cwd ?? null })); } catch (e) { reply(entry, m.req, null, String(e)); }
+      return;
+    }
+    case "image-folder": {
+      if (!need("images")) return;
+      const S = tabByPluginId(m.tab);
+      try { reply(entry, m.req, await invoke("image_folder", { path: String(m.path ?? ""), cwd: S?.cwd ?? null })); } catch (e) { reply(entry, m.req, null, String(e)); }
       return;
     }
     case "image-nearby": {
@@ -627,20 +643,24 @@ function pluginViewElement(S, key, kind) {
 /** An image's bytes as an ImageBitmap, decoded here: a worker can't decode
  *  every format (SVG needs a document). An SVG is drawn sharper than its
  *  size (up to 4×, 4096 px), for zooming in; width and height are its own. */
-async function decodeImage(bytes, mime) {
+/** An image's bytes as an ImageBitmap. An SVG is drawn up to 4× its size
+ *  (4096 px at most); `thumb`: at most that many pixels on the long side. */
+async function decodeImage(bytes, mime, thumb = 0) {
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
   try {
     const img = new Image();
     img.src = url;
     await img.decode();
     let width = img.naturalWidth, height = img.naturalHeight;
-    if (mime !== "image/svg+xml") return { bitmap: await createImageBitmap(img), width, height };
+    if (mime !== "image/svg+xml" && !thumb) return { bitmap: await createImageBitmap(img), width, height };
     if (!width || !height) [width, height] = [300, 150]; // no size of its own: the web's default
-    const k = Math.min(4, 4096 / Math.max(width, height));
+    const k = thumb ? Math.min(mime === "image/svg+xml" ? 4 : 1, thumb / Math.max(width, height)) : Math.min(4, 4096 / Math.max(width, height));
     const c = document.createElement("canvas");
     c.width = Math.max(1, Math.round(width * k));
     c.height = Math.max(1, Math.round(height * k));
-    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const g = c.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(img, 0, 0, c.width, c.height);
     return { bitmap: await createImageBitmap(c), width, height };
   } catch (e) {
     throw new Error(tx("The image couldn't be shown: {error}", { error: e?.message || tx("it can't be decoded") }));

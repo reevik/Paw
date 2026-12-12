@@ -141,8 +141,10 @@ paw.view("graph3d", { label: "3D" }, (ctx) => {
 // head with the tab's title, a status and the plugin's buttons; the prompt
 // stays below it.
 // files: the kinds of file it shows (MIME types). A click on the preview
-// Paw's /open shows of such a file opens it in a tab like this, with
-// state { source } (a path or URL); a tab already showing it comes forward.
+// Paw's /open shows of such a file shows it on the right, in a split pane
+// with a tab like this: one already on screen gets the "open" event below,
+// one off screen moves into the pane, else a new one starts with
+// state { source } (a path or URL).
 paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["image/*"] }, (ctx) => {
   // ctx.canvas, width, height, dpr, theme as for a view; ctx.tab is the tab's id.
   // ctx.state: what setState kept (it comes back with the tab when Paw starts again).
@@ -155,6 +157,7 @@ paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["
   ctx.on("action", ({ id }) => {});            // a button was clicked
   ctx.on("input", ({ text, paths }) => {});    // Enter in the tab's prompt (paths: attached files)
   ctx.on("drop", ({ paths }) => {});           // files dropped on the tab
+  ctx.on("open", ({ source, mime }) => {});    // show this file (a preview clicked, with `files`)
   ctx.on("key", ({ key, code, shift, alt }) => {}); // keys while the canvas has focus (a click gives it)
   ctx.on("zoom", ({ dir }) => {});             // ⌘+ (1), ⌘− (−1), ⌘0 (0) in the tab
   ctx.on("gesture", ({ type, scale, x, y }) => {}); // a trackpad pinch: start, change, end

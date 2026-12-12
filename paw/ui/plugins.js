@@ -162,11 +162,12 @@ const PLUGIN_BOOTSTRAP = String.raw`
     /** A kind of tab of the plugin's own (needs "tabs"): handler(ctx) is called
      *  for each one opened, with a canvas like a view's and ctx.tab, ctx.state,
      *  setState, setTitle, setStatus, setActions, setPlaceholder, setCursor;
-     *  ctx.on("input" | "drop" | "action" | "key" | "zoom" | "pointer" | "wheel" |
+     *  ctx.on("input" | "drop" | "open" | "action" | "key" | "zoom" | "pointer" | "wheel" |
      *  "gesture" | "resize" | "visible" | "close", fn). opts: { label,
      *  placeholder, menu (offered in the new-tab menu; true by default),
      *  files (the kinds of file it shows, as MIME types: "image/*"; a click on
-     *  /open's preview of one opens it in this tab, with state { source }) }. */
+     *  /open's preview of one shows it on the right in a tab like this: one on
+     *  screen hears "open" { source, mime }, a new one starts with state { source }) }. */
     tab(name, opts, handler) {
       if (typeof opts === "function") { handler = opts; opts = {}; }
       tabViews.set(name, handler);

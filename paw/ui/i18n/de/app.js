@@ -598,7 +598,7 @@ I18N.add("de", {
   "opened {path} in its app": "{path} in seiner App geöffnet",
   "opened {url} in your browser": "{url} im Browser geöffnet",
   "isn't there any more": "ist nicht mehr da",
-  "Click to show it in {viewer}": "Klicken, um es in {viewer} zu zeigen",
+  "Click to show it on the right, in {viewer}": "Klicken, um es rechts in {viewer} zu zeigen",
   "Click to open it in your image app": "Klicken, um es in deiner Bilder-App zu öffnen",
   "an image: a preview here (click it to see it bigger); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app": "ein Bild: eine Vorschau hier (ein Klick zeigt es größer); eine Textdatei: dein Editor ($VISUAL, $EDITOR oder vi); alles andere öffnet sich in seiner App",
   "preview an image, edit a text file, or open a file in its app": "ein Bild in der Vorschau zeigen, eine Textdatei bearbeiten oder eine Datei in ihrer App öffnen",

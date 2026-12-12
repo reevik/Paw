@@ -2565,9 +2565,9 @@ listen("tauri://drag-drop", async (e) => {
 // ---------- /open ----------
 // /open <file, folder or URL>. An image (as its bytes say, read by the
 // backend: see images.rs for why not straight from the window) gets a
-// preview in the transcript. A click on it shows it in a plugin tab that
-// shows images (paw.tab's `files`: the Image Viewer's), else in the
-// desktop's image app. Anything else opens in its app; a URL that isn't an
+// preview in the transcript. A click on it shows it on the right, in a split
+// pane with a plugin tab that shows images (paw.tab's `files`: the Image
+// Viewer's), else in the desktop's image app. Anything else opens in its app; a URL that isn't an
 // image, in the browser. A text file opens in the terminal's editor: the
 // tab's shell runs $VISUAL (else $EDITOR, else vi) in the terminal view (in
 // a new tab when this one's shell is busy or it's a plugin's tab).
@@ -2657,23 +2657,37 @@ function imageLineEl(S, l) {
   if (l.preview) show(l.preview); else if (l.gone) show(null); else loadPreview(l).then(show);
   b.onmouseenter = () => {
     const v = pluginTabForFile(im.mime);
-    b.title = `${im.source}\n${v ? tx("Click to show it in {viewer}", { viewer: v.label }) : tx("Click to open it in your image app")}`;
+    b.title = `${im.source}\n${v ? tx("Click to show it on the right, in {viewer}", { viewer: v.label }) : tx("Click to open it in your image app")}`;
   };
   b.onclick = (e) => { e.preventDefault(); showImage(S, im); };
   el.appendChild(b);
   return el;
 }
 
-/** A preview clicked: the plugin tab that shows images (one already showing
- *  this image comes to the front), else the desktop's image app. */
+/** A preview clicked: shown on the right, in a pane with the plugin tab that
+ *  shows images; else in the desktop's image app. A pane showing such a tab
+ *  already shows this image instead; a tab of it not on screen moves into the
+ *  new pane. The keys stay with the tab the preview is in. */
 async function showImage(S, im) {
   const v = pluginTabForFile(im.mime);
-  if (v) {
-    const open = [...sessions.values()].find((T) => T.plugin?.key === v.key && T.plugin.state?.source === im.source);
-    if (open) return select(open.sid);
-    return openPluginTab(v.key, { state: { source: im.source }, title: im.name });
+  if (!v) {
+    try { await invoke("open_image_externally", { source: im.source, cwd: null }); } catch (e) { sys(S, `✗ ${e}`); }
+    return;
   }
-  try { await invoke("open_image_externally", { source: im.source, cwd: null }); } catch (e) { sys(S, `✗ ${e}`); }
+  const from = focusedPane;
+  const tabs = [...sessions.values()].filter((T) => T.plugin?.key === v.key);
+  const same = tabs.find((T) => T.plugin.state?.source === im.source);
+  const target = (same && paneOf(same)) ? same : tabs.find((T) => paneOf(T)) ?? same ?? tabs[0] ?? null;
+  if (target) {
+    if (target.plugin.state?.source !== im.source) {
+      // Its view takes the file; one not open yet starts with it.
+      if (!pluginTabSend(target, "open", { source: im.source, mime: im.mime })) Object.assign(target.plugin, { state: { source: im.source }, title: im.name });
+    }
+    if (!paneOf(target)) await splitPane("row", () => select(target.sid));
+  } else {
+    await openPluginTab(v.key, { state: { source: im.source }, title: im.name, split: "right" });
+  }
+  if (from && panes.has(from.id) && focusedPane !== from) focusPane(from);
 }
 
 // Long pasted text becomes a badge ("Pasted text · 12 lines") so the prompt

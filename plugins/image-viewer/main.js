@@ -7,7 +7,8 @@
 //   /image                         pick a file
 //
 // In the tab: type a path or URL in the prompt, drop a file, or click Open…
-// Clicking the preview Paw's own /open shows of an image opens it here too.
+// Clicking the preview Paw's own /open shows of an image shows it here too,
+// in a pane on the right.
 // Zoom with the buttons, + / − / 0 (fit) / 1 (100 %), ⌘+ / ⌘−, a pinch or
 // ⌘-scroll; drag or scroll to move around; double-click switches between fit
 // and 100 %; ← and → go to the previous and next image in the folder.
@@ -196,6 +197,7 @@ class Viewer {
     ctx.on("visible", (shown) => { this.shown = shown; if (shown) this.play(); });
     ctx.on("input", ({ text, paths }) => this.open(paths && paths[0] ? paths[0] : text));
     ctx.on("drop", ({ paths }) => paths && paths[0] && this.open(paths[0]));
+    ctx.on("open", ({ source }) => this.open(source)); // a preview clicked in Paw (/open)
     ctx.on("action", ({ id }) => this.act(id));
     ctx.on("zoom", ({ dir }) => this.act(dir > 0 ? "in" : dir < 0 ? "out" : "fit"));
     ctx.on("key", (k) => this.key(k));

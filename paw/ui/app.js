@@ -2826,15 +2826,75 @@ function renderMarkdown(md, breaks = false) {
     // HTML only: no SVG or MathML, whose <image href> would load a URL. No
     // tag or attribute that fetches anything (img, background, srcset…):
     // a reply could otherwise send data to any server just by being shown.
-    return DOMPurify.sanitize(html, {
+    return withCodeActions(DOMPurify.sanitize(html, {
       USE_PROFILES: { html: true },
       FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "iframe", "img", "video", "audio", "picture", "source", "track"],
       FORBID_ATTR: ["style", "background", "srcset", "poster", "ping"],
-    });
+    }));
   } catch {
     return esc(md);
   }
 }
+
+// Code blocks in a reply get Copy and, for a shell command, Run, at their
+// right. The buttons are Paw's own, added after DOMPurify (which removes any a
+// reply brings). Run shows only in a tab's conversation, where there is a shell.
+const SHELL_LANGS = new Set(["bash", "sh", "zsh", "shell", "console", "shell-session", "fish", "terminal"]);
+function withCodeActions(html) {
+  if (!html.includes("<pre")) return html;
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  for (const pre of t.content.querySelectorAll("pre")) {
+    const code = pre.querySelector("code");
+    if (!code) continue;
+    const lang = (code.className.match(/language-([\w-]+)/)?.[1] ?? "").toLowerCase();
+    // Shell-tagged, or untagged and one line (`git status`): a command.
+    const run = SHELL_LANGS.has(lang) || (!lang && !code.textContent.trim().includes("\n"));
+    const box = document.createElement("div");
+    box.className = "code-block";
+    const acts = document.createElement("div");
+    acts.className = "code-acts";
+    acts.innerHTML = `<button type="button" class="code-act" data-act="copy" title="${esc(tx("Copy to the clipboard"))}">${esc(tx("Copy"))}</button>` +
+      (run ? `<button type="button" class="code-act code-run" data-act="run" title="${esc(tx("Run it in this tab"))}">${esc(tx("Run"))}</button>` : "");
+    pre.replaceWith(box);
+    box.append(pre, acts);
+  }
+  return t.innerHTML;
+}
+
+/** The command in a code block: a console block's `$ ` lines without the prompt. */
+function codeCommand(code) {
+  const text = code.textContent.replace(/\n$/, "");
+  const lines = text.split("\n");
+  const prompts = lines.filter((l) => /^\s*[$%] /.test(l));
+  return (prompts.length ? prompts.map((l) => l.replace(/^\s*[$%] /, "")).join("\n") : text).trim();
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest?.(".code-act");
+  if (!b) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const code = b.closest(".code-block")?.querySelector("pre code");
+  if (!code) return;
+  if (b.dataset.act === "copy") {
+    await copyText(code.textContent.replace(/\n$/, ""));
+    b.textContent = tx("Copied");
+    clearTimeout(b.resetTimer);
+    b.resetTimer = setTimeout(() => { b.textContent = tx("Copy"); }, 1400);
+    return;
+  }
+  const P = [...panes.values()].find((p) => p.root.contains(b));
+  const S = sessions.get(P?.sid);
+  const command = codeCommand(code);
+  if (!S || S.plugin || !command) return;
+  // A command still running (or a full-screen program): it waits in the prompt.
+  if (S.shellBusy || S.raw) {
+    withPane(P, () => { const input = $("input"); input.value = command; input.dispatchEvent(new Event("input")); input.focus(); });
+    return;
+  }
+  runShell(S, command);
+});
 
 // Links open in the default browser, never inside Paw's window.
 document.addEventListener("click", (e) => {

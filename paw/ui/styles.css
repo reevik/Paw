@@ -601,6 +601,22 @@ html.linux .sidebar-top { height: 12px; }
   white-space: pre; line-height: 1.5;
 }
 .md pre code { padding: 0; background: none; font-size: .95em; color: var(--t-fg); }
+/* A code block with Copy / Run at its right (withCodeActions in app.js). */
+.code-block {
+  display: flex; align-items: flex-start; gap: 8px; margin: .4em 0 .8em; padding: 8px 8px 8px 12px;
+  border-radius: 8px; background: color-mix(in srgb, var(--t-fg) 6%, transparent); border: 1px solid var(--t-border);
+}
+.code-block > pre { flex: 1; min-width: 0; margin: 0; padding: 2px 0; border: 0; border-radius: 0; background: none; }
+.code-acts { flex: none; display: flex; gap: 6px; user-select: none; -webkit-user-select: none; }
+.code-act {
+  font: inherit; font-size: .8em; line-height: 1.4; padding: 2px 9px; border-radius: 5px; cursor: pointer;
+  color: var(--t-dim); background: transparent; border: 1px solid var(--t-border);
+}
+.code-act:hover { color: var(--t-strong); border-color: var(--t-accent); }
+.code-act.code-run { color: var(--t-accent); }
+/* Run needs a tab's shell: only in a tab's conversation. */
+.code-run { display: none; }
+[data-id="output"] .md .code-act.code-run { display: inline-block; }
 .md blockquote { margin: .4em 0 .8em; padding: 0 0 0 1.5ch; border-left: 2px solid var(--t-accent); color: var(--t-dim); }
 .md hr { border: 0; border-top: 1px solid var(--t-border); margin: 1em 0; }
 .md table { border-collapse: collapse; margin: .4em 0 .9em; font-size: .95em; display: block; overflow-x: auto; }

@@ -1046,6 +1046,7 @@ function helpHtml(S) {
     row("/clear", tx("clear the screen ({key})", { key: kl("clear") })),
     row("/session", tx("open this tab's folder: its conversation, files, scripts and command log")),
     row("/plugins", tx("the plugins installed and their commands (Settings › Plugins adds more)")),
+    row("/open <file | URL>", tx("an image: a preview here (click it to see it bigger); anything else opens in its app")),
     ...(pluginHost.commands.size ? ["", head(tx("Plugins")), ...pluginHelpRows(row)] : []),
     "", head(tx("Shell")),
     row("/cd <dir>", tx("change folder; the agent follows with a new conversation")),
@@ -1245,6 +1246,11 @@ async function slashCommand(S, line) {
       await newSession("paw", { model: m });
       return true;
     }
+    case "/open":
+      echo();
+      if (!arg.trim()) sys(S, tx("/open needs a file, folder or URL: /open <file | URL>"));
+      else await openCommand(S, arg.trim());
+      return true;
     case "/session": {
       echo();
       const dir = await sessionDir(S);
@@ -1835,6 +1841,7 @@ function slashSpecs(S) {
     { cmd: "/session", desc: tx("open this tab's folder: conversation, files, scripts") },
     { cmd: "/plugins", desc: tx("the plugins installed and their commands") },
     { cmd: "/cd", usage: "<dir>", desc: tx("change folder (the agent follows)"), dirs: true },
+    { cmd: "/open", usage: "<file | URL>", desc: tx("preview an image here, or open a file in its app"), files: true },
     ...[...pluginHost.commands.entries()].map(([n, c]) => ({ cmd: `/${n}`, usage: c.usage, desc: c.description || tx("from {name}", { name: pluginHost.plugins.get(c.id)?.manifest.name ?? c.id }),
       args: () => (c.usage ? { free: c.usage } : {}) })),
   ];
@@ -1857,7 +1864,7 @@ async function slashAutocomplete(S, value) {
     });
     found.sort((x, y) => y.m.score - x.m.score || x.order - y.order);
     for (const { c, m } of found) {
-      const takes = !!(c.usage || c.args || c.dirs);
+      const takes = !!(c.usage || c.args || c.dirs || c.files);
       if (c.cmd === value && !takes) continue; // typed in full: ⏎ runs it
       items.push({ kind: "slash", value: c.cmd + (takes ? " " : ""), label: c.cmd + (c.usage ? ` ${c.usage}` : ""), positions: [0, ...m.positions.map((p) => p + 1)], desc: c.desc, more: takes });
     }
@@ -1868,11 +1875,11 @@ async function slashAutocomplete(S, value) {
     const word = rest.match(/(\S*)$/)[1];
     const done = rest.slice(0, rest.length - word.length).trim().split(/\s+/).filter(Boolean);
     const head = value.slice(0, value.length - word.length);
-    if (spec.dirs) {
+    if (spec.dirs || spec.files) {
       const paths = await invoke("complete_path", { cwd: S.cwd, word }).catch(() => []);
       if (seq !== ac.seq) return;
-      for (const p of paths) if (p.is_dir) items.push({ kind: "dir", value: head + p.value, label: p.value, match: [0, word.length] });
-      if (!items.length) usage = `${spec.cmd} ${spec.usage}: ${tx("a folder")}`;
+      for (const p of paths) if (p.is_dir || spec.files) items.push({ kind: p.is_dir ? "dir" : "file", value: head + p.value, label: p.value, match: [0, word.length] });
+      if (!items.length) usage = `${spec.cmd} ${spec.usage}: ${spec.files ? tx("a file, folder or URL") : tx("a folder")}`;
     } else {
       const a = spec.args?.(done, S) ?? {};
       // Its values, fuzzy (models, levels, factories…): the best first.
@@ -2555,6 +2562,116 @@ listen("tauri://drag-drop", async (e) => {
   }
 });
 
+// ---------- /open ----------
+// /open <file, folder or URL>. An image (as its bytes say, read by the
+// backend: see images.rs for why not straight from the window) gets a
+// preview in the transcript. A click on it shows it in a plugin tab that
+// shows images (paw.tab's `files`: the Image Viewer's), else in the
+// desktop's image app. Anything else opens in its app; a URL that isn't an
+// image, in the browser.
+
+const PREVIEW_MAX = 640; // px: the long side of a preview's picture
+
+/** An image's info and bytes from the backend (images.rs › frame). */
+async function loadImageFrame(source, cwd) {
+  const data = await invoke("image_load", { source, cwd });
+  const n = new DataView(data).getUint32(0);
+  return { info: JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, n))), bytes: new Uint8Array(data, 4 + n) };
+}
+
+/** What a preview shows: a GIF (it plays) or an SVG as it is, anything else
+ *  as a smaller picture. */
+async function previewOf(mime, bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const img = new Image();
+  img.src = url;
+  try { await img.decode(); } catch (e) { URL.revokeObjectURL(url); throw new Error(tx("it can't be decoded")); }
+  const [width, height] = img.naturalWidth && img.naturalHeight ? [img.naturalWidth, img.naturalHeight] : [300, 150];
+  if (mime === "image/svg+xml" || (mime === "image/gif" && bytes.length <= 8e6)) return { src: url, width, height };
+  const k = Math.min(1, PREVIEW_MAX / Math.max(width, height));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(width * k));
+  c.height = Math.max(1, Math.round(height * k));
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  URL.revokeObjectURL(url);
+  return { src: c.toDataURL(mime === "image/jpeg" ? "image/jpeg" : "image/png", 0.9), width, height };
+}
+
+async function openCommand(S, source) {
+  let p;
+  try { p = await invoke("open_probe", { source, cwd: S.cwd }); } catch (e) { sys(S, `✗ ${e}`); return; }
+  if (p.kind === "file" || p.kind === "folder") {
+    try {
+      await invoke("open_path", { path: p.path, cwd: null });
+      sys(S, tx("opened {path} in its app", { path: tildify(p.path) }));
+    } catch (e) { sys(S, `✗ ${e}`); }
+    return;
+  }
+  let got, shown;
+  try {
+    got = await loadImageFrame(p.path, S.cwd);
+    shown = await previewOf(got.info.mime, got.bytes);
+  } catch (e) {
+    // A web page, not an image: the browser shows it.
+    if (p.kind === "url" && /isn't an image/.test(String(e))) {
+      try { await invoke("open_url", { url: p.path }); sys(S, tx("opened {url} in your browser", { url: p.path })); } catch (err) { sys(S, `✗ ${err}`); }
+      return;
+    }
+    sys(S, `✗ ${e?.message ?? e}`);
+    return;
+  }
+  const i = got.info;
+  pushLine(S, { stream: "image", ts: Date.now(), preview: shown.src,
+    image: { source: i.path ?? i.url, name: i.name, mime: i.mime, size: i.size, width: shown.width, height: shown.height } });
+}
+
+const IMAGE_TYPE = { "image/svg+xml": "SVG", "image/x-icon": "ICO", "image/jpeg": "JPEG", "image/webp": "WebP" };
+const imageFacts = (im) => [`${im.width} × ${im.height}`, IMAGE_TYPE[im.mime] ?? String(im.mime).replace("image/", "").toUpperCase(), fmtSize(im.size)].join(" · ");
+
+/** A restored preview's picture, made again from the file (or URL). */
+function loadPreview(l) {
+  l.previewing ??= (async () => {
+    try {
+      const { info, bytes } = await loadImageFrame(l.image.source, null);
+      l.preview = (await previewOf(info.mime, bytes)).src;
+    } catch { l.gone = true; }
+    return l.preview ?? null;
+  })();
+  return l.previewing;
+}
+
+function imageLineEl(S, l) {
+  const im = l.image ?? {};
+  const el = div("tl image-line");
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "img-preview";
+  b.innerHTML = `<span class="img-frame"><img alt="${esc(im.name)}" draggable="false"></span>` +
+    `<span class="img-cap"><span class="img-name">${esc(im.name)}</span> <span class="dim">${esc(imageFacts(im))}</span></span>`;
+  const img = b.querySelector("img");
+  const show = (src) => { if (src) img.src = src; else { b.classList.add("gone"); b.querySelector(".img-cap .dim").textContent = tx("isn't there any more"); } };
+  if (l.preview) show(l.preview); else if (l.gone) show(null); else loadPreview(l).then(show);
+  b.onmouseenter = () => {
+    const v = pluginTabForFile(im.mime);
+    b.title = `${im.source}\n${v ? tx("Click to show it in {viewer}", { viewer: v.label }) : tx("Click to open it in your image app")}`;
+  };
+  b.onclick = (e) => { e.preventDefault(); showImage(S, im); };
+  el.appendChild(b);
+  return el;
+}
+
+/** A preview clicked: the plugin tab that shows images (one already showing
+ *  this image comes to the front), else the desktop's image app. */
+async function showImage(S, im) {
+  const v = pluginTabForFile(im.mime);
+  if (v) {
+    const open = [...sessions.values()].find((T) => T.plugin?.key === v.key && T.plugin.state?.source === im.source);
+    if (open) return select(open.sid);
+    return openPluginTab(v.key, { state: { source: im.source }, title: im.name });
+  }
+  try { await invoke("open_image_externally", { source: im.source, cwd: null }); } catch (e) { sys(S, `✗ ${e}`); }
+}
+
 // Long pasted text becomes a badge ("Pasted text · 12 lines") so the prompt
 // stays readable; the text goes along with the message, after what you type.
 // Clicking the badge puts the text back into the prompt.
@@ -2864,6 +2981,7 @@ function persistableLine(l) {
   if (l.offer) { out.offer = l.offer; if (l.cwd) out.cwd = l.cwd; }
   if (l.attachments) out.attachments = l.attachments.map((a) => (isPasted(a) ? { kind: "text", name: a.name, path: a.file ?? a.path, size: a.size, lines: a.lines, text: String(a.text).slice(0, 600) } : { name: a.name, path: a.path, size: a.size }));
   if (l.shared) out.shared = l.shared;
+  if (l.image) out.image = l.image; // /open's preview: made again from the file
   if (l.skills) out.skills = l.skills;
   if (l.stream === "approval") Object.assign(out, { id: l.id, kind: l.kind, items: l.items, state: l.state === "pending" && l.kind === "paw" ? "expired" : l.state,
     target: l.target, canAllow: l.canAllow, agentName: l.agentName, tool: l.tool });
@@ -5301,6 +5419,7 @@ function summarizeToolInput(input) {
 }
 
 function renderLine(S, l) {
+  if (l.stream === "image") return imageLineEl(S, l);
   if (l.stream === "info") return div(l.cls ? `tl info ${l.cls}` : "tl info", l.html);
   if (l.stream === "approval") return renderApprovalCard(S, l);
   if (l.stream === "system") return div("tl sys", esc(l.text));

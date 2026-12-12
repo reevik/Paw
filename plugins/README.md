@@ -140,7 +140,10 @@ paw.view("graph3d", { label: "3D" }, (ctx) => {
 // paw.openTab opens one. Its handler gets a canvas like a view's, under a
 // head with the tab's title, a status and the plugin's buttons; the prompt
 // stays below it.
-paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…" }, (ctx) => {
+// files: the kinds of file it shows (MIME types). A click on the preview
+// Paw's /open shows of such a file opens it in a tab like this, with
+// state { source } (a path or URL); a tab already showing it comes forward.
+paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["image/*"] }, (ctx) => {
   // ctx.canvas, width, height, dpr, theme as for a view; ctx.tab is the tab's id.
   // ctx.state: what setState kept (it comes back with the tab when Paw starts again).
   ctx.setTitle("photo.png");                 // the tab's name

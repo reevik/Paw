@@ -7,6 +7,7 @@
 //   /image                         pick a file
 //
 // In the tab: type a path or URL in the prompt, drop a file, or click Open…
+// Clicking the preview Paw's own /open shows of an image opens it here too.
 // Zoom with the buttons, + / − / 0 (fit) / 1 (100 %), ⌘+ / ⌘−, a pinch or
 // ⌘-scroll; drag or scroll to move around; double-click switches between fit
 // and 100 %; ← and → go to the previous and next image in the folder.
@@ -492,7 +493,8 @@ function wrap(g, text, max) {
   return out.length ? out : [""];
 }
 
-paw.tab(KEY, { label: t("Image Viewer"), placeholder: t("Path or URL of an image… (or drop one here)") }, (ctx) => new Viewer(ctx));
+// files: Paw's /open previews of images open here when clicked.
+paw.tab(KEY, { label: t("Image Viewer"), placeholder: t("Path or URL of an image… (or drop one here)"), files: ["image/*"] }, (ctx) => new Viewer(ctx));
 
 paw.command("image", { description: t("Show an image from disk or the web, in a tab of its own (--right or --below: beside this one)"), usage: t("[--right | --below] <path or URL>") }, async (args, tab) => {
   let source = String(args || "").trim();

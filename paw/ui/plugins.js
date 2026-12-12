@@ -35,7 +35,7 @@ const pluginHost = {
 };
 
 /** Names a plugin can't take. */
-const BUILTIN_COMMANDS = new Set(["help", "model", "agent", "approval", "restart", "stop", "new", "task", "tasks", "factory", "factories", "sessions", "session",
+const BUILTIN_COMMANDS = new Set(["help", "model", "agent", "approval", "restart", "stop", "new", "task", "tasks", "factory", "factories", "sessions", "session", "open",
   "stats", "clear", "cd", "history", "plugins", "exit", "quit"]);
 
 const PERMISSION_TEXT = {
@@ -116,7 +116,7 @@ const PLUGIN_BOOTSTRAP = String.raw`
     }
   };
   const views = new Map(), tabViews = new Map(), openViews = new Map();
-  // An image's bytes and what the backend says about it, framed (plugin_images.rs › frame).
+  // An image's bytes and what the backend says about it, framed (images.rs › frame).
   const unframe = (buf) => {
     const u8 = new Uint8Array(buf);
     const n = new DataView(buf).getUint32(0);
@@ -164,11 +164,13 @@ const PLUGIN_BOOTSTRAP = String.raw`
      *  setState, setTitle, setStatus, setActions, setPlaceholder, setCursor;
      *  ctx.on("input" | "drop" | "action" | "key" | "zoom" | "pointer" | "wheel" |
      *  "gesture" | "resize" | "visible" | "close", fn). opts: { label,
-     *  placeholder, menu } (menu: offered in the new-tab menu; true by default). */
+     *  placeholder, menu (offered in the new-tab menu; true by default),
+     *  files (the kinds of file it shows, as MIME types: "image/*"; a click on
+     *  /open's preview of one opens it in this tab, with state { source }) }. */
     tab(name, opts, handler) {
       if (typeof opts === "function") { handler = opts; opts = {}; }
       tabViews.set(name, handler);
-      post({ type: "tabview", name, label: (opts && opts.label) || name, placeholder: (opts && opts.placeholder) || "", menu: !(opts && opts.menu === false) });
+      post({ type: "tabview", name, label: (opts && opts.label) || name, placeholder: (opts && opts.placeholder) || "", menu: !(opts && opts.menu === false), files: (opts && opts.files) || [] });
     },
     /** Open one of its tabs (needs "tabs"); resolves to the tab's id.
      *  opts: { state, title, split: "right" | "down", background }. */
@@ -356,7 +358,8 @@ async function pluginMessage(entry, m) {
       if (!need("tabs")) return;
       const name = String(m.name ?? "").slice(0, 40);
       if (!name) return;
-      pluginHost.tabViews.set(`${id}/${name}`, { id, name, label: String(m.label ?? name).slice(0, 32), placeholder: String(m.placeholder ?? "").slice(0, 120), menu: m.menu !== false });
+      const files = (Array.isArray(m.files) ? m.files : []).map(String).filter((f) => /^[a-z]+\/([a-z0-9.+-]+|\*)$/.test(f)).slice(0, 20);
+      pluginHost.tabViews.set(`${id}/${name}`, { id, name, label: String(m.label ?? name).slice(0, 32), placeholder: String(m.placeholder ?? "").slice(0, 120), menu: m.menu !== false, files });
       // Its tabs (restored, or open while it restarted) can show it now.
       for (const P of panes.values()) withPane(P, renderTaskView);
       return;
@@ -391,7 +394,7 @@ async function pluginMessage(entry, m) {
       if (!need("images")) return;
       const S = tabByPluginId(m.tab);
       try {
-        const data = await invoke("plugin_image_load", { source: String(m.source ?? ""), cwd: S?.cwd ?? null });
+        const data = await invoke("image_load", { source: String(m.source ?? ""), cwd: S?.cwd ?? null });
         const n = new DataView(data).getUint32(0);
         const info = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, n)));
         const { bitmap, width, height } = await decodeImage(new Uint8Array(data, 4 + n), info.mime);
@@ -404,12 +407,12 @@ async function pluginMessage(entry, m) {
     case "image-pick": {
       if (!need("images")) return;
       const S = tabByPluginId(m.tab);
-      try { reply(entry, m.req, await invoke("plugin_image_pick", { cwd: S?.cwd ?? null })); } catch (e) { reply(entry, m.req, null, String(e)); }
+      try { reply(entry, m.req, await invoke("image_pick", { cwd: S?.cwd ?? null })); } catch (e) { reply(entry, m.req, null, String(e)); }
       return;
     }
     case "image-nearby": {
       if (!need("images")) return;
-      try { reply(entry, m.req, await invoke("plugin_image_nearby", { path: String(m.path ?? "") })); } catch (e) { reply(entry, m.req, null, String(e)); }
+      try { reply(entry, m.req, await invoke("image_nearby", { path: String(m.path ?? "") })); } catch (e) { reply(entry, m.req, null, String(e)); }
       return;
     }
     case "view-select": {
@@ -704,6 +707,15 @@ async function openPluginTab(key, { state = null, title = "", split = null, back
   const opts = { plugin: { key, state: state ?? null, title }, cwd: from?.cwd, background: background && !split };
   if (split && focusedPane) return splitPane(split === "down" ? "column" : "row", () => newSession(from?.agent.id, opts));
   return newSession(from?.agent.id, opts);
+}
+
+/** The plugin tab that shows this kind of file (its `files`), if one is running. */
+function pluginTabForFile(mime) {
+  for (const [key, v] of pluginHost.tabViews) {
+    if (!pluginHost.plugins.get(v.id)?.worker) continue;
+    if (v.files.some((f) => f === mime || (f.endsWith("/*") && String(mime).startsWith(f.slice(0, -1))))) return { key, ...v };
+  }
+  return null;
 }
 
 /** A plugin tab in its pane: the head, and the plugin's canvas under it. */

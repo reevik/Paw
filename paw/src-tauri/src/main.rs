@@ -13,7 +13,7 @@ mod specs;
 mod sessions;
 mod stats;
 mod plugins;
-mod plugin_images;
+mod images;
 mod menubar;
 mod notify;
 mod daemon;
@@ -723,9 +723,12 @@ fn main() {
             plugins::plugin_storage_set,
             plugins::plugins_folder,
             plugins::plugin_log,
-            plugin_images::plugin_image_load,
-            plugin_images::plugin_image_pick,
-            plugin_images::plugin_image_nearby,
+            images::image_load,
+            images::image_pick,
+            images::image_nearby,
+            images::open_probe,
+            images::open_path,
+            images::open_image_externally,
             stats::stats_record,
             stats::stats_summary,
             sessions::list_sessions,

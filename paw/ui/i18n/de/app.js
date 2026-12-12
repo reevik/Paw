@@ -592,4 +592,14 @@ I18N.add("de", {
   "Sign in again…": "Neu anmelden…",
   // Plugins' own tabs and images
   "{command} isn't for this tab: it shows {plugin}, with no agent or shell.": "{command} ist nicht für diesen Tab: Er zeigt {plugin}, ohne Agent oder Shell.",
+  // /open
+  "/open needs a file, folder or URL: /open <file | URL>": "/open braucht eine Datei, einen Ordner oder eine URL: /open <Datei | URL>",
+  "an image: a preview here (click it to see it bigger); anything else opens in its app": "ein Bild: eine Vorschau hier (ein Klick zeigt es größer); alles andere öffnet sich in seiner App",
+  "preview an image here, or open a file in its app": "ein Bild hier in der Vorschau zeigen oder eine Datei in ihrer App öffnen",
+  "a file, folder or URL": "eine Datei, ein Ordner oder eine URL",
+  "opened {path} in its app": "{path} in seiner App geöffnet",
+  "opened {url} in your browser": "{url} im Browser geöffnet",
+  "isn't there any more": "ist nicht mehr da",
+  "Click to show it in {viewer}": "Klicken, um es in {viewer} zu zeigen",
+  "Click to open it in your image app": "Klicken, um es in deiner Bilder-App zu öffnen",
 });

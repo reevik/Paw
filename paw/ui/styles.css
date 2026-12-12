@@ -1516,3 +1516,21 @@ body.fa-dragging, body.fa-dragging * { cursor: grabbing !important; user-select:
   color: var(--t-dim, var(--text-2)); background: var(--t-surface, var(--card)); border: 1px solid var(--t-border, var(--hair));
 }
 .diagram-bar button:hover { color: var(--t-fg, var(--text)); }
+
+/* /open's preview of an image (app.js › /open): click it to see it bigger. */
+.tl.image-line { margin: 6px 0 8px; }
+.img-preview {
+  display: inline-flex; flex-direction: column; align-items: flex-start; gap: 5px; max-width: min(100%, 480px);
+  padding: 6px; border: 0; border-radius: 10px; font: inherit; color: inherit; text-align: left; cursor: zoom-in;
+  background: color-mix(in srgb, var(--t-fg) 5%, transparent); box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--t-fg) 14%, transparent);
+}
+.img-preview:hover { background: color-mix(in srgb, var(--t-fg) 9%, transparent); }
+.img-frame {
+  display: block; min-width: 48px; min-height: 32px; max-width: 100%; border-radius: 6px; overflow: hidden;
+  background: repeating-conic-gradient(color-mix(in srgb, var(--t-fg) 9%, transparent) 0% 25%, transparent 0% 50%) 0 0 / 16px 16px;
+}
+.img-frame img { display: block; max-width: 100%; max-height: 300px; object-fit: contain; }
+.img-cap { font-size: 11.5px; line-height: 1.4; padding: 0 2px; overflow-wrap: anywhere; }
+.img-name { font-weight: 600; }
+.img-preview.gone { cursor: default; opacity: .6; }
+.img-preview.gone .img-frame { display: none; }

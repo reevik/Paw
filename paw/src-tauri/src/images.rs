@@ -268,12 +268,12 @@ pub fn nearby_in(path: &Path) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Commands (the window checks the plugin's "images" permission first)
+// Commands (for a plugin, the window checks its "images" permission first)
 // ---------------------------------------------------------------------------
 
 /// A file (a path, `~/…`, relative to `cwd`, or file://) or an http(s) URL.
 #[tauri::command]
-pub async fn plugin_image_load(source: String, cwd: Option<String>) -> Result<tauri::ipc::Response, String> {
+pub async fn image_load(source: String, cwd: Option<String>) -> Result<tauri::ipc::Response, String> {
     let (info, bytes) = if is_url(&source) {
         load_url(&source).await?
     } else {
@@ -285,7 +285,7 @@ pub async fn plugin_image_load(source: String, cwd: Option<String>) -> Result<ta
 
 /// Pick an image file; None when the user cancels.
 #[tauri::command]
-pub async fn plugin_image_pick(app: tauri::AppHandle, cwd: Option<String>) -> Result<Option<String>, String> {
+pub async fn image_pick(app: tauri::AppHandle, cwd: Option<String>) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let start = crate::agents::expand_home(cwd.as_deref().unwrap_or("~"));
     let picked = tauri::async_runtime::spawn_blocking(move || {
@@ -303,8 +303,112 @@ pub async fn plugin_image_pick(app: tauri::AppHandle, cwd: Option<String>) -> Re
 
 /// The images beside a file, for next/previous.
 #[tauri::command]
-pub fn plugin_image_nearby(path: String) -> Vec<String> {
+pub fn image_nearby(path: String) -> Vec<String> {
     nearby_in(&resolve_path(&path, None))
+}
+
+// ---------------------------------------------------------------------------
+// /open: an image gets a preview in the tab; anything else, its app
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Probe {
+    /// "image", "file", "folder" or "url" (a web address: /open tries it as an image first).
+    pub kind: &'static str,
+    /// The file's canonical path, or the URL.
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<&'static str>,
+}
+
+/// What `/open <source>` points at. Only the file's first bytes are read.
+pub fn probe(source: &str, cwd: Option<&str>) -> Result<Probe, String> {
+    if is_url(source.trim()) {
+        return Ok(Probe { kind: "url", path: source.trim().to_string(), mime: None });
+    }
+    let path = resolve_path(source, cwd);
+    let meta = std::fs::metadata(&path).map_err(|_| format!("{} isn't there", path.display()))?;
+    let canon = path.canonicalize().unwrap_or(path);
+    let shown = canon.display().to_string();
+    if meta.is_dir() {
+        return Ok(Probe { kind: "folder", path: shown, mime: None });
+    }
+    // Enough to tell (an SVG's root element comes within its first 64 KB);
+    // an image too big to preview opens in its app like any file.
+    let mime = if meta.len() <= IMAGE_LIMIT {
+        use std::io::Read;
+        let mut head = Vec::with_capacity(64 * 1024);
+        std::fs::File::open(&canon).and_then(|f| f.take(64 * 1024).read_to_end(&mut head)).map_err(|e| format!("{shown}: {e}"))?;
+        sniff(&head)
+    } else {
+        None
+    };
+    Ok(Probe { kind: if mime.is_some() { "image" } else { "file" }, path: shown, mime })
+}
+
+/// A file name for a downloaded image: no folders, nothing hidden, and the
+/// extension its bytes call for (so the desktop picks an image app).
+pub fn download_name(name: &str, mime: &str) -> String {
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        "image/avif" => "avif",
+        "image/heic" => "heic",
+        "image/bmp" => "bmp",
+        "image/x-icon" => "ico",
+        "image/tiff" => "tiff",
+        _ => "img",
+    };
+    let mut base: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' }).collect();
+    base = base.trim().trim_start_matches('.').chars().take(80).collect();
+    if base.is_empty() {
+        base = "image".into();
+    }
+    let has_ext = Path::new(&base).extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        let e = e.to_ascii_lowercase();
+        e == ext || (ext == "jpg" && matches!(e.as_str(), "jpeg" | "jpe" | "jfif")) || (ext == "tiff" && e == "tif") || (ext == "heic" && e == "heif")
+    });
+    if has_ext { base } else { format!("{base}.{ext}") }
+}
+
+/// Open a file or folder with the desktop's app for it (/open, for anything
+/// that isn't an image).
+#[tauri::command]
+pub fn open_path(path: String, cwd: Option<String>) -> Result<(), String> {
+    let p = resolve_path(&path, cwd.as_deref());
+    if !p.exists() {
+        return Err(format!("{} isn't there", p.display()));
+    }
+    crate::platform::open(&p).map_err(|e| e.to_string())
+}
+
+/// What /open's previews and Paw's plugins can tell about a file or URL.
+#[tauri::command]
+pub fn open_probe(source: String, cwd: Option<String>) -> Result<Probe, String> {
+    probe(&source, cwd.as_deref())
+}
+
+/// An image in the desktop's image app (a preview clicked without an image
+/// viewer plugin): a file as it is; one from the web is downloaded first (an
+/// image only) to a folder of Paw's in the temporary folder.
+#[tauri::command]
+pub async fn open_image_externally(source: String, cwd: Option<String>) -> Result<(), String> {
+    let path = if is_url(&source) {
+        let (info, bytes) = load_url(&source).await?;
+        let dir = std::env::temp_dir().join("paw-images");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let p = dir.join(download_name(&info.name, info.mime));
+        std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+        p
+    } else {
+        let p = resolve_path(&source, cwd.as_deref());
+        load_file(&p)?; // still there, and still an image
+        p
+    };
+    crate::platform::open(&path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -380,6 +484,36 @@ mod tests {
         // The images beside one, by name; hidden files, folders and other files left out.
         let names: Vec<String> = nearby_in(&d.join("dot.png")).iter().map(|p| Path::new(p).file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["dot.png", "My Pic.SVG", "secret.png"]);
+    }
+
+    #[test]
+    fn tells_what_open_points_at() {
+        let d = tmp("probe");
+        std::fs::write(d.join("dot.png"), PNG).unwrap();
+        std::fs::write(d.join("pic.jpg.txt"), "text").unwrap();
+        std::fs::write(d.join("tall.svg"), format!("<?xml version='1.0'?>\n<!--{}-->\n<svg/>", "x".repeat(5000))).unwrap();
+        std::fs::create_dir(d.join("sub")).unwrap();
+        let dir = d.display().to_string();
+        let p = probe("dot.png", Some(&dir)).unwrap();
+        assert_eq!((p.kind, p.mime), ("image", Some("image/png")));
+        assert!(p.path.ends_with("/dot.png") && p.path.starts_with('/'));
+        assert_eq!(probe("tall.svg", Some(&dir)).unwrap().mime, Some("image/svg+xml"));
+        assert_eq!(probe("pic.jpg.txt", Some(&dir)).unwrap().kind, "file");
+        assert_eq!(probe("sub", Some(&dir)).unwrap().kind, "folder");
+        assert!(probe("gone.png", Some(&dir)).unwrap_err().contains("isn't there"));
+        let u = probe(" https://example.com/a.png ", None).unwrap();
+        assert_eq!((u.kind, u.path.as_str()), ("url", "https://example.com/a.png"));
+    }
+
+    #[test]
+    fn names_downloads_for_their_type() {
+        assert_eq!(download_name("cat.png", "image/png"), "cat.png");
+        assert_eq!(download_name("photo.JPEG", "image/jpeg"), "photo.JPEG");
+        assert_eq!(download_name("render", "image/webp"), "render.webp");
+        assert_eq!(download_name("a.png", "image/gif"), "a.png.gif");
+        assert_eq!(download_name("../../.zshrc", "image/png"), "_.._.zshrc.png");
+        assert_eq!(download_name("..", "image/svg+xml"), "image.svg");
+        assert_eq!(download_name("a/b\\c:d", "image/png"), "a_b_c_d.png");
     }
 
     #[test]

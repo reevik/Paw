@@ -12,6 +12,7 @@ their own. This folder is the **official catalog**.
 | [Usage Meter](usage-meter) | Today's prompts and tokens in the status bar | commands, statusbar, events |
 | [Snippets](snippets) | Saved prompts, back in the prompt with `/snip <name>` | commands, prompt |
 | [Plan Graph 3D](task-graph-3d) | A plan as a glowing 3D graph on its board (“3D” next to “Graph”) | views |
+| [Image Viewer](image-viewer) | Images from disk or the web in a tab, or in a pane beside one (`/image <path or URL>`) | commands, tabs, images |
 
 ### Why images go through Paw
 

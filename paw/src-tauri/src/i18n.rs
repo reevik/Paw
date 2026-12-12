@@ -42,6 +42,8 @@ fn tr_in(lang: &str, en: &'static str) -> &'static str {
         "New Plan…" => ("Neuer Plan…", "Yeni Plan…"),
         "New Factory…" => ("Neue Fabrik…", "Yeni Fabrika…"),
         "Attach Files…" => ("Dateien anhängen…", "Dosya Ekle…"),
+        "Open Image" => ("Bild öffnen", "Görsel Aç"),
+        "Images" => ("Bilder", "Görseller"),
         "Open the Tab's Folder" => ("Ordner des Tabs öffnen", "Sekmenin Klasörünü Aç"),
         "Close Tab" => ("Tab schließen", "Sekmeyi Kapat"),
         "Bigger Text" => ("Größerer Text", "Daha Büyük Yazı"),

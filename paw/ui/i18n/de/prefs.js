@@ -363,4 +363,8 @@ I18N.add("de", {
   "Last looked {when}: nothing new to learn from.": "Zuletzt nachgesehen {when}: nichts Neues zum Lernen.",
   "Last learned {when}: {sessions} conversations read, {saved} memories saved, {deleted} deleted.": "Zuletzt gelernt {when}: {sessions} Gespräche gelesen, {saved} Erinnerungen gespeichert, {deleted} gelöscht.",
   "{failed} couldn't be read and are tried again next time.": "{failed} konnten nicht gelesen werden und kommen nächstes Mal wieder dran.",
+  // Plugins' own tabs and images
+  "open tabs of its own and draw in them": "eigene Tabs öffnen und darin zeichnen",
+  "open image files from your disk and images from the web": "Bilddateien von deiner Festplatte und Bilder aus dem Web öffnen",
+  "Needs a newer Paw": "Braucht ein neueres Paw",
 });

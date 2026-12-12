@@ -1202,6 +1202,23 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .tk-viewhost { position: relative; min-height: 220px; min-width: 0; border-radius: 10px; overflow: hidden; background: color-mix(in srgb, var(--t-fg) 3%, transparent); }
 .tk-viewhost canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 .tk-viewhost canvas:active { cursor: grabbing; }
+.tk-viewhost canvas:focus { outline: none; }
+
+/* A plugin's own tab (plugins.js): its view fills the pane above the prompt;
+   what commands print shows in a short strip between them. */
+.pane.plugin-tab .task-view { flex: 1 1 auto; max-height: none; border-bottom: 0; padding: 10px 14px 4px; }
+.pane.plugin-tab .output { flex: 0 1 auto; max-height: 28%; padding-top: 4px; }
+.pane.plugin-tab .output:empty { display: none; }
+.pane.plugin-tab .tk-split, .pane.plugin-tab .tk-lower, .pane.plugin-tab .tk-timeline, .pane.plugin-tab .xterm-wrap,
+.pane.plugin-tab [data-id="mode-pill"], .pane.plugin-tab [data-id="perm-pill"], .pane.plugin-tab [data-id="sl-sandbox"],
+.pane.plugin-tab [data-id="eof"] { display: none !important; }
+.pt-head { flex-wrap: nowrap; overflow: hidden; }
+.pt-head .tk-btn { padding: 0 10px; }
+.pt-body { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 8px; }
+.pt-body > .tk-viewhost { flex: 1; min-height: 120px; }
+.pt-body > .tk-empty { margin: auto; text-align: center; max-width: 46ch; color: var(--t-dim); }
+.tk-btn.on { background: color-mix(in srgb, var(--t-accent) 18%, transparent); color: var(--t-fg); }
+.tk-btn:disabled { opacity: .45; }
 
 /* The board's dividers (tasks.js › resizing the board). */
 .task-view.sized { max-height: none; flex: none; }

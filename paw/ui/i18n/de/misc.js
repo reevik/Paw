@@ -95,4 +95,14 @@ I18N.add("de", {
   "No background/foreground colors found in this file.": "Keine Hinter- oder Vordergrundfarbe in dieser Datei gefunden.",
   // about.html <title>
   "About Paw": "Über Paw",
+  // Plugins' own tabs and images
+  "open tabs of its own and draw in them": "eigene Tabs öffnen und darin zeichnen",
+  "open image files from your disk and images from the web": "Bilddateien von deiner Festplatte und Bilder aus dem Web öffnen",
+  "The image couldn't be shown: {error}": "Das Bild konnte nicht angezeigt werden: {error}",
+  "it can't be decoded": "es lässt sich nicht dekodieren",
+  "Type for {plugin}… (/help for commands)": "Eingabe für {plugin}… (/help für Befehle)",
+  "Starting {plugin}…": "{plugin} startet…",
+  "This tab belongs to the plugin “{plugin}”, which isn't on. Settings › Plugins installs it or turns it on.": "Dieser Tab gehört zum Plugin „{plugin}“, das nicht eingeschaltet ist. Unter Einstellungen › Plugins lässt es sich installieren oder einschalten.",
+  "✗ {plugin} isn't running, so nothing here can take this.": "✗ {plugin} läuft nicht, also kann hier nichts das entgegennehmen.",
+  "{key}-click to open it beside this tab, in a split": "{key}-Klick öffnet es neben diesem Tab, geteilt",
 });

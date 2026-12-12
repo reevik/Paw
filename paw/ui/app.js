@@ -226,6 +226,7 @@ const agentBusy = (S) => isRunning(S) && (S.mode === "claude" ? S.busy : S.mode 
 const isBusy = (S) => agentBusy(S) || !!S.shellBusy;
 
 function sessionState(S) {
+  if (S.plugin) return "idle"; // a plugin's tab
   // A factory node's tab: how its node is doing (it has no agent of its own).
   if (S.nodeOf) { const r = nodeRunOf(S); return r?.question || r?.gate ? "ready" : r?.state === "running" ? "running" : "idle"; }
   if (isBusy(S)) return "running";
@@ -340,6 +341,7 @@ async function newSession(agentId, opts = {}) {
   if (opts.factory) S.factory = opts.factory;
   if (opts.stepOf) S.stepOf = opts.stepOf;
   if (opts.nodeOf) S.nodeOf = opts.nodeOf; // a factory node's session: its agent is the node's
+  if (opts.plugin) { S.plugin = opts.plugin; S.inputMode = "agent"; } // a plugin's tab (plugins.js): no agent or shell, no command completion
   // A fork: the tab it comes from, its conversation so far (a copy), and how it was set up.
   const F = opts.fork;
   if (F) {
@@ -366,8 +368,9 @@ async function newSession(agentId, opts = {}) {
   // A task and its steps are a group; a step joins its task's.
   if (opts.task) ensureTaskGroup(S);
   if (opts.stepOf && opts.after) addToGroup(S, ensureTaskGroup(opts.after), false);
-  if (!F) banner(S);
+  if (!F && !S.plugin) banner(S);
   if (opts.background) { renderTabs(); saveWorkspaceSoon(); } else select(S.sid);
+  if (S.plugin) { saveWorkspaceSoon(); return S; }
   openShell(S);
   // A fork's agent goes on from the copy of the conversation.
   if (S.mode !== "oneshot" && !S.nodeOf) await startProc(S, undefined, { resume: !!(F && S.session) });
@@ -392,6 +395,7 @@ const shq = (s) => (/^[\w\-./:=@+,]+$/.test(s) ? s : "'" + s.replace(/'/g, `'\\'
 
 async function startProc(S, prompt, { resume = false } = {}) {
   if (S.nodeOf) { refresh(S); return; } // a factory node's tab runs no agent of its own
+  if (S.plugin) return; // nor does a plugin's tab (plugins.js)
   if (isPaw(S.agent)) return pawStart(S, { resume });
   // Deprecated: CLI agents (CLI_AGENTS). Tabs only run Paw Agent while they're off.
   if (!CLI_AGENTS) { sys(S, tx("✗ CLI agents are turned off in this build.")); refresh(S); return; }
@@ -681,7 +685,7 @@ async function forkTab(F) {
   if (T && F.group && groups.has(F.group)) addToGroup(T, F.group, false);
   return T;
 }
-const canFork = (S) => !!S && isPaw(S.agent) && !S.nodeOf && !S.factory && !S.task && !S.stepOf && !S.working && !isBusy(S);
+const canFork = (S) => !!S && isPaw(S.agent) && !S.nodeOf && !S.plugin && !S.factory && !S.task && !S.stepOf && !S.working && !isBusy(S);
 
 // ---------- "Are you sure…?" in the tab ----------
 // Destructive actions ask in the tab, not in a dialog: the question with Yes
@@ -787,6 +791,11 @@ async function submit(text) {
   S.draft = "";
 
   if (text.startsWith("/") && (await slashCommand(S, text.trim()))) return;
+  // A plugin's tab: the line is for the plugin (with what was attached).
+  if (S.plugin) {
+    const atts = takeAttachments(S);
+    return pluginTabInput(S, atts.reduce((t, a) => t.split(refOf(a)).join(""), text).trim(), atts);
+  }
 
   // A shell command is still running: the line is input for it.
   if (S.shellBusy) {
@@ -1122,6 +1131,12 @@ async function slashCommand(S, line) {
   const [cmd, ...rest] = line.split(/\s+/);
   const arg = rest.join(" ");
   const echo = () => pushLine(S, { stream: "stdin", text: line, ts: Date.now(), local: true });
+  // A plugin's tab has no agent or shell for these.
+  if (S.plugin && ["/cd", "/ask", "/model", "/agent", "/approval", "/restart", "/fork", "/memory", "/learn"].includes(cmd)) {
+    echo();
+    sys(S, tx("{command} isn't for this tab: it shows {plugin}, with no agent or shell.", { command: cmd, plugin: pluginTabName(S) }));
+    return true;
+  }
   switch (cmd) {
     case "/help":
       echo();
@@ -1337,6 +1352,7 @@ function refreshShellCommands() {
 }
 
 async function openShell(S) {
+  if (S.plugin) return; // a plugin's tab has no shell
   try {
     // Settings › General › Shell (empty: the login shell).
     S.shell = await invoke("shell_open", { cwd: S.cwd, shell: settings.general.shell?.trim() || null });
@@ -2523,6 +2539,7 @@ listen("tauri://drag-drop", async (e) => {
   const S = P?.sid != null ? sessions.get(P.sid) : null;
   if (!S || !paths.length) return;
   if (focusedPane !== P) focusPane(P, false);
+  if (S.plugin) return pluginTabDrop(S, paths);
   let r;
   try {
     r = await invoke("attach_paths", { paths, session: S.pawId });
@@ -2866,6 +2883,7 @@ function workspaceSnapshot() {
 function sessionSummary(S) {
   if (S.task) return S.task.title || S.task.goal?.split("\n")[0] || "";
   if (S.factory) return tx("Factory {name}", { name: factoryTabLabel(S) });
+  if (S.plugin) return pluginTabLabel(S);
   if (S.title) return S.title;
   if (S.autoTitle) return S.autoTitle;
   const first = S.lines.find((l) => l.stream === "stdin" && !l.local && String(l.text ?? "").trim());
@@ -2909,6 +2927,7 @@ function tabSnapshot(S) {
       // The sandbox its agent runs with (a window started again re-attaches to it).
       sandboxStarted: S.proc != null ? S.sandboxStarted : undefined,
       nodeOf: S.nodeOf ?? undefined,
+      plugin: S.plugin ? { key: S.plugin.key, state: S.plugin.state ?? null, title: S.plugin.title || undefined } : undefined,
       // Its processes in the daemon: a window that starts again re-attaches.
       live: daemon.instance && (S.proc != null || S.shell != null) ? {
         instance: daemon.instance, proc: S.nodeOf ? null : S.proc, shell: S.shell, dseq: S.dseq ?? 0,
@@ -3069,6 +3088,7 @@ function dropRestoreNotes(S) {
 
 /** Open a tab from its saved state (a restart, or a closed session reopened). */
 async function restoreTab(t, note = null) {
+  if (t.plugin) return restorePluginTab(t);
   const paw = settings.agents.find(isPaw);
   // Without CLI agents, a CLI agent's tab continues on Paw Agent: its
   // transcript stays, its CLI conversation can't come along.
@@ -3471,6 +3491,7 @@ function fullTabLabel(S) {
   if (S.task) return taskTabLabel(S);
   if (S.factory) return factoryTabLabel(S);
   if (S.title) return S.title; // the name the user gave it
+  if (S.plugin) return pluginTabLabel(S);
   if (S.autoTitle) return S.autoTitle; // what its conversation turned out to be about
   const step = stepOfTab(S)?.st;
   if (step) return step.title;
@@ -3515,7 +3536,7 @@ function renderTabs() {
     t.className = "tab" + (sid === activeId ? " active" : paneOf(S) ? " visible" : "") + (S.task ? " task-tab" : step ? " step-tab" : "") + (g ? " in-group" : "");
     if (g) t.style.setProperty("--g", GROUP_COLORS[g.color] ?? GROUP_COLORS.grey);
     const runs = S.model ? `${S.agent.name} · ${S.model}` : S.agent.name;
-    t.title = S.task ? tx("Plan: {goal} — by {runs}", { goal: S.task.goal || tx("new"), runs }) : step ? tx("Step of the plan {plan}: {runs} — {folder}", { plan: step.T.task.title, runs, folder: tildify(S.cwd) }) : `${runs} — ${tildify(S.cwd)}`;
+    t.title = S.plugin ? `${pluginTabName(S)} — ${tildify(S.cwd)}` : S.task ? tx("Plan: {goal} — by {runs}", { goal: S.task.goal || tx("new"), runs }) : step ? tx("Step of the plan {plan}: {runs} — {folder}", { plan: step.T.task.title, runs, folder: tildify(S.cwd) }) : `${runs} — ${tildify(S.cwd)}`;
     const needs = S.task ? taskNeedsYou(S) : 0;
     t.innerHTML = (S.task ? `<span class="task-ico" aria-hidden="true"></span>` : "") +
       `<span class="dot ${S.task ? taskDotState(S) : S.factory ? factoryDotState(S) : sessionState(S)}"></span><span class="label">${esc(tabLabel(S))}</span>` +
@@ -4024,6 +4045,7 @@ function renameSession(S) {
 const STATE_TEXT = { running: tx("Working"), ready: tx("Ready"), idle: tx("Idle"), starting: tx("Starting"), failed: tx("Failed"), stopped: tx("Stopped"), exited: tx("Exited") };
 function sessionStatus(S) {
   if (S.factory) return factoryStatus(S.factory.id);
+  if (S.plugin) return pluginTabName(S);
   if (S.task) {
     const n = taskNeedsYou(S);
     return n ? tx(n > 1 ? "{n} steps waiting for you" : "{n} step waiting for you", { n }) : tx("Plan · {state}", { state: S.task.state });
@@ -4034,7 +4056,7 @@ function sessionStatus(S) {
 function sessionRow(S) {
   const row = document.createElement("div");
   row.className = "nav-item" + (S.sid === activeId ? " active" : "");
-  row.title = `${S.agent.name} — ${tildify(S.cwd)}`;
+  row.title = `${S.plugin ? pluginTabName(S) : S.agent.name} — ${tildify(S.cwd)}`;
   row.dataset.sid = S.sid;
   const needs = S.task ? taskNeedsYou(S) : 0;
   row.innerHTML = `<span class="dot ${S.task ? taskDotState(S) : S.factory ? factoryDotState(S) : sessionState(S)}"></span>` +
@@ -4322,10 +4344,10 @@ function renderHeader() {
     stdin: isRunning(S) ? tx("Write to stdin…") : tx("Process ended — ⏎ restarts it and sends"),
     oneshot: isRunning(S) ? tx("Running… (⌘. to stop)") : tx("Prompt for {name}…", { name: S.agent.name }),
   }[S.mode];
-  $("input").placeholder = S.shellBusy ? tx("Input for the running command…  (Ctrl-C interrupts)") : S.task ? taskPlaceholder(S) : S.nodeOf ? nodePlaceholder(S)
+  $("input").placeholder = S.plugin ? pluginTabPlaceholder(S) : S.shellBusy ? tx("Input for the running command…  (Ctrl-C interrupts)") : S.task ? taskPlaceholder(S) : S.nodeOf ? nodePlaceholder(S)
     : S.terminalOnly ? tx("Type a command… (no agent yet: connect a provider in Settings › Agents)") : ph;
   updateGlyph();
-  $("sl-left").textContent = [S.agent.name, S.model || tx("default model")].join("  ·  ") + "  ·";
+  $("sl-left").textContent = S.plugin ? `${pluginTabName(S)}  ·` : [S.agent.name, S.model || tx("default model")].join("  ·  ") + "  ·";
   $("sl-path-text").textContent = shortPath(S.cwd);
   renderSandboxPill(S);
   $("sl-path").title = tx("{folder} — click to open in Finder", { folder: tildify(S.cwd) });
@@ -5911,8 +5933,9 @@ function findLeaf(P, node = layout, parent = null) {
   return null;
 }
 
-/** Split the focused pane: "row" = side by side, "column" = stacked. */
-async function splitPane(dir) {
+/** Split the focused pane: "row" = side by side, "column" = stacked. The new
+ *  pane gets a new tab like the focused one, or what `open` opens. */
+async function splitPane(dir, open = null) {
   const P = focusedPane;
   const S = curS();
   const { node, parent } = findLeaf(P);
@@ -5931,7 +5954,7 @@ async function splitPane(dir) {
   }
   renderLayout();
   focusPane(NP);
-  await newSession(S?.agent.id, { cwd: S?.cwd, model: CLI_AGENTS ? undefined : S?.model || undefined });
+  return open ? open() : newSession(S?.agent.id, { cwd: S?.cwd, model: CLI_AGENTS ? undefined : S?.model || undefined });
 }
 
 /** Remove a pane from the layout (its session is already gone or elsewhere). */
@@ -6247,6 +6270,7 @@ function openMenu() {
     menu.appendChild(b);
   }
   menu.appendChild(div("menu-sep"));
+  pluginMenuItems(menu); // plugins' own tabs (plugins.js)
   if (CLI_AGENTS ? list.some((a) => sessionMode(a) !== "stdin") : visibleModels().length) {
     const tk = document.createElement("button");
     tk.className = "menu-item";
@@ -6452,7 +6476,7 @@ function runAction(id) {
     // The transcript's font size, or a factory diagram's zoom while the pointer is over it.
     case "font-bigger": case "font-smaller": case "font-reset": {
       const k = id === "font-reset" ? "0" : id === "font-smaller" ? "-" : "+";
-      if (!factoryZoomKey(k)) stepFontSize(k === "0" ? 0 : k === "-" ? -1 : 1);
+      if (!factoryZoomKey(k) && !pluginZoomKey(k)) stepFontSize(k === "0" ? 0 : k === "-" ? -1 : 1);
       return true;
     }
     case "settings": invoke("open_preferences", {}); return true;

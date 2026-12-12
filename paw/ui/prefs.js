@@ -1471,6 +1471,8 @@ const PERMISSION_TEXT = {
   network: tx("connect to the internet"),
   tasks: tx("read your plans and follow their progress"),
   views: tx("draw on a plan's board, next to its graph"),
+  tabs: tx("open tabs of its own and draw in them"),
+  images: tx("open image files from your disk and images from the web"),
 };
 const plState = { catalog: null, installed: [], error: "", loading: false, busy: new Set(), appVersion: "" };
 const older = (a, b) => {
@@ -1510,7 +1512,7 @@ function pluginCard(m, { installed, enabled, update, needs }) {
        <button type="button" class="btn-ghost small" data-pl-folder="${esc(m.id)}">${esc(tx("Show Files"))}</button>
        <button type="button" class="btn-ghost small danger" data-pl-remove="${esc(m.id)}" ${busy ? "disabled" : ""}>${esc(tx("Remove"))}</button>`
     : needs
-      ? `<span class="hint">${esc(tx("Needs Paw {version}", { version: needs }))}</span>`
+      ? `<span class="hint">${esc(needs === "newer" ? tx("Needs a newer Paw") : tx("Needs Paw {version}", { version: needs }))}</span>`
       : `<button type="button" class="btn-primary small" data-pl-install="${esc(m.id)}" ${busy ? "disabled" : ""}>${esc(busy ? tx("Installing…") : tx("Install"))}</button>`;
   return `<div class="pl-card${installed && !enabled ? " off" : ""}">
     <div class="pl-top">
@@ -1540,7 +1542,7 @@ function renderPlugins() {
     : plState.error
       ? `<div class="pl-empty err">${esc(plState.error)}</div>`
       : avail.length
-        ? avail.map((m) => pluginCard(m, { installed: false, needs: m.min_paw && plState.appVersion && older(plState.appVersion, m.min_paw) ? m.min_paw : null })).join("")
+        ? avail.map((m) => pluginCard(m, { installed: false, needs: m.unsupported ? "newer" : m.min_paw && plState.appVersion && older(plState.appVersion, m.min_paw) ? m.min_paw : null })).join("")
         : `<div class="pl-empty">${esc(cat.size ? tx("Every plugin in the catalog is installed.") : tx("The catalog has no plugins."))}</div>`;
 }
 

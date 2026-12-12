@@ -14,6 +14,11 @@
 //   tasks     — read the tasks' plans, and hear when they change
 //   views     — draw on a task's board (a view next to its graph), on a
 //               canvas handed to the worker; the view sees that task
+//   tabs      — open tabs of its own (or panes beside one, in a split) and
+//               draw in them, on a canvas like a view; it hears what's typed
+//               in the tab's prompt and the files dropped on it
+//   images    — open image files from disk and images from the web: the
+//               backend reads them, and only answers with images
 // The worker API is described in plugins/README.md.
 
 const pluginHost = {
@@ -24,6 +29,7 @@ const pluginHost = {
   calls: new Map(),     // req → { resolve, reject, timer }
   storage: new Map(),   // id → object
   views: new Map(),     // "plugin/name" → { id, name, label }
+  tabViews: new Map(),  // "plugin/name" → { id, name, label, placeholder, menu }
   open: new Map(),      // view instance → { S, key, el, ro }
   seq: 1,
 };
@@ -41,6 +47,8 @@ const PERMISSION_TEXT = {
   network: tx("connect to the internet"),
   tasks: tx("read your plans and follow their progress"),
   views: tx("draw on a plan's board, next to its graph"),
+  tabs: tx("open tabs of its own and draw in them"),
+  images: tx("open image files from your disk and images from the web"),
 };
 
 // Runs first in every plugin's worker. `cfg` is filled in per plugin.
@@ -76,13 +84,26 @@ const PLUGIN_BOOTSTRAP = String.raw`
     } else if (m.type === "event") {
       for (const fn of listeners.get(m.event) || []) { try { await fn(m.data); } catch (err) { console.error(err); } }
     } else if (m.type === "view-open") {
-      const handler = views.get(m.name);
+      const handler = (m.kind === "tab" ? tabViews : views).get(m.name);
       const on = new Map();
       const ctx = {
-        canvas: m.canvas, width: m.width, height: m.height, dpr: m.dpr, task: m.task, theme: m.theme,
+        canvas: m.canvas, width: m.width, height: m.height, dpr: m.dpr, theme: m.theme,
         on(event, fn) { if (!on.has(event)) on.set(event, []); on.get(event).push(fn); },
-        select(step) { post({ type: "view-select", vid: m.vid, step: step == null ? null : String(step) }); },
       };
+      const set = (what) => post({ type: "tab-set", vid: m.vid, ...what });
+      if (m.kind === "tab") Object.assign(ctx, {
+        tab: m.tab, state: m.state ?? null,
+        setState(state) { ctx.state = state ?? null; set({ state: ctx.state }); },
+        setTitle(text) { set({ title: String(text ?? "") }); },
+        setStatus(text) { set({ status: String(text ?? "") }); },
+        setActions(list) { set({ actions: (list || []).map((a) => ({ id: String(a.id), label: String(a.label ?? a.id), title: String(a.title ?? ""), primary: !!a.primary, disabled: !!a.disabled, on: !!a.on })) }); },
+        setPlaceholder(text) { set({ placeholder: String(text ?? "") }); },
+        setCursor(cursor) { set({ cursor: String(cursor ?? "") }); },
+      });
+      else Object.assign(ctx, {
+        task: m.task,
+        select(step) { post({ type: "view-select", vid: m.vid, step: step == null ? null : String(step) }); },
+      });
       openViews.set(m.vid, { ctx, on });
       try { if (handler) await handler(ctx); } catch (err) { console.error(err); }
     } else if (m.type === "view-event") {
@@ -94,10 +115,18 @@ const PLUGIN_BOOTSTRAP = String.raw`
       if (m.event === "close") openViews.delete(m.vid);
     }
   };
-  const views = new Map(), openViews = new Map();
+  const views = new Map(), tabViews = new Map(), openViews = new Map();
+  // An image's bytes and what the backend says about it, framed (plugin_images.rs › frame).
+  const unframe = (buf) => {
+    const u8 = new Uint8Array(buf);
+    const n = new DataView(buf).getUint32(0);
+    return { info: JSON.parse(new TextDecoder().decode(u8.subarray(4, 4 + n))), bytes: u8.slice(4 + n).buffer };
+  };
   self.paw = Object.freeze({
     id: cfg.id,
     version: cfg.version,
+    /** Paw's language: "en", "de" or "tr". */
+    language: cfg.language,
     /** A slash command: handler(args, tab) returns Markdown to show (or nothing). */
     command(name, opts, fn) {
       if (typeof opts === "function") { fn = opts; opts = {}; }
@@ -130,6 +159,38 @@ const PLUGIN_BOOTSTRAP = String.raw`
       views.set(name, handler);
       post({ type: "view", name, label: (opts && opts.label) || name });
     },
+    /** A kind of tab of the plugin's own (needs "tabs"): handler(ctx) is called
+     *  for each one opened, with a canvas like a view's and ctx.tab, ctx.state,
+     *  setState, setTitle, setStatus, setActions, setPlaceholder, setCursor;
+     *  ctx.on("input" | "drop" | "action" | "key" | "zoom" | "pointer" | "wheel" |
+     *  "gesture" | "resize" | "visible" | "close", fn). opts: { label,
+     *  placeholder, menu } (menu: offered in the new-tab menu; true by default). */
+    tab(name, opts, handler) {
+      if (typeof opts === "function") { handler = opts; opts = {}; }
+      tabViews.set(name, handler);
+      post({ type: "tabview", name, label: (opts && opts.label) || name, placeholder: (opts && opts.placeholder) || "", menu: !(opts && opts.menu === false) });
+    },
+    /** Open one of its tabs (needs "tabs"); resolves to the tab's id.
+     *  opts: { state, title, split: "right" | "down", background }. */
+    openTab(name, opts) {
+      const o = opts || {};
+      return call({ type: "open-tab", name: String(name), state: o.state ?? null, title: o.title ? String(o.title) : "", split: o.split || null, background: !!o.background });
+    },
+    /** Images from disk and the web (needs "images"). */
+    images: Object.freeze({
+      /** A path (~, relative to the tab's folder, file://) or an http(s) URL;
+       *  resolves to { name, path | url, mime, size, modified, width, height,
+       *  bitmap (an ImageBitmap), bytes (an ArrayBuffer) }. Refused unless it is an image. */
+      async load(source, opts) {
+        const r = await call({ type: "image-load", source: String(source), tab: tabId(opts && opts.tab) });
+        const { info, bytes } = unframe(r.data);
+        return { ...info, width: r.width, height: r.height, bitmap: r.bitmap, bytes };
+      },
+      /** Let the user pick an image file; resolves to its path, or null. */
+      pick(opts) { return call({ type: "image-pick", tab: tabId(opts && opts.tab) }); },
+      /** The images in the same folder as a file, by name (it included). */
+      nearby(path) { return call({ type: "image-nearby", path: String(path) }); },
+    }),
     /** The plugin's own storage, kept between launches. */
     storage: Object.freeze({
       get: (key) => call({ type: "storage-get", key }),
@@ -141,13 +202,16 @@ const PLUGIN_BOOTSTRAP = String.raw`
 
 /** A tab as plugins see it. */
 function pluginTab(S) {
-  return S ? { id: S.pawId, title: tabLabel(S), agent: S.agent.name, model: S.model || modelOf(S), cwd: S.cwd, active: S.sid === activeId } : null;
+  return S ? { id: S.pawId, title: tabLabel(S), agent: S.plugin ? null : S.agent.name, model: S.plugin ? null : S.model || modelOf(S), cwd: S.cwd, active: S.sid === activeId,
+    // A plugin's tab: its kind ("plugin/name").
+    view: S.plugin?.key ?? null } : null;
 }
 const tabByPluginId = (id) => (id ? [...sessions.values()].find((S) => S.pawId === id) : curS()) ?? curS();
 
 function stopPlugins() {
   for (const v of [...pluginHost.open.values()]) closeBoardView(v.S);
   pluginHost.views.clear();
+  pluginHost.tabViews.clear();
   for (const p of pluginHost.plugins.values()) p.worker?.terminate();
   for (const c of pluginHost.calls.values()) { clearTimeout(c.timer); c.reject(new Error(tx("The plugin was stopped"))); }
   pluginHost.plugins.clear();
@@ -165,13 +229,17 @@ function loadPlugins() {
     try { list = await invoke("plugins_installed", { withCode: true }); } catch { return; }
     for (const p of list) if (p.enabled && p.code) startPlugin(p.manifest, p.code);
     renderPluginStatus();
-  })().finally(() => { pluginHost.loading = null; });
+  })().finally(() => {
+    pluginHost.loading = null;
+    // Plugin tabs show "starting…" until their plugin is back, or that it's off.
+    for (const P of panes.values()) if (sessions.get(P.sid)?.plugin) withPane(P, renderTaskView);
+  });
   return pluginHost.loading;
 }
 
 function startPlugin(m, code) {
   const perms = new Set(m.permissions ?? []);
-  const cfg = JSON.stringify({ id: m.id, version: m.version, permissions: [...perms] });
+  const cfg = JSON.stringify({ id: m.id, version: m.version, permissions: [...perms], language: I18N.lang });
   // "ready" once its script has run: its commands are registered by then.
   const src = `self.__pawConfig = ${cfg};\n${PLUGIN_BOOTSTRAP}\n;\n${code}\n;postMessage({ type: "ready" });\n//# sourceURL=paw-plugin-${m.id}.js`;
   const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
@@ -282,6 +350,66 @@ async function pluginMessage(entry, m) {
       if (!name) return;
       pluginHost.views.set(`${id}/${name}`, { id, name, label: String(m.label ?? name).slice(0, 24) });
       for (const P of panes.values()) withPane(P, renderTaskView);
+      return;
+    }
+    case "tabview": {
+      if (!need("tabs")) return;
+      const name = String(m.name ?? "").slice(0, 40);
+      if (!name) return;
+      pluginHost.tabViews.set(`${id}/${name}`, { id, name, label: String(m.label ?? name).slice(0, 32), placeholder: String(m.placeholder ?? "").slice(0, 120), menu: m.menu !== false });
+      // Its tabs (restored, or open while it restarted) can show it now.
+      for (const P of panes.values()) withPane(P, renderTaskView);
+      return;
+    }
+    case "open-tab": {
+      if (!need("tabs")) return;
+      const key = `${id}/${String(m.name ?? "")}`;
+      if (!pluginHost.tabViews.has(key)) return reply(entry, m.req, null, `No tab “${m.name}”: paw.tab() adds it first`);
+      const S = await openPluginTab(key, { state: m.state, title: String(m.title ?? "").slice(0, 80), split: ["right", "down"].includes(m.split) ? m.split : null, background: !!m.background });
+      return S ? reply(entry, m.req, S.pawId) : reply(entry, m.req, null, "The tab couldn't be opened");
+    }
+    case "tab-set": {
+      const v = pluginHost.open.get(m.vid);
+      const S = v?.S;
+      if (!S?.plugin || S.view?.pid !== id) return;
+      const p = S.plugin;
+      if ("state" in m) {
+        const size = JSON.stringify(m.state ?? null).length;
+        if (size > 64 * 1024) return console.warn(`plugin ${id}: a tab's state is kept up to 64 KB (this one: ${size} bytes)`);
+        p.state = m.state ?? null;
+        saveWorkspaceSoon();
+      }
+      if ("title" in m) { p.title = String(m.title).slice(0, 80); refresh(S); }
+      if ("status" in m) p.status = String(m.status).slice(0, 200);
+      if ("placeholder" in m) { p.placeholder = String(m.placeholder).slice(0, 120); inPane(S, renderHeader); }
+      if ("actions" in m) p.actions = (m.actions ?? []).slice(0, 12);
+      if ("cursor" in m) { const c = v.el.querySelector("canvas"); if (c) c.style.cursor = /^[a-z-]{0,20}$/.test(m.cursor) ? m.cursor : ""; }
+      if ("status" in m || "actions" in m || "title" in m) inPane(S, () => renderPluginHead(S));
+      return;
+    }
+    case "image-load": {
+      if (!need("images")) return;
+      const S = tabByPluginId(m.tab);
+      try {
+        const data = await invoke("plugin_image_load", { source: String(m.source ?? ""), cwd: S?.cwd ?? null });
+        const n = new DataView(data).getUint32(0);
+        const info = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, n)));
+        const { bitmap, width, height } = await decodeImage(new Uint8Array(data, 4 + n), info.mime);
+        entry.worker?.postMessage({ type: "reply", req: m.req, value: { data, bitmap, width, height } }, [data, bitmap]);
+      } catch (e) {
+        reply(entry, m.req, null, String(e?.message ?? e));
+      }
+      return;
+    }
+    case "image-pick": {
+      if (!need("images")) return;
+      const S = tabByPluginId(m.tab);
+      try { reply(entry, m.req, await invoke("plugin_image_pick", { cwd: S?.cwd ?? null })); } catch (e) { reply(entry, m.req, null, String(e)); }
+      return;
+    }
+    case "image-nearby": {
+      if (!need("images")) return;
+      try { reply(entry, m.req, await invoke("plugin_image_nearby", { path: String(m.path ?? "") })); } catch (e) { reply(entry, m.req, null, String(e)); }
       return;
     }
     case "view-select": {
@@ -419,17 +547,21 @@ function boardTheme() {
 }
 
 /** The element showing the tab's plugin view (made, and handed to the plugin, once). */
-function boardViewElement(S, key) {
+const boardViewElement = (S, key) => pluginViewElement(S, key, "board");
+
+/** A plugin's canvas in a tab: a view on a task's board ("board") or a tab
+ *  of the plugin's own ("tab"). Made, and handed to the plugin, once. */
+function pluginViewElement(S, key, kind) {
   if (S.view?.key === key) return S.view.el;
   closeBoardView(S);
-  const v = pluginHost.views.get(key);
+  const v = (kind === "tab" ? pluginHost.tabViews : pluginHost.views).get(key);
   const entry = v && pluginHost.plugins.get(v.id);
   if (!entry?.worker) return null;
   const el = div("tk-viewhost");
   const canvas = document.createElement("canvas");
   el.appendChild(canvas);
   const vid = pluginHost.seq++;
-  S.view = { key, el, vid };
+  S.view = { key, el, vid, pid: v.id };
   pluginHost.open.set(vid, { S, key, el });
   const send = (event, data) => entry.worker.postMessage({ type: "view-event", vid, event, data });
   let off;
@@ -442,7 +574,8 @@ function boardViewElement(S, key) {
   // pause while the window is hidden, and the view would never open).
   setTimeout(() => {
     if (S.view?.vid !== vid) return;
-    entry.worker.postMessage({ type: "view-open", vid, name: v.name, canvas: off, ...size(), task: pluginTask(S), theme: boardTheme() }, [off]);
+    const what = kind === "tab" ? { kind, tab: S.pawId, state: S.plugin?.state ?? null } : { kind, task: pluginTask(S) };
+    entry.worker.postMessage({ type: "view-open", vid, name: v.name, canvas: off, ...size(), ...what, theme: boardTheme() }, [off]);
     const ro = new ResizeObserver(() => send("resize", size()));
     ro.observe(el);
     // Out of sight (another tab, scrolled away): the view can rest.
@@ -452,7 +585,7 @@ function boardViewElement(S, key) {
   }, 0);
   const pt = (e) => {
     const r = canvas.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top, buttons: e.buttons, button: e.button, shift: e.shiftKey, alt: e.altKey };
+    return { x: e.clientX - r.left, y: e.clientY - r.top, buttons: e.buttons, button: e.button, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey };
   };
   // Hover moves: at most one a frame, always the latest (the last one must arrive).
   let hover = null;
@@ -469,7 +602,47 @@ function boardViewElement(S, key) {
     });
   }
   canvas.addEventListener("wheel", (e) => { e.preventDefault(); send("wheel", { dx: e.deltaX, dy: e.deltaY, ...pt(e) }); }, { passive: false });
+  // A trackpad's pinch (WebKit's gesture events; elsewhere a wheel with ctrl).
+  for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+    canvas.addEventListener(type, (e) => { e.preventDefault(); send("gesture", { type: type.slice(7), scale: e.scale ?? 1, ...pt(e) }); });
+  }
+  if (kind === "tab") {
+    // Keys go to the view while it has focus (a click gives it focus); the
+    // window's shortcuts (with ⌘ or ⌃) stay the window's.
+    canvas.tabIndex = 0;
+    canvas.addEventListener("pointerdown", () => canvas.focus());
+    canvas.addEventListener("keydown", (e) => {
+      if (e.metaKey || e.ctrlKey || e.isComposing) return;
+      if (/^(Arrow|Page|Home$|End$| $)/.test(e.key)) e.preventDefault();
+      send("key", { key: e.key, code: e.code, shift: e.shiftKey, alt: e.altKey });
+    });
+  }
   return el;
+}
+
+/** An image's bytes as an ImageBitmap, decoded here: a worker can't decode
+ *  every format (SVG needs a document). An SVG is drawn sharper than its
+ *  size (up to 4×, 4096 px), for zooming in; width and height are its own. */
+async function decodeImage(bytes, mime) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    let width = img.naturalWidth, height = img.naturalHeight;
+    if (mime !== "image/svg+xml") return { bitmap: await createImageBitmap(img), width, height };
+    if (!width || !height) [width, height] = [300, 150]; // no size of its own: the web's default
+    const k = Math.min(4, 4096 / Math.max(width, height));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(width * k));
+    c.height = Math.max(1, Math.round(height * k));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return { bitmap: await createImageBitmap(c), width, height };
+  } catch (e) {
+    throw new Error(tx("The image couldn't be shown: {error}", { error: e?.message || tx("it can't be decoded") }));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 function closeBoardView(S) {
@@ -480,7 +653,7 @@ function closeBoardView(S) {
   o?.ro?.disconnect();
   o?.io?.disconnect();
   pluginHost.open.delete(v.vid);
-  const entry = pluginHost.plugins.get(pluginHost.views.get(v.key)?.id);
+  const entry = pluginHost.plugins.get(v.pid);
   entry?.worker?.postMessage({ type: "view-event", vid: v.vid, event: "close", data: null });
   v.el.remove();
 }
@@ -496,9 +669,132 @@ function pluginTaskChanged(T) {
   }
   T.pluginTaskAt = now;
   const info = pluginTask(T);
-  if (T.view) {
-    const entry = pluginHost.plugins.get(pluginHost.views.get(T.view.key)?.id);
+  if (T.view && !T.plugin) {
+    const entry = pluginHost.plugins.get(T.view.pid);
     entry?.worker?.postMessage({ type: "view-event", vid: T.view.vid, event: "task", data: info });
   }
   pluginEvent("task", info);
+}
+
+
+// ---------- plugins' own tabs ----------
+// A plugin can have tabs of its own (paw.tab, the "tabs" permission): a tab
+// with no agent or shell, showing the plugin's canvas under a head with its
+// title, a status and its buttons. What's typed in the tab's prompt goes to
+// the plugin (slash commands still work), and so do files dropped on it. A
+// tab like that can be shown in any pane of a split, like any tab, and is
+// kept with the workspace: the state the plugin gives it (ctx.setState) comes
+// back when Paw starts again.
+
+/** The kind of tab a tab is, and the plugin it belongs to. */
+const pluginTabView = (S) => pluginHost.tabViews.get(S?.plugin?.key);
+const pluginTabPlugin = (S) => pluginHost.plugins.get(String(S?.plugin?.key ?? "").split("/")[0]);
+const pluginTabName = (S) => pluginTabPlugin(S)?.manifest.name ?? String(S?.plugin?.key ?? "").split("/")[0];
+
+function pluginTabLabel(S) {
+  return S.plugin.title || pluginTabView(S)?.label || pluginTabName(S);
+}
+function pluginTabPlaceholder(S) {
+  return S.plugin.placeholder || pluginTabView(S)?.placeholder || tx("Type for {plugin}… (/help for commands)", { plugin: pluginTabName(S) });
+}
+
+/** Open a plugin's tab (or a pane with it beside the focused one: split "right" or "down"). */
+async function openPluginTab(key, { state = null, title = "", split = null, background = false } = {}) {
+  const from = focusedS();
+  const opts = { plugin: { key, state: state ?? null, title }, cwd: from?.cwd, background: background && !split };
+  if (split && focusedPane) return splitPane(split === "down" ? "column" : "row", () => newSession(from?.agent.id, opts));
+  return newSession(from?.agent.id, opts);
+}
+
+/** A plugin tab in its pane: the head, and the plugin's canvas under it. */
+function renderPluginTab(S, host) {
+  host.classList.remove("hidden");
+  $("task-split")?.classList.add("hidden");
+  const v = pluginTabView(S);
+  const el = v ? pluginViewElement(S, S.plugin.key, "tab") : null;
+  const shown = `plugin|${S.sid}|${el ? S.view.vid : "none"}`;
+  if (host.dataset.shown === shown && (!el || host.contains(el))) return renderPluginHead(S);
+  host.dataset.shown = shown;
+  if (!el) closeBoardView(S);
+  S.view?.el.remove();
+  host.innerHTML = `<div class="tk-head pt-head"></div><div class="pt-body"></div>`;
+  const body = host.querySelector(".pt-body");
+  if (el) body.appendChild(el);
+  else {
+    const starting = pluginHost.loading || (pluginTabPlugin(S)?.worker && !pluginTabPlugin(S).error);
+    body.innerHTML = `<div class="tk-empty">${starting
+      ? `<span class="spin-ch">${SPIN[spinFrame % SPIN.length]}</span> ${tx("Starting {plugin}…", { plugin: esc(pluginTabName(S)) })}`
+      : tx("This tab belongs to the plugin “{plugin}”, which isn't on. Settings › Plugins installs it or turns it on.", { plugin: esc(pluginTabName(S)) })}</div>`;
+  }
+  renderPluginHead(S);
+}
+
+function renderPluginHead(S) {
+  const head = $("task-view")?.querySelector(".pt-head");
+  if (!head || !S.plugin) return;
+  const p = S.plugin;
+  const html = `<span class="tk-title">${esc(tabLabel(S))}</span>` +
+    (p.status ? `<span class="tk-state pt-status" title="${esc(p.status)}">${esc(p.status)}</span>` : "") + `<span class="grow"></span>` +
+    (S.view ? (p.actions ?? []).map((a) => `<button type="button" class="tk-btn${a.primary ? " primary" : ""}${a.on ? " on" : ""}" data-pt-act="${esc(a.id)}"${a.title ? ` title="${esc(a.title)}"` : ""}${a.disabled ? " disabled" : ""}>${esc(a.label)}</button>`).join("") : "");
+  if (head.innerHTML === html) return;
+  head.innerHTML = html;
+  for (const b of head.querySelectorAll("[data-pt-act]")) b.onclick = () => pluginTabSend(S, "action", { id: b.dataset.ptAct });
+}
+
+/** Tell a plugin tab's view something; false when it has none open. */
+function pluginTabSend(S, event, data) {
+  const entry = S?.view && pluginHost.plugins.get(S.view.pid);
+  if (!entry?.worker) return false;
+  entry.worker.postMessage({ type: "view-event", vid: S.view.vid, event, data });
+  return true;
+}
+
+/** A line typed in a plugin tab's prompt (with the paths of what was attached). */
+function pluginTabInput(S, text, atts = []) {
+  const paths = atts.map((a) => a.path).filter(Boolean);
+  if (!pluginTabSend(S, "input", { text, paths })) sys(S, tx("✗ {plugin} isn't running, so nothing here can take this.", { plugin: pluginTabName(S) }));
+}
+
+/** Files dropped on a plugin tab. */
+function pluginTabDrop(S, paths) {
+  if (!pluginTabSend(S, "drop", { paths })) sys(S, tx("✗ {plugin} isn't running, so nothing here can take this.", { plugin: pluginTabName(S) }));
+}
+
+/** ⌘+ / ⌘− / ⌘0 in a plugin tab: its zoom, not the font's. */
+function pluginZoomKey(k) {
+  const S = curS();
+  return !!S?.plugin && pluginTabSend(S, "zoom", { dir: k === "+" ? 1 : k === "-" ? -1 : 0 });
+}
+
+/** The new-tab menu's entries for plugin tabs (⌥-click: beside the tab, in a split). */
+function pluginMenuItems(menu) {
+  const list = [...pluginHost.tabViews.entries()].filter(([, v]) => v.menu && pluginHost.plugins.get(v.id)?.worker);
+  for (const [key, v] of list) {
+    const b = document.createElement("button");
+    b.className = "menu-item";
+    b.title = tx("{key}-click to open it beside this tab, in a split", { key: keyText("⌥") });
+    b.innerHTML = `<span class="mini-avatar ghost">▣</span><span class="mi-name">${esc(v.label)}</span><span class="mi-sub">${esc(pluginHost.plugins.get(v.id)?.manifest.name ?? v.id)}</span>`;
+    b.onclick = (e) => { closeMenu(); openPluginTab(key, { split: e.altKey ? "right" : null }); };
+    menu.appendChild(b);
+  }
+  if (list.length) menu.appendChild(div("menu-sep"));
+}
+
+/** A plugin tab from the saved workspace: no agent or shell, the plugin's state back. */
+async function restorePluginTab(t) {
+  const agent = defaultAgent() ?? settings.agents.find(isPaw);
+  if (!agent || typeof t.plugin?.key !== "string") return null;
+  let cwd = t.cwd;
+  try { cwd = await invoke("resolve_dir", { path: cwd, base: homeDir }); } catch { cwd = homeDir; }
+  const S = {
+    sid: nextSid++, pawId: t.id ?? newPawId(), createdAt: Date.now(), agent: structuredClone(agent), mode: sessionMode(agent), cwd,
+    model: t.model ?? "", approval: defaultApproval(agent), proc: null, info: null, lines: [], busy: false,
+    history: t.history ?? [], histIdx: (t.history ?? []).length, draft: "", unread: 0, shell: null, shellBusy: false, inputMode: "agent",
+    plugin: { key: t.plugin.key, state: t.plugin.state ?? null, title: String(t.plugin.title ?? "") },
+    ...(t.title ? { title: t.title } : {}),
+  };
+  if (t.group) S.group = t.group;
+  sessions.set(S.sid, S);
+  openTabs.push(S.sid);
+  return S;
 }

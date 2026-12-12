@@ -590,4 +590,6 @@ I18N.add("de", {
   "Signed in to {name}": "Bei {name} angemeldet",
   "Signed out of {name}": "Von {name} abgemeldet",
   "Sign in again…": "Neu anmelden…",
+  // Plugins' own tabs and images
+  "{command} isn't for this tab: it shows {plugin}, with no agent or shell.": "{command} ist nicht für diesen Tab: Er zeigt {plugin}, ohne Agent oder Shell.",
 });

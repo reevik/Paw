@@ -363,4 +363,8 @@ I18N.add("tr", {
   "Last looked {when}: nothing new to learn from.": "Son bakış {when}: öğrenilecek yeni bir şey yok.",
   "Last learned {when}: {sessions} conversations read, {saved} memories saved, {deleted} deleted.": "Son öğrenme {when}: {sessions} konuşma okundu, {saved} anı kaydedildi, {deleted} silindi.",
   "{failed} couldn't be read and are tried again next time.": "{failed} tanesi okunamadı; bir dahaki sefere yeniden denenecek.",
+  // Plugins' own tabs and images
+  "open tabs of its own and draw in them": "kendi sekmelerini açmak ve içlerinde çizim yapmak",
+  "open image files from your disk and images from the web": "diskinizdeki görsel dosyalarını ve web'deki görselleri açmak",
+  "Needs a newer Paw": "Daha yeni bir Paw gerekir",
 });

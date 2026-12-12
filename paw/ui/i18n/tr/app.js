@@ -590,4 +590,6 @@ I18N.add("tr", {
   "Signed in to {name}": "{name} hesabına giriş yapıldı",
   "Signed out of {name}": "{name} hesabından çıkış yapıldı",
   "Sign in again…": "Yeniden giriş yap…",
+  // Plugins' own tabs and images
+  "{command} isn't for this tab: it shows {plugin}, with no agent or shell.": "{command} bu sekme için değil: Bu sekme {plugin} gösteriyor, ajanı veya kabuğu yok.",
 });

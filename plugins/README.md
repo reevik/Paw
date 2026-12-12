@@ -1,7 +1,8 @@
 # Paw plugins
 
-Plugins extend Paw's terminal: slash commands, items in the status bar, and
-reactions to what happens in a tab. This folder is the **official catalog**.
+Plugins extend Paw's terminal: slash commands, items in the status bar,
+reactions to what happens in a tab, views on a plan's board and tabs of
+their own. This folder is the **official catalog**.
 **Settings › Plugins** reads `index.json` from here and installs plugins into
 `~/.paw/plugins/<id>/`.
 
@@ -11,6 +12,19 @@ reactions to what happens in a tab. This folder is the **official catalog**.
 | [Usage Meter](usage-meter) | Today's prompts and tokens in the status bar | commands, statusbar, events |
 | [Snippets](snippets) | Saved prompts, back in the prompt with `/snip <name>` | commands, prompt |
 | [Plan Graph 3D](task-graph-3d) | A plan as a glowing 3D graph on its board (“3D” next to “Graph”) | views |
+
+### Why images go through Paw
+
+Paw's window only shows images from itself (its CSP allows `img-src 'self'
+data: blob:`). Allowing `https:` there would let anything rendered in the
+window, such as an agent's Markdown, load images from anywhere, and an image
+request can carry what an agent read to any server. So `paw.images` asks
+Paw's backend: it reads the file or downloads the URL (http and https only,
+redirects followed, at most 50 MB), checks by the bytes that it is an image
+(PNG, JPEG, GIF, WebP, SVG, AVIF, HEIC, BMP, ICO, TIFF), and gives the window
+the bytes, which it decodes from a `blob:` URL. A page, a script or any other
+file is refused, so the permission can't read other files or fetch other
+content. An SVG is only ever decoded as an image, where its scripts don't run.
 
 ## The catalog
 
@@ -60,6 +74,13 @@ and Paw refuses anything else.
 | `network` | use `fetch` and friends (without it they're removed) |
 | `tasks` | read your plans and hear when they change |
 | `views` | draw on a plan's board, next to its graph (the view sees that plan) |
+| `tabs` | open tabs of its own (or panes beside a tab, in a split) and draw in them; it hears what's typed in them and the files dropped on them |
+| `images` | open image files from disk and images from the web (Paw reads them and hands over only images) |
+
+A catalog entry asking for a permission the Paw reading it doesn't know is
+listed as needing a newer Paw. Paw 1.2.1 and older can't read such a catalog at
+all (the official one is read from `main` on GitHub), so a plugin using a new
+permission is pushed there only once a Paw that knows it is released.
 
 ## Writing one
 
@@ -114,13 +135,51 @@ paw.view("graph3d", { label: "3D" }, (ctx) => {
   ctx.select("step-id");                       // show a step's details beside it
 });
 
+// A tab of its own (needs "tabs"): the new-tab menu (+) lists it, and
+// paw.openTab opens one. Its handler gets a canvas like a view's, under a
+// head with the tab's title, a status and the plugin's buttons; the prompt
+// stays below it.
+paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…" }, (ctx) => {
+  // ctx.canvas, width, height, dpr, theme as for a view; ctx.tab is the tab's id.
+  // ctx.state: what setState kept (it comes back with the tab when Paw starts again).
+  ctx.setTitle("photo.png");                 // the tab's name
+  ctx.setStatus("1920 × 1080 · 100 %");      // a short text beside it
+  ctx.setActions([{ id: "fit", label: "Fit", title: "Fit in the view", on: true }, { id: "in", label: "+" }]);
+  ctx.setState({ source: "/path/photo.png" }); // JSON, up to 64 KB
+  ctx.setPlaceholder("Path or URL…");
+  ctx.setCursor("grab");
+  ctx.on("action", ({ id }) => {});            // a button was clicked
+  ctx.on("input", ({ text, paths }) => {});    // Enter in the tab's prompt (paths: attached files)
+  ctx.on("drop", ({ paths }) => {});           // files dropped on the tab
+  ctx.on("key", ({ key, code, shift, alt }) => {}); // keys while the canvas has focus (a click gives it)
+  ctx.on("zoom", ({ dir }) => {});             // ⌘+ (1), ⌘− (−1), ⌘0 (0) in the tab
+  ctx.on("gesture", ({ type, scale, x, y }) => {}); // a trackpad pinch: start, change, end
+  // and "pointer", "wheel" (with ctrl and meta), "resize", "visible", "close" as for a view
+});
+const id = await paw.openTab("viewer", { state: { source: "…" }, title: "photo.png" });
+await paw.openTab("viewer", { split: "right" }); // or "down": in a pane beside the focused tab
+
+// Images (needs "images"): a path (~, relative to the tab's folder, file://)
+// or an http(s) URL. Paw reads or downloads it, refuses anything whose bytes
+// aren't an image (up to 50 MB), and decodes it in the window.
+const img = await paw.images.load("~/Pictures/cat.webp", { tab });
+// { name, path | url, mime, size, modified, width, height, bitmap, bytes }
+// bitmap: an ImageBitmap to draw at width × height (an SVG's is drawn sharper,
+// for zooming in); bytes: the file itself (e.g. to play a GIF's frames).
+const path = await paw.images.pick({ tab });       // a file dialog; null if cancelled
+const inFolder = await paw.images.nearby(img.path); // the images beside it, by name
+
+// Paw's language ("en", "de" or "tr"), for a plugin's own texts.
+paw.language;
+
 // Storage kept between launches (up to 1 MB per plugin).
 await paw.storage.set("count", 3);
 const count = await paw.storage.get("count");
 ```
 
-A tab is `{ id, title, agent, model, cwd, active }`; pass it (or its `id`) to
-`print`, `prompt` and `run`. Commands can't reuse Paw's own names (`/help`,
+A tab is `{ id, title, agent, model, cwd, active, view }` (`view`: the kind of
+plugin tab it is, `"plugin-id/name"`, or null); pass it (or its `id`) to
+`print`, `prompt`, `run` and `images`. Commands can't reuse Paw's own names (`/help`,
 `/plan`, …) or another plugin's.
 
 ## Trying a plugin while writing it

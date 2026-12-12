@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter};
 pub const OFFICIAL_SOURCE: &str = "https://raw.githubusercontent.com/reevik/Paw/main/plugins/";
 
 /// What a plugin may do; Settings shows these before installing.
-pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views"];
+pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views", "tabs", "images"];
 
 /// Largest plugin file Paw downloads.
 const FILE_LIMIT: usize = 2 * 1024 * 1024;
@@ -49,6 +49,10 @@ pub struct Manifest {
     /// Every file to download, `main` included (plugin.json only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// A catalog entry asking for permissions this Paw doesn't know: it's
+    /// for a newer Paw (listed, not installable). Set when reading a catalog.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsupported: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Default)]
@@ -79,13 +83,18 @@ fn valid_file(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-fn check(m: &Manifest) -> Result<(), String> {
+fn check_shape(m: &Manifest) -> Result<(), String> {
     if !valid_id(&m.id) {
         return Err(format!("“{}” isn't a valid plugin id (lowercase letters, digits and dashes)", m.id));
     }
     if m.name.trim().is_empty() || m.version.trim().is_empty() {
         return Err(format!("{}: a name and a version are required", m.id));
     }
+    Ok(())
+}
+
+fn check(m: &Manifest) -> Result<(), String> {
+    check_shape(m)?;
     if let Some(p) = m.permissions.iter().find(|p| !PERMISSIONS.contains(&p.as_str())) {
         return Err(format!("{}: unknown permission “{p}”", m.id));
     }
@@ -138,9 +147,12 @@ async fn read(source: &str, rel: &str) -> Result<Vec<u8>, String> {
 
 pub async fn catalog_from(source: &str) -> Result<Catalog, String> {
     let bytes = read(source, "index.json").await?;
-    let catalog: Catalog = serde_json::from_slice(&bytes).map_err(|e| format!("The catalog's index.json isn't valid: {e}"))?;
-    for m in &catalog.plugins {
-        check(m)?;
+    let mut catalog: Catalog = serde_json::from_slice(&bytes).map_err(|e| format!("The catalog's index.json isn't valid: {e}"))?;
+    // A plugin for a newer Paw (a permission added since) is listed as one;
+    // the rest of the catalog stays usable.
+    for m in &mut catalog.plugins {
+        check_shape(m)?;
+        m.unsupported = m.permissions.iter().any(|p| !PERMISSIONS.contains(&p.as_str()));
     }
     Ok(catalog)
 }
@@ -152,6 +164,7 @@ pub async fn catalog_from(source: &str) -> Result<Catalog, String> {
 pub async fn install_from(source: &str, id: &str, dir: &Path, approved: &[String]) -> Result<Manifest, String> {
     let catalog = catalog_from(source).await?;
     let entry = catalog.plugins.iter().find(|m| m.id == id).ok_or_else(|| format!("The catalog has no plugin “{id}”"))?;
+    check(entry).map_err(|e| if entry.unsupported { format!("{e}: it needs a newer Paw") } else { e })?;
     let folder = if entry.path.is_empty() { id.to_string() } else { entry.path.clone() };
     if folder.split('/').any(|p| p.is_empty() || p == ".." || p == ".") {
         return Err(format!("{id}: its path isn't valid"));
@@ -421,8 +434,16 @@ mod tests {
     #[tokio::test]
     async fn refuses_unsafe_plugins() {
         let (src, home) = (tmp("bad"), tmp("badhome"));
-        write(&src.join("index.json"), r#"{"plugins":[{"id":"evil","name":"Evil","version":"1","path":"evil"},{"id":"perm","name":"P","version":"1","permissions":["root"]}]}"#);
-        assert!(catalog_from(src.to_str().unwrap()).await.unwrap_err().contains("unknown permission"));
+        // A permission this Paw doesn't know: listed as for a newer Paw, not installed.
+        write(&src.join("index.json"), r#"{"plugins":[{"id":"evil","name":"Evil","version":"1","path":"evil"},{"id":"perm","name":"P","version":"1","permissions":["root"],"path":"perm"}]}"#);
+        write(&src.join("perm/plugin.json"), r#"{"id":"perm","name":"P","version":"1","permissions":["root"]}"#);
+        let c = catalog_from(src.to_str().unwrap()).await.unwrap();
+        assert_eq!(c.plugins.iter().map(|m| m.unsupported).collect::<Vec<_>>(), [false, true]);
+        let err = install_from(src.to_str().unwrap(), "perm", &home, &["root".to_string()]).await.unwrap_err();
+        assert!(err.contains("unknown permission") && err.contains("newer Paw"), "{err}");
+        assert!(!home.join("perm").exists());
+        write(&src.join("index.json"), r#"{"plugins":[{"id":"bad id","name":"P","version":"1"}]}"#);
+        assert!(catalog_from(src.to_str().unwrap()).await.unwrap_err().contains("valid plugin id"));
         write(&src.join("index.json"), r#"{"plugins":[{"id":"evil","name":"Evil","version":"1","path":"evil"}]}"#);
         write(&src.join("evil/plugin.json"), r#"{"id":"evil","name":"Evil","version":"1","files":["../../.zshrc"]}"#);
         assert!(install_from(src.to_str().unwrap(), "evil", &home, &[]).await.unwrap_err().contains("allowed file name"));
@@ -443,6 +464,7 @@ mod tests {
         assert!(!c.plugins.is_empty());
         let home = tmp("official");
         for m in &c.plugins {
+            assert!(!m.unsupported, "{}: asks for a permission Paw doesn't know", m.id);
             assert!(!m.author.is_empty() && !m.description.is_empty(), "{}: author and description", m.id);
             let got = install_from(src, &m.id, &home, &m.permissions).await.unwrap_or_else(|e| panic!("{}: {e}", m.id));
             assert_eq!(got.version, m.version, "{}: index.json and plugin.json agree", m.id);

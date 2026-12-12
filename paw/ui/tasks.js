@@ -579,6 +579,9 @@ function renderTaskView() {
   const host = $("task-view");
   if (!host) return;
   const S = curS();
+  // A plugin's tab shows only the plugin (plugins.js), over the whole pane.
+  host.closest(".pane")?.classList.toggle("plugin-tab", !!S?.plugin);
+  if (S?.plugin) { renderTaskLower(S); return renderPluginTab(S, host); }
   // A factory tab has its own board (factories.js).
   if (S?.factory) { renderTaskLower(S); return renderFactoryView(S, host); }
   const t = S?.task;

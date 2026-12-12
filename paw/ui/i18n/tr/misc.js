@@ -95,4 +95,14 @@ I18N.add("tr", {
   "No background/foreground colors found in this file.": "Bu dosyada arka plan/ön plan rengi bulunamadı.",
   // about.html <title>
   "About Paw": "Paw Hakkında",
+  // Plugins' own tabs and images
+  "open tabs of its own and draw in them": "kendi sekmelerini açmak ve içlerinde çizim yapmak",
+  "open image files from your disk and images from the web": "diskinizdeki görsel dosyalarını ve web'deki görselleri açmak",
+  "The image couldn't be shown: {error}": "Görsel gösterilemedi: {error}",
+  "it can't be decoded": "çözümlenemiyor",
+  "Type for {plugin}… (/help for commands)": "{plugin} için yazın… (komutlar için /help)",
+  "Starting {plugin}…": "{plugin} başlatılıyor…",
+  "This tab belongs to the plugin “{plugin}”, which isn't on. Settings › Plugins installs it or turns it on.": "Bu sekme “{plugin}” eklentisine ait ve eklenti açık değil. Ayarlar › Eklentiler onu kurar ya da açar.",
+  "✗ {plugin} isn't running, so nothing here can take this.": "✗ {plugin} çalışmıyor, bu yüzden burada bunu alabilecek bir şey yok.",
+  "{key}-click to open it beside this tab, in a split": "Bu sekmenin yanında, bölünmüş görünümde açmak için {key}-tıklayın",
 });

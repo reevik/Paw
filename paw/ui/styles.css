@@ -957,6 +957,11 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .mcp-keys { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
+.mcp-signin {
+  flex-shrink: 0; font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 7px; border: 0; border-radius: 4px;
+  color: white; background: var(--accent); cursor: pointer;
+}
+.mcp-signin:hover { filter: brightness(1.08); }
 .mcp-keys .sk-tag { font-weight: 500; }
 .mcp-toggle { position: relative; width: 26px; height: 15px; flex-shrink: 0; }
 .mcp-toggle input { opacity: 0; width: 0; height: 0; position: absolute; }

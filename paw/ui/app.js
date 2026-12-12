@@ -4692,7 +4692,7 @@ window.addEventListener("focus", () => {
 // Adding, removing or switching a server writes there; running tabs of that
 // agent pick it up (an idle one restarts on the same conversation, a busy
 // one after its turn; one-shot agents read their config on every prompt).
-const mcp = { key: null, report: null, adding: null, busy: false, seq: 0 };
+const mcp = { key: null, report: null, adding: null, busy: false, seq: 0, needs: new Map(), signing: null };
 const TRANSPORT_TAG = { stdio: tx("local"), http: "HTTP", sse: "SSE" };
 
 // ---------- right panel ----------
@@ -4749,6 +4749,68 @@ async function loadMcp() {
     mcpMsg(tx("Couldn't read the MCP config: {error}", { error: e }), true);
   }
   renderMcp();
+  checkMcpSignIns();
+}
+
+// ---------- signing in to remote servers (Paw Agent's) ----------
+// A remote server without an Authorization header of its own may want a
+// sign-in: each is asked once, without credentials, and one that answers 401
+// gets a Sign in button. The browser does the sign-in; the tokens stay in the
+// Keychain, and Paw Agent's tabs reconnect with them.
+const canSignIn = (s) => s.can_sign_in && isPaw(focusedS()?.agent);
+
+function checkMcpSignIns() {
+  if (!mcp.report) return;
+  for (const sc of mcp.report.scopes) for (const s of sc.servers) {
+    if (!canSignIn(s) || s.signed_in || !s.enabled || mcp.needs.has(s.url)) continue;
+    mcp.needs.set(s.url, false);
+    invoke("mcp_needs_sign_in", { url: s.url }).then((yes) => {
+      if (!yes) return;
+      mcp.needs.set(s.url, true);
+      renderMcp();
+    }).catch(() => {});
+  }
+}
+
+function mcpAuthHtml(s) {
+  if (!canSignIn(s)) return "";
+  if (mcp.signing === s.url) return `<span class="sk-tag" title="${tx("Finish signing in in the browser")}">${tx("signing in…")}</span>`;
+  if (s.signed_in) return `<span class="sk-tag added" title="${tx("Paw Agent is signed in to this server. Right-click to sign out.")}">${tx("signed in")}</span>`;
+  if (mcp.needs.get(s.url)) return `<button type="button" class="mcp-signin" data-mcp-signin title="${tx("This server wants you to sign in: the browser opens at its sign-in page")}">${tx("Sign in")}</button>`;
+  return "";
+}
+
+async function mcpSignIn(s) {
+  const S = focusedS();
+  if (!S || mcp.signing) return;
+  const [agent, cwd] = [S.agent.id, S.cwd];
+  mcp.signing = s.url;
+  renderMcp();
+  mcpMsg(tx("Sign in to {name} in the browser…", { name: s.name }));
+  try {
+    await invoke("mcp_sign_in", { name: s.name, url: s.url });
+    mcp.needs.delete(s.url);
+    mcpMsg(tx("Signed in to {name}", { name: s.name }));
+    applyMcp(agent, cwd, "paw");
+  } catch (e) {
+    mcpMsg(String(e), true);
+  } finally {
+    mcp.signing = null;
+  }
+  await loadMcp();
+}
+
+async function mcpSignOut(s) {
+  const S = focusedS();
+  try {
+    await invoke("mcp_sign_out", { url: s.url });
+    mcp.needs.delete(s.url);
+    mcpMsg(tx("Signed out of {name}", { name: s.name }));
+    if (S) applyMcp(S.agent.id, S.cwd, "paw");
+  } catch (e) {
+    mcpMsg(String(e), true);
+  }
+  await loadMcp();
 }
 
 let mcpMsgTimer;
@@ -4770,7 +4832,7 @@ function mcpServerHtml(sc, s, showScope) {
   return `<div class="mcp-srv${s.enabled ? "" : " off"}" data-scope="${esc(sc.id)}" data-name="${esc(s.name)}" title="${esc(tildify(sc.file))}">
       <div class="mcp-row"><span class="mcp-name">${esc(s.name)}</span><span class="sk-tag">${TRANSPORT_TAG[s.transport] ?? esc(s.transport)}</span>
         ${showScope ? `<span class="mcp-scope">${esc(SCOPE_TAG[sc.id] ?? sc.label)}</span>` : ""}
-        ${s.pending ? `<span class="sk-tag pending" title="${tx("A project server nobody has approved yet: Claude Code doesn't start it. Switch it on to approve it for this folder.")}">${tx("needs approval")}</span>` : ""}<span class="mcp-grow"></span>
+        ${s.pending ? `<span class="sk-tag pending" title="${tx("A project server nobody has approved yet: Claude Code doesn't start it. Switch it on to approve it for this folder.")}">${tx("needs approval")}</span>` : ""}${mcpAuthHtml(s)}<span class="mcp-grow"></span>
         ${sc.can_toggle ? `<label class="mcp-toggle" title="${s.pending ? tx("Switch on to approve it for this folder") : s.enabled ? tx("On — click to switch off") : tx("Off — click to switch on")}"><input type="checkbox" data-mcp-toggle ${s.enabled ? "checked" : ""}><span></span></label>` : ""}
         ${sc.writable ? `<button class="sk-x" data-mcp-remove title="${tx("Remove")}">×</button>` : ""}</div>
       <div class="mcp-cmd" title="${esc(target)}">${esc(target)}</div>
@@ -4823,6 +4885,7 @@ function mcpMenu(row, x, y) {
   const items = [];
   if (sc.writable) items.push({ label: tx("Edit…"), run: () => { mcp.adding = null; mcp.editing = { scope: sc.id, name: s.name }; renderMcp(); } });
   if (sc.can_toggle) items.push({ label: s.enabled ? tx("Switch off") : tx("Switch on"), run: () => row.querySelector("[data-mcp-toggle]")?.click() });
+  if (canSignIn(s) && mcp.signing !== s.url) items.push(s.signed_in ? { label: tx("Sign out"), run: () => mcpSignOut(s) } : { label: tx("Sign in…"), run: () => mcpSignIn(s) });
   if (sc.writable) items.push("-", { label: tx("Remove…"), run: () => row.querySelector("[data-mcp-remove]")?.click() });
   if (!items.length) items.push({ label: sc.note || tx("This file can't be changed from Paw."), run: () => {} });
   contextMenu(x, y, items);
@@ -4893,6 +4956,12 @@ $("mcp-body").addEventListener("click", async (e) => {
     kv.querySelector("input").disabled = gone;
     drop.textContent = gone ? "↺" : "×";
     drop.title = gone ? tx("Keep it") : tx("Remove");
+    return;
+  }
+  if (e.target.closest("[data-mcp-signin]")) {
+    const row = e.target.closest(".mcp-srv");
+    const s = mcp.report?.scopes.find((x) => x.id === row.dataset.scope)?.servers.find((x) => x.name === row.dataset.name);
+    if (s) mcpSignIn(s);
     return;
   }
   const rm = e.target.closest("[data-mcp-remove]");

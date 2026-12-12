@@ -83,6 +83,32 @@ fn page(title: &str, text: &str) -> String {
 /// must carry it; without, any code is taken. `name` is the provider
 /// ("Claude"), `site` where the user signs in ("claude.ai").
 pub async fn callback(listener: &TcpListener, state: Option<&str>, name: &str, site: &str) -> Result<String, String> {
+    let ours = |s: &Option<String>| state.is_none_or(|want| s.as_deref() == Some(want));
+    receive(listener, name, site, |q| match (query_param(q, "code"), query_param(q, "state")) {
+        (Some(code), s) if ours(&s) && !code.is_empty() => Ok(code),
+        _ => Err("The answer that came back doesn't belong to this sign-in. Try again.".to_string()),
+    })
+    .await
+}
+
+/// A redirect's code, its state and the issuer that sent it (RFC 9207), for
+/// a caller that checks the state itself (an MCP server's sign-in).
+pub struct Redirect {
+    pub code: String,
+    pub state: String,
+    pub issuer: Option<String>,
+}
+
+/// Wait for the redirect like [`callback`], but hand back the state unchecked.
+pub async fn redirect(listener: &TcpListener, name: &str, site: &str) -> Result<Redirect, String> {
+    receive(listener, name, site, |q| match (query_param(q, "code"), query_param(q, "state")) {
+        (Some(code), Some(state)) if !code.is_empty() => Ok(Redirect { code, state, issuer: query_param(q, "iss") }),
+        _ => Err("The answer that came back doesn't belong to this sign-in. Try again.".to_string()),
+    })
+    .await
+}
+
+async fn receive<T>(listener: &TcpListener, name: &str, site: &str, take: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
     loop {
         let (mut conn, _) = listener.accept().await.map_err(|e| format!("The sign-in's answer couldn't be received: {e}"))?;
         // The request line and headers; the redirect has no body.
@@ -101,11 +127,9 @@ pub async fn callback(listener: &TcpListener, state: Option<&str>, name: &str, s
             respond(&mut conn, "404 Not Found", "").await;
             continue;
         }
-        let ours = |s: &Option<String>| state.is_none_or(|want| s.as_deref() == Some(want));
-        let outcome = match (query_param(query, "code"), query_param(query, "state"), query_param(query, "error")) {
-            (_, _, Some(e)) => Err(format!("The sign-in didn't go through on {site} ({e}).")),
-            (Some(code), s, None) if ours(&s) && !code.is_empty() => Ok(code),
-            _ => Err("The answer that came back doesn't belong to this sign-in. Try again.".to_string()),
+        let outcome = match query_param(query, "error") {
+            Some(e) => Err(format!("The sign-in didn't go through on {site} ({e}).")),
+            None => take(query),
         };
         let html = match &outcome {
             Ok(_) => page(&format!("Paw is signed in to {name}"), "You can close this tab and go back to Paw."),

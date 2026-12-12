@@ -21,6 +21,8 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub mod signin;
+
 fn yes() -> bool {
     true
 }
@@ -60,6 +62,11 @@ pub struct ServerView {
     pub header_keys: Vec<String>,
     pub enabled: bool,
     pub pending: bool,
+    /// A remote server without its own Authorization header: Paw Agent can
+    /// sign in to it (see [`signin`]).
+    pub can_sign_in: bool,
+    /// A sign-in is saved for its address.
+    pub signed_in: bool,
 }
 
 impl From<&McpServer> for ServerView {
@@ -74,6 +81,8 @@ impl From<&McpServer> for ServerView {
             header_keys: s.headers.keys().cloned().collect(),
             enabled: s.enabled,
             pending: s.pending,
+            can_sign_in: signin::applies(s),
+            signed_in: signin::applies(s) && signin::signed_in(&s.url),
         }
     }
 }
@@ -1127,8 +1136,17 @@ async fn connect_one(s: &McpServer, cwd: &Path, path_env: Option<&str>) -> Resul
             if !custom.is_empty() {
                 config = config.custom_headers(custom);
             }
-            let transport = rmcp::transport::StreamableHttpClientTransport::from_config(config);
-            ().serve(transport).await.map_err(|e| e.to_string())?
+            // A server signed in to from the MCP panel: its saved token, refreshed when it runs out.
+            let signed = if signin::applies(s) { signin::client(&s.url).await? } else { None };
+            let had_sign_in = signed.is_some();
+            let served = match signed {
+                Some(client) => ().serve(rmcp::transport::StreamableHttpClientTransport::with_client(client, config)).await,
+                None => ().serve(rmcp::transport::StreamableHttpClientTransport::from_config(config)).await,
+            };
+            served.map_err(|e| {
+                let e = e.to_string();
+                if signin::has_own_auth(s) { e } else { signin::explain(&e, had_sign_in).unwrap_or(e) }
+            })?
         }
         _ => return Err("SSE servers aren't supported by Paw Agent; use the server's streamable HTTP URL".into()),
     };
@@ -1231,6 +1249,24 @@ pub async fn mcp_list(app: tauri::AppHandle, agent: String, cwd: String) -> Resu
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Sign in to a remote server (Paw Agent's): the browser opens at its
+/// sign-in page; this returns once it's done.
+#[tauri::command]
+pub async fn mcp_sign_in(name: String, url: String) -> Result<(), String> {
+    signin::sign_in(&name, &url, |page| crate::platform::open(page).map_err(|e| format!("Paw couldn't open the browser: {e}"))).await
+}
+
+#[tauri::command]
+pub async fn mcp_sign_out(url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || signin::sign_out(&url)).await.map_err(|e| e.to_string())?
+}
+
+/// Does a remote server want a sign-in Paw doesn't have? It's asked once, without credentials.
+#[tauri::command]
+pub async fn mcp_needs_sign_in(url: String) -> bool {
+    !signin::signed_in(&url) && signin::needs_sign_in(&url).await
 }
 
 /// What the panel sends to add a server: one command line, env and header lines.

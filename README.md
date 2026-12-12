@@ -59,6 +59,7 @@ Paw runs on macOS and on Linux (Ubuntu 22.04 or later, x86_64 and arm64). [The l
   <img src="docs/anim/fork.webp" width="720" alt="Fork Tab from a tab's menu: a new tab carries on the conversation and tries another way, while the first stays as it was">
 
 - **Plugins.** Extend Paw with commands, status bar items and plan board views, from the [official catalog](plugins) or your own.
+- **MCP servers.** The MCP panel lists and changes every agent's servers, local and remote. Remote servers that ask you to sign in (OAuth) get a **Sign in** button for Paw Agent: you sign in in the browser, and the token stays in the Keychain and is renewed when it runs out.
 - **Sandbox.** Paw Agent can work in a sandbox (macOS's own; bubblewrap on Linux): changes only in its project folder, only the programs you allow, and the network only if you let it. See [Sandbox](docs/sandbox.md).
 
   <img src="docs/anim/sandbox.webp" width="720" alt="The sandbox turned on from the status bar: Paw Agent tries curl, the sandbox blocks it, and Allow in this tab lets it run">

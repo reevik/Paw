@@ -32,6 +32,9 @@ function selectTab(tab) {
   document.querySelectorAll("#ptabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + tab));
   try { localStorage.setItem("paw.prefsTab", tab); } catch {}
+  // However it's shown (a click, the page Settings opened on last time, or
+  // the main window's /plugins): the plugin lists, loaded once.
+  if (tab === "plugins" && !plState.catalog && !plState.loading) loadPluginLists();
 }
 window.selectTab = selectTab;
 document.title = tx("Settings");
@@ -1613,7 +1616,6 @@ $("pl-source").addEventListener("input", (e) => {
   plSourceTimer = setTimeout(loadPluginLists, 800);
 });
 $("pl-reload").onclick = () => loadPluginLists();
-document.querySelector('#ptabs button[data-tab="plugins"]').addEventListener("click", () => { if (!plState.catalog && !plState.loading) loadPluginLists(); });
 invoke("about_info").then((i) => { plState.appVersion = i.version; }).catch(() => {});
 
 // ---------- keys (keys.js lists the actions) ----------

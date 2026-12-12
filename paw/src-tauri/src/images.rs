@@ -313,7 +313,8 @@ pub fn image_nearby(path: String) -> Vec<String> {
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Probe {
-    /// "image", "file", "folder" or "url" (a web address: /open tries it as an image first).
+    /// "image", "text" (for the terminal's editor), "file", "folder" or "url"
+    /// (a web address: /open tries it as an image first).
     pub kind: &'static str,
     /// The file's canonical path, or the URL.
     pub path: String,
@@ -335,15 +336,28 @@ pub fn probe(source: &str, cwd: Option<&str>) -> Result<Probe, String> {
     }
     // Enough to tell (an SVG's root element comes within its first 64 KB);
     // an image too big to preview opens in its app like any file.
-    let mime = if meta.len() <= IMAGE_LIMIT {
-        use std::io::Read;
-        let mut head = Vec::with_capacity(64 * 1024);
-        std::fs::File::open(&canon).and_then(|f| f.take(64 * 1024).read_to_end(&mut head)).map_err(|e| format!("{shown}: {e}"))?;
-        sniff(&head)
-    } else {
-        None
-    };
-    Ok(Probe { kind: if mime.is_some() { "image" } else { "file" }, path: shown, mime })
+    use std::io::Read;
+    let mut head = Vec::with_capacity(64 * 1024);
+    std::fs::File::open(&canon).and_then(|f| f.take(64 * 1024).read_to_end(&mut head)).map_err(|e| format!("{shown}: {e}"))?;
+    let mime = if meta.len() <= IMAGE_LIMIT { sniff(&head) } else { None };
+    let kind = if mime.is_some() { "image" } else if is_text(&head) { "text" } else { "file" };
+    Ok(Probe { kind, path: shown, mime })
+}
+
+/// Text, as far as a file's first bytes tell: UTF-16 with its byte order
+/// mark, or no NUL bytes and valid UTF-8 (a character cut off at the end of
+/// what was read aside). An empty file is text too.
+pub fn is_text(head: &[u8]) -> bool {
+    if head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {
+        return true;
+    }
+    if head.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(head) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none() && head.len() - e.valid_up_to() < 4,
+    }
 }
 
 /// A file name for a downloaded image: no folders, nothing hidden, and the
@@ -498,11 +512,24 @@ mod tests {
         assert_eq!((p.kind, p.mime), ("image", Some("image/png")));
         assert!(p.path.ends_with("/dot.png") && p.path.starts_with('/'));
         assert_eq!(probe("tall.svg", Some(&dir)).unwrap().mime, Some("image/svg+xml"));
-        assert_eq!(probe("pic.jpg.txt", Some(&dir)).unwrap().kind, "file");
+        assert_eq!(probe("pic.jpg.txt", Some(&dir)).unwrap().kind, "text");
+        std::fs::write(d.join("blob.bin"), [0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0]).unwrap();
+        assert_eq!(probe("blob.bin", Some(&dir)).unwrap().kind, "file");
         assert_eq!(probe("sub", Some(&dir)).unwrap().kind, "folder");
         assert!(probe("gone.png", Some(&dir)).unwrap_err().contains("isn't there"));
         let u = probe(" https://example.com/a.png ", None).unwrap();
         assert_eq!((u.kind, u.path.as_str()), ("url", "https://example.com/a.png"));
+    }
+
+    #[test]
+    fn knows_text() {
+        assert!(is_text(b"fn main() {}\n") && is_text(b"") && is_text("Grüße, çok güzel\n".as_bytes()));
+        // A character cut off where the read stopped is still text.
+        assert!(is_text(&"ü".as_bytes()[..1]));
+        assert!(is_text(&[0xFF, 0xFE, b'h', 0, b'i', 0]), "UTF-16 with its BOM");
+        assert!(!is_text(b"\x7fELF\x02\x01\x01\0"), "a program");
+        assert!(!is_text(b"%PDF-1.7\n\xe2\xe3\xcf\xd3\n"), "a PDF's binary marker");
+        assert!(!is_text(&[0xC3, 0x28, b'a', b'b']), "not UTF-8");
     }
 
     #[test]

@@ -1046,7 +1046,7 @@ function helpHtml(S) {
     row("/clear", tx("clear the screen ({key})", { key: kl("clear") })),
     row("/session", tx("open this tab's folder: its conversation, files, scripts and command log")),
     row("/plugins", tx("the plugins installed and their commands (Settings › Plugins adds more)")),
-    row("/open <file | URL>", tx("an image: a preview here (click it to see it bigger); anything else opens in its app")),
+    row("/open <file | URL>", tx("an image: a preview here (click it to see it bigger); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app")),
     ...(pluginHost.commands.size ? ["", head(tx("Plugins")), ...pluginHelpRows(row)] : []),
     "", head(tx("Shell")),
     row("/cd <dir>", tx("change folder; the agent follows with a new conversation")),
@@ -1841,7 +1841,7 @@ function slashSpecs(S) {
     { cmd: "/session", desc: tx("open this tab's folder: conversation, files, scripts") },
     { cmd: "/plugins", desc: tx("the plugins installed and their commands") },
     { cmd: "/cd", usage: "<dir>", desc: tx("change folder (the agent follows)"), dirs: true },
-    { cmd: "/open", usage: "<file | URL>", desc: tx("preview an image here, or open a file in its app"), files: true },
+    { cmd: "/open", usage: "<file | URL>", desc: tx("preview an image, edit a text file, or open a file in its app"), files: true },
     ...[...pluginHost.commands.entries()].map(([n, c]) => ({ cmd: `/${n}`, usage: c.usage, desc: c.description || tx("from {name}", { name: pluginHost.plugins.get(c.id)?.manifest.name ?? c.id }),
       args: () => (c.usage ? { free: c.usage } : {}) })),
   ];
@@ -2568,7 +2568,9 @@ listen("tauri://drag-drop", async (e) => {
 // preview in the transcript. A click on it shows it in a plugin tab that
 // shows images (paw.tab's `files`: the Image Viewer's), else in the
 // desktop's image app. Anything else opens in its app; a URL that isn't an
-// image, in the browser.
+// image, in the browser. A text file opens in the terminal's editor: the
+// tab's shell runs $VISUAL (else $EDITOR, else vi) in the terminal view (in
+// a new tab when this one's shell is busy or it's a plugin's tab).
 
 const PREVIEW_MAX = 640; // px: the long side of a preview's picture
 
@@ -2600,6 +2602,8 @@ async function previewOf(mime, bytes) {
 async function openCommand(S, source) {
   let p;
   try { p = await invoke("open_probe", { source, cwd: S.cwd }); } catch (e) { sys(S, `✗ ${e}`); return; }
+  // Text: the editor, in this tab's terminal.
+  if (p.kind === "text") return editInTerminal(S, p.path);
   if (p.kind === "file" || p.kind === "folder") {
     try {
       await invoke("open_path", { path: p.path, cwd: null });
@@ -4290,12 +4294,17 @@ async function attachSpec(spec) {
  *  focused tab's terminal; in a new tab there when that shell is busy. */
 async function openSpec(spec) {
   if (spec.missing) return specsMsg(tx("{path} isn't there any more.", { path: tildify(spec.path) }), true);
-  let S = focusedS();
-  if (!S || S.shellBusy || S.raw) S = await newSession(undefined, S ? { cwd: S.cwd } : {});
-  if (!S) return;
   specsMsg("");
+  await editInTerminal(focusedS(), spec.path);
+}
+
+/** A file in the terminal's editor ($VISUAL, else $EDITOR, else vi), in the
+ *  tab's terminal; in a new tab there when its shell is busy. */
+async function editInTerminal(S, file) {
+  if (!S || S.shellBusy || S.raw || S.plugin) S = await newSession(undefined, S ? { cwd: S.cwd } : {});
+  if (!S) return;
   // eval: so an editor with arguments ("code --wait") works in zsh as in bash.
-  const path = shq(spec.path).replace(/[$`"\\]/g, "\\$&");
+  const path = shq(file).replace(/[$`"\\]/g, "\\$&");
   await runShell(S, `eval "\${VISUAL:-\${EDITOR:-vi}} ${path}"`, { raw: true });
 }
 

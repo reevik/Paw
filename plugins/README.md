@@ -168,7 +168,9 @@ await paw.openTab("viewer", { split: "right" }); // or "down": in a pane beside 
 
 // Images (needs "images"): a path (~, relative to the tab's folder, file://)
 // or an http(s) URL. Paw reads or downloads it, refuses anything whose bytes
-// aren't an image (up to 50 MB), and decodes it in the window.
+// aren't an image (up to 50 MB), and decodes it in the window. Images from
+// the web are kept in memory for 10 minutes, so loading one again (its
+// thumbnail, then the image) doesn't download it again.
 const img = await paw.images.load("~/Pictures/cat.webp", { tab });
 // { name, path | url, mime, size, modified, width, height, bitmap, bytes }
 // bitmap: an ImageBitmap to draw at width × height (an SVG's is drawn sharper,

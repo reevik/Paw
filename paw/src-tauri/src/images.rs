@@ -190,6 +190,61 @@ fn url_name(url: &reqwest::Url) -> String {
 
 /// An image on the web. Only http(s); the answer must be an image by its bytes.
 pub async fn load_url(source: &str) -> Result<(ImageInfo, Vec<u8>), String> {
+    let key = source.trim().to_string();
+    if let Some(hit) = url_cache::get(&key) {
+        return Ok(hit);
+    }
+    let (info, bytes) = fetch_url(source).await?;
+    url_cache::put(key, &info, &bytes);
+    Ok((info, bytes))
+}
+
+/// Images downloaded lately, kept in memory a while: a gallery's thumbnail
+/// and then the picture itself, or a tab shown again, download once.
+mod url_cache {
+    use super::ImageInfo;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    const KEEP: Duration = Duration::from_secs(10 * 60);
+    const BUDGET: usize = 160 * 1024 * 1024;
+
+    pub(super) type Entry = (String, Instant, ImageInfo, Arc<Vec<u8>>);
+    static CACHE: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
+
+    pub fn get(url: &str) -> Option<(ImageInfo, Vec<u8>)> {
+        get_in(&mut *CACHE.lock().ok()?, url)
+    }
+
+    pub fn put(url: String, info: &ImageInfo, bytes: &[u8]) {
+        if let Ok(mut c) = CACHE.lock() {
+            put_in(&mut c, url, info, bytes, BUDGET);
+        }
+    }
+
+    pub(super) fn get_in(c: &mut VecDeque<Entry>, url: &str) -> Option<(ImageInfo, Vec<u8>)> {
+        c.retain(|e| e.1.elapsed() < KEEP);
+        let i = c.iter().position(|e| e.0 == url)?;
+        let e = c.remove(i)?;
+        let out = (e.2.clone(), e.3.to_vec());
+        c.push_back(e); // the most recently used last
+        Some(out)
+    }
+
+    pub(super) fn put_in(c: &mut VecDeque<Entry>, url: String, info: &ImageInfo, bytes: &[u8], budget: usize) {
+        c.retain(|e| e.0 != url && e.1.elapsed() < KEEP);
+        c.push_back((url, Instant::now(), info.clone(), Arc::new(bytes.to_vec())));
+        let mut total: usize = c.iter().map(|e| e.3.len()).sum();
+        while total > budget && c.len() > 1 {
+            if let Some(e) = c.pop_front() {
+                total -= e.3.len();
+            }
+        }
+    }
+}
+
+async fn fetch_url(source: &str) -> Result<(ImageInfo, Vec<u8>), String> {
     let url = reqwest::Url::parse(source.trim()).map_err(|e| format!("“{source}” isn't a valid URL: {e}"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Only http and https URLs can be opened".into());
@@ -291,7 +346,7 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
             (None, _) => return Ordering::Less,
             (_, None) => return Ordering::Greater,
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let mut take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
                     let mut s = String::new();
                     while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
                         s.push(c);
@@ -717,6 +772,22 @@ mod tests {
         assert!(load_url(&format!("{base}/page")).await.unwrap_err().contains("text/html"));
         assert!(load_url(&format!("{base}/fake.png")).await.unwrap_err().contains("isn't an image"));
         assert!(load_url(&format!("{base}/missing.png")).await.unwrap_err().contains("404"));
+    }
+
+    #[test]
+    fn keeps_recent_downloads_within_a_budget() {
+        use url_cache::{get_in, put_in};
+        let info = |n: &str| ImageInfo { name: n.into(), path: None, url: None, mime: "image/png", size: 10, modified: None };
+        let mut c = std::collections::VecDeque::new();
+        put_in(&mut c, "a".into(), &info("a"), &[1; 10], 25);
+        put_in(&mut c, "b".into(), &info("b"), &[2; 10], 25);
+        assert_eq!(get_in(&mut c, "a").unwrap().1, vec![1; 10]); // a: used last now
+        put_in(&mut c, "c".into(), &info("c"), &[3; 10], 25);
+        assert!(get_in(&mut c, "b").is_none(), "the least recently used went");
+        assert_eq!(get_in(&mut c, "a").unwrap().0.name, "a");
+        assert_eq!(get_in(&mut c, "c").unwrap().1, vec![3; 10]);
+        put_in(&mut c, "a".into(), &info("a2"), &[4; 10], 25);
+        assert_eq!((c.len(), get_in(&mut c, "a").unwrap().0.name.as_str()), (2, "a2"), "put again: replaced");
     }
 
     #[tokio::test]

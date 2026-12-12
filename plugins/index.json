@@ -61,7 +61,7 @@
       "id": "image-viewer",
       "name": "Image Viewer",
       "version": "1.1.0",
-      "description": "Images from disk or the web in a tab of their own, or beside another tab in a split: /image <path or URL>, a dropped file, Open…, or a click on the preview /open shows. A folder's images as a gallery with /gallery. JPEG, PNG, GIF (animated), WebP, SVG and more; fit, 100 %, zoom and pan, and the folder's other images with ← and →.",
+      "description": "Images from disk or the web in a tab of their own, or beside another tab in a split: /image <path or URL>, a dropped file, Open…, or a click on the preview /open shows. Galleries with /gallery: a folder's images, or any list of paths and URLs. JPEG, PNG, GIF (animated), WebP, SVG and more; fit, 100 %, zoom and pan, and the folder's other images with ← and →.",
       "author": "Erhan Bağdemir",
       "license": "MIT",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/image-viewer",

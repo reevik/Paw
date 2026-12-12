@@ -7,6 +7,7 @@
 //   /image                         pick a file
 //   /gallery [folder]              a folder's images as a grid (the tab's
 //                                  folder when none is given; --right, --below)
+//   /gallery <image> <image> …     those images (paths or URLs) as a grid
 //
 // In the tab: type a path or URL in the prompt, drop a file, or click Open…
 // Clicking the preview Paw's own /open shows of an image shows it here too,
@@ -18,7 +19,8 @@
 //
 // In the gallery: click a picture (or pick one with the arrow keys and press
 // Return) to see it; + / −, ⌘+ / ⌘−, a pinch or ⌘-scroll make the pictures
-// bigger or smaller. A folder typed or dropped in the tab opens as a gallery.
+// bigger or smaller. A folder typed or dropped in the tab opens as a gallery,
+// and so do several files dropped at once, or several URLs typed.
 //
 // Paw reads the files and downloads the images (the "images" permission)
 // and only hands over images; this plugin never touches the network itself.
@@ -52,8 +54,9 @@ const T = {
     "{n} images": "{n} Bilder",
     "1 image": "1 Bild",
     "No images in {folder}": "Keine Bilder in {folder}",
-    "Show a folder's images as a gallery (the tab's folder when none is given; --right or --below: beside this tab)": "Die Bilder eines Ordners als Galerie zeigen (ohne Angabe der Ordner des Tabs; --right oder --below: neben diesem Tab)",
-    "[--right | --below] [folder]": "[--right | --below] [Ordner]",
+    "A gallery: a folder's images (the tab's folder when none is given), or the images, paths or URLs, given (--right or --below: beside this tab)": "Eine Galerie: die Bilder eines Ordners (ohne Angabe der Ordner des Tabs) oder die angegebenen Bilder, Pfade oder URLs (--right oder --below: neben diesem Tab)",
+    "[--right | --below] [folder | image…]": "[--right | --below] [Ordner | Bild…]",
+    "Back to the gallery (G)": "Zurück zur Galerie (G)",
   },
   tr: {
     "Image Viewer": "Görsel Görüntüleyici",
@@ -81,8 +84,9 @@ const T = {
     "{n} images": "{n} görsel",
     "1 image": "1 görsel",
     "No images in {folder}": "{folder} içinde görsel yok",
-    "Show a folder's images as a gallery (the tab's folder when none is given; --right or --below: beside this tab)": "Bir klasördeki görselleri galeri olarak göster (verilmezse sekmenin klasörü; --right ya da --below: bu sekmenin yanında)",
-    "[--right | --below] [folder]": "[--right | --below] [klasör]",
+    "A gallery: a folder's images (the tab's folder when none is given), or the images, paths or URLs, given (--right or --below: beside this tab)": "Bir galeri: bir klasörün görselleri (verilmezse sekmenin klasörü) ya da verilen görseller, yollar veya URL'ler (--right ya da --below: bu sekmenin yanında)",
+    "[--right | --below] [folder | image…]": "[--right | --below] [klasör | görsel…]",
+    "Back to the gallery (G)": "Galeriye dön (G)",
   },
 };
 const t = (text, vars) => {
@@ -223,8 +227,8 @@ class Viewer {
     this.resize(ctx);
     ctx.on("resize", (s) => this.resize(s));
     ctx.on("visible", (shown) => { this.shown = shown; if (shown) this.play(); });
-    ctx.on("input", ({ text, paths }) => this.open(paths && paths[0] ? paths[0] : text));
-    ctx.on("drop", ({ paths }) => paths && paths[0] && this.open(paths[0]));
+    ctx.on("input", ({ text, paths }) => this.openAll(paths && paths.length ? paths : urlsIn(text) || [text]));
+    ctx.on("drop", ({ paths }) => paths && paths.length && this.openAll(paths));
     ctx.on("open", ({ source }) => this.open(source)); // a preview clicked in Paw (/open)
     ctx.on("action", ({ id }) => this.act(id));
     ctx.on("zoom", ({ dir }) => this.act(dir > 0 ? "in" : dir < 0 ? "out" : "fit"));
@@ -236,9 +240,20 @@ class Viewer {
     ctx.setPlaceholder(t("Path or URL of an image, or a folder… (or drop one here)"));
     viewers.set(ctx.tab, this);
     const state = ctx.state || {};
-    if (state.source) this.open(state.source);
+    if (Array.isArray(state.list) && state.list.length) {
+      // A gallery of a list: back as it was, the image it showed too.
+      this.gallery = new Gallery(this, fromList(state.list));
+      if (state.source) this.open(state.source); else this.showSet(this.gallery.set);
+    } else if (state.source) this.open(state.source);
     else if (state.folder) this.openFolder(state.folder);
     else { ctx.setTitle(t("Image Viewer")); this.chrome(); this.draw(); }
+  }
+
+  /** One source: shown; several: a gallery of them. */
+  openAll(sources) {
+    sources = sources.map((x) => String(x || "").trim()).filter(Boolean);
+    if (sources.length > 1) return this.showSet(fromList(sources));
+    if (sources.length) this.open(sources[0]);
   }
 
   /** In the gallery: it gets the events. */
@@ -280,7 +295,7 @@ class Viewer {
       if (!/^https?:/i.test(source)) {
         const f = await paw.images.folder(source, { tab: this.ctx.tab }).catch(() => null);
         if (seq !== this.seq) return;
-        if (f) { this.loading = ""; return this.showFolder(f); }
+        if (f) { this.loading = ""; return this.showSet(fromFolder(f)); }
       }
       this.release();
       this.list = null;
@@ -298,14 +313,25 @@ class Viewer {
     this.fit = true;
     this.fitIn();
     this.ctx.setTitle(img.name);
-    // Its gallery stays, for G and Esc, while it's of this image's folder.
-    if (this.gallery && !(img.path && dirname(img.path) === this.gallery.folder.path)) { this.gallery.release(); this.gallery = null; }
-    this.ctx.setState({ source: img.path || img.url });
+    this.source = source;
+    // Its gallery stays, for G and Esc, while the image is one of it.
+    const gal = this.gallery;
+    const inList = gal && !gal.set.folder && gal.index(source) >= 0;
+    if (gal && !inList && !(img.path && gal.set.folder && dirname(img.path) === gal.set.folder)) { gal.release(); this.gallery = null; }
+    this.ctx.setState(inList ? { source, list: gal.set.images.map((im) => im.source) } : { source: img.path || img.url });
     if (img.mime === "image/gif") this.animate(img, seq);
     img.bytes = null;
+    // ← and →: the gallery's list, else the other images in its folder.
+    if (inList) {
+      this.list = gal.n > 1 ? gal.set.images.map((im) => im.source) : null;
+      this.index = gal.index(source);
+      gal.sel = Math.max(0, this.index);
+      this.chrome();
+      this.draw();
+      return;
+    }
     this.chrome();
     this.draw();
-    // The other images in its folder, for ← and →.
     if (img.path) {
       const list = await paw.images.nearby(img.path).catch(() => []);
       if (seq !== this.seq) return;
@@ -335,34 +361,40 @@ class Viewer {
     }
     if (seq !== this.seq) return;
     this.loading = "";
-    this.showFolder(f, select);
+    this.showSet(fromFolder(f), select);
   }
 
-  showFolder(f, select) {
+  /** A gallery's pictures (fromFolder or fromList); `select`: the one to start at. */
+  showSet(set, select) {
     ++this.seq;
     this.release();
     this.error = "";
-    if (!this.gallery || this.gallery.folder.path !== f.path) {
+    this.loading = "";
+    if (!this.gallery || this.gallery.set.key !== set.key) {
       if (this.gallery) this.gallery.release();
-      this.gallery = new Gallery(this, f);
-    } else this.gallery.folder = f;
+      this.gallery = new Gallery(this, set);
+    } else if (set.folder) this.gallery.update(set); // a folder listed again
     const g = this.gallery;
     g.on = true;
-    const i = select ? f.images.findIndex((im) => im.path === select) : -1;
+    const i = select ? g.index(select) : -1;
     if (i >= 0) g.sel = i;
     g.layout();
     g.reveal(g.sel, true);
-    this.ctx.setTitle(f.name);
-    this.ctx.setState({ folder: f.path });
+    this.ctx.setTitle(g.set.name);
+    this.ctx.setState(g.set.folder ? { folder: g.set.folder } : { list: g.set.images.map((im) => im.source) });
     this.chrome();
     this.draw();
   }
 
-  /** From an image to its folder's gallery (G, Esc, the Gallery button). */
+  /** From an image to its gallery (G, Esc, the Gallery button): the one it
+   *  came from, else its folder's. */
   toGallery() {
     if (this.g2) return;
     const path = this.img && this.img.path;
-    if (this.gallery && (!path || dirname(path) === this.gallery.folder.path)) return this.showFolder(this.gallery.folder, path);
+    const gal = this.gallery;
+    if (gal && (!gal.set.folder || !path || dirname(path) === gal.set.folder)) {
+      return this.showSet(gal.set, gal.set.folder ? path : this.source);
+    }
     if (path) this.openFolder(dirname(path), path);
   }
 
@@ -514,7 +546,8 @@ class Viewer {
       this.ctx.setStatus(parts.join(" · "));
     } else if (!this.loading) this.ctx.setStatus("");
     const actions = [{ id: "open", label: t("Open…"), title: t("Open an image file (O)") }];
-    if ((img && img.path) || this.gallery) actions.push({ id: "gallery", label: t("Gallery"), title: t("All the images in this folder (G)") });
+    if (this.gallery && !this.gallery.set.folder) actions.push({ id: "gallery", label: t("Gallery"), title: t("Back to the gallery (G)") });
+    else if ((img && img.path) || this.gallery) actions.push({ id: "gallery", label: t("Gallery"), title: t("All the images in this folder (G)") });
     if (this.list) actions.push({ id: "prev", label: "‹", title: t("Previous image in the folder (←)") }, { id: "next", label: "›", title: t("Next image in the folder (→)") });
     if (img) {
       const actual = !this.fit && Math.abs(this.s - 1) < 1e-6;
@@ -588,6 +621,29 @@ class Viewer {
 }
 
 const dirname = (p) => p.replace(/\/[^/]*$/, "") || "/";
+const isUrl = (x) => /^https?:\/\//i.test(x);
+/** What a gallery shows a source as: its file name. */
+function nameOf(source) {
+  const s = String(source).replace(/[?#].*$/, "").replace(/\/+$/, "");
+  const last = s.slice(s.lastIndexOf("/") + 1) || s;
+  try { return decodeURIComponent(last); } catch (e) { return last; }
+}
+/** Several URLs in typed text (one per word), or null. */
+function urlsIn(text) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  return words.length > 1 && words.every(isUrl) ? words : null;
+}
+
+// What a gallery shows: { key, name, folder (its path, or null for a list),
+// images: [{ source (a path or URL), name, size? }] }.
+const fromFolder = (f) => ({ key: `folder:${f.path}`, name: f.name, folder: f.path, images: f.images.map((im) => ({ source: im.path, name: im.name, size: im.size })) });
+const MAX_LIST = 1000;
+function fromList(sources) {
+  const seen = new Set();
+  const list = sources.map(String).filter((x) => x && !seen.has(x) && seen.add(x)).slice(0, MAX_LIST);
+  return { key: `list:${list.join("\n")}`, name: list.length === 1 ? t("1 image") : t("{n} images", { n: list.length }), folder: null,
+    images: list.map((x) => ({ source: x, name: nameOf(x) })) };
+}
 
 // ---------- the gallery: a folder's pictures in a grid ----------
 const TILE = { min: 72, max: 400, start: 160, gap: 12, pad: 16, label: 20 };
@@ -595,20 +651,27 @@ const THUMBS_AT_ONCE = 4;
 const THUMBS_KEPT = 400; // bitmaps; the ones furthest from the view go first
 
 class Gallery {
-  constructor(viewer, folder) {
+  constructor(viewer, set) {
     this.v = viewer;
-    this.folder = folder;
+    this.set = set;
     this.on = false;
     this.tile = TILE.start;
     this.sel = 0;
     this.y = 0;               // how far it's scrolled
     this.hover = -1;
-    this.thumbs = new Map();  // path → { bitmap, px } | { failed: true }
-    this.wanted = new Set();  // paths waiting for a thumbnail, or loading
+    this.thumbs = new Map();  // source → { bitmap, px } | { failed: true }
+    this.wanted = new Set();  // sources waiting for a thumbnail, or loading
     this.running = 0;
     this.gen = 0;             // thumbnails asked for before a release are dropped
   }
-  get n() { return this.folder.images.length; }
+  get n() { return this.set.images.length; }
+  /** The folder listed again: its pictures, the selected one kept. */
+  update(set) {
+    const at = this.set.images[this.sel];
+    this.set = set;
+    const i = at ? this.index(at.source) : -1;
+    this.sel = i >= 0 ? i : Math.min(this.sel, Math.max(0, this.n - 1));
+  }
 
   release() {
     this.gen++;
@@ -679,10 +742,10 @@ class Gallery {
     this.draw();
   }
   show(i) {
-    const im = this.folder.images[i];
+    const im = this.set.images[i];
     if (!im) return;
     this.sel = i;
-    this.v.open(im.path);
+    this.v.open(im.source);
   }
   key({ key }) {
     const page = Math.max(1, Math.floor(this.v.h / this.rowH)) * this.cols;
@@ -722,9 +785,9 @@ class Gallery {
 
   // ---------- the head ----------
   chrome() {
-    const im = this.folder.images[this.sel];
+    const im = this.set.images[this.sel];
     const count = this.n === 1 ? t("1 image") : t("{n} images", { n: this.n });
-    this.v.ctx.setStatus(im ? [`${this.sel + 1}/${this.n}`, im.name, fmtSize(im.size)].join(" · ") : count);
+    this.v.ctx.setStatus(im ? [`${this.sel + 1}/${this.n}`, im.name, im.size != null ? fmtSize(im.size) : ""].filter(Boolean).join(" · ") : count);
     this.v.ctx.setActions([
       { id: "open", label: t("Open…"), title: t("Open an image file (O)") },
       { id: "out", label: "−", title: t("Smaller pictures (−)"), disabled: this.tile <= TILE.min },
@@ -742,7 +805,7 @@ class Gallery {
       g.fillStyle = theme.dim || "#8b8f98";
       g.textAlign = "center";
       g.textBaseline = "middle";
-      g.fillText(t("No images in {folder}", { folder: this.folder.name }), w / 2, h / 2);
+      g.fillText(t("No images in {folder}", { folder: this.set.name }), w / 2, h / 2);
       return;
     }
     const first = Math.max(0, Math.floor((this.y - TILE.pad) / this.rowH) * this.cols);
@@ -753,14 +816,14 @@ class Gallery {
     g.textAlign = "center";
     g.textBaseline = "middle";
     for (let i = first; i <= last; i++) {
-      const im = this.folder.images[i];
+      const im = this.set.images[i];
       const { x, y } = this.cell(i);
       const ts = this.tile;
       // The tile.
       g.fillStyle = theme.dark ? "rgba(255,255,255,0.045)" : "rgba(0,0,0,0.04)";
       roundRect(g, x, y, ts, ts, 8);
       g.fill();
-      const th = this.thumbs.get(im.path);
+      const th = this.thumbs.get(im.source);
       if (th && th.bitmap) {
         const k = Math.min((ts - 8) / th.bitmap.width, (ts - 8) / th.bitmap.height, th.scale);
         const dw = th.bitmap.width * k, dh = th.bitmap.height * k;
@@ -776,7 +839,7 @@ class Gallery {
         g.fillStyle = dim;
         g.fillText(th && th.failed ? "⚠︎" : "…", x + ts / 2, y + ts / 2);
       }
-      if (!th || (th.bitmap && th.px < px * 0.75 && th.px < th.max)) this.want(im.path);
+      if (!th || (th.bitmap && th.px < px * 0.75 && th.px < th.max)) this.want(im.source);
       // The selected one, and the one under the pointer.
       if (i === this.sel || i === this.hover) {
         g.save();
@@ -810,7 +873,7 @@ class Gallery {
       const [a, b] = this.view;
       let path = null;
       for (let i = a; i <= b && !path; i++) {
-        const p = this.folder.images[i].path;
+        const p = this.set.images[i].source;
         if (this.wanted.has(p) && !(this.thumbs.get(p) || {}).loading) path = p;
       }
       if (!path) break;
@@ -822,6 +885,9 @@ class Gallery {
       paw.images.load(path, { tab: this.v.ctx.tab, thumb: want })
         .then((img) => {
           if (gen !== this.gen) { img.bitmap.close(); return; }
+          // What a list's picture is, now that it's known.
+          const im = this.set.images[this.index(path)];
+          if (im && im.size == null) { im.size = img.size; if (img.url) im.name = img.name; if (im === this.set.images[this.sel]) this.chrome(); }
           const prev = this.thumbs.get(path);
           if (prev && prev.bitmap) prev.bitmap.close();
           // scale: an SVG drawn bigger than its size isn't shown bigger than it.
@@ -843,7 +909,7 @@ class Gallery {
     }
   }
   index(path) {
-    this.byPath = this.byPath && this.byPath.images === this.folder.images ? this.byPath : { images: this.folder.images, map: new Map(this.folder.images.map((im, i) => [im.path, i])) };
+    this.byPath = this.byPath && this.byPath.images === this.set.images ? this.byPath : { images: this.set.images, map: new Map(this.set.images.map((im, i) => [im.source, i])) };
     const i = this.byPath.map.get(path);
     return i == null ? -1 : i;
   }
@@ -927,13 +993,42 @@ paw.command("image", { description: t("Show an image from disk or the web, in a 
   return "";
 });
 
-paw.command("gallery", { description: t("Show a folder's images as a gallery (the tab's folder when none is given; --right or --below: beside this tab)"), usage: t("[--right | --below] [folder]") }, async (args, tab) => {
+/** A command line's words: quotes and backslashes as a shell has them. */
+function splitArgs(line) {
+  const out = [];
+  let cur = null, q = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) {
+      if (c === q) q = null;
+      else if (c === "\\" && q === '"' && i + 1 < line.length) cur += line[++i];
+      else cur += c;
+    } else if (c === "'" || c === '"') { q = c; cur = cur || ""; }
+    else if (c === "\\" && i + 1 < line.length) cur = (cur || "") + line[++i];
+    else if (/\s/.test(c)) { if (cur != null) out.push(cur); cur = null; }
+    else cur = (cur || "") + c;
+  }
+  if (cur != null) out.push(cur);
+  return out;
+}
+
+paw.command("gallery", { description: t("A gallery: a folder's images (the tab's folder when none is given), or the images, paths or URLs, given (--right or --below: beside this tab)"), usage: t("[--right | --below] [folder | image…]") }, async (args, tab) => {
   const { split, rest } = splitFlag(args);
-  const f = await paw.images.folder(rest || ".", { tab });
-  if (!f.images.length) return t("No images in {folder}", { folder: f.path });
+  const words = splitArgs(rest);
+  let set;
+  if (words.length <= 1 && !isUrl(words[0] || "")) {
+    const f = await paw.images.folder(words[0] || ".", { tab });
+    if (!f.images.length) return t("No images in {folder}", { folder: f.path });
+    set = fromFolder(f);
+  } else {
+    // The images given; a relative path is the calling tab's folder's (the gallery's tab may have another).
+    const cwd = tab && tab.cwd;
+    set = fromList(words.map((w) => (isUrl(w) || /^(\/|~|file:)/.test(w) || !cwd ? w : `${cwd.replace(/\/+$/, "")}/${w}`)));
+  }
   // In a viewer's own tab: show it there.
   const here = tab && viewers.get(tab.id);
-  if (here && !split) { here.showFolder(f); return ""; }
-  await paw.openTab(KEY, { state: { folder: f.path }, title: f.name, split });
+  if (here && !split) { here.showSet(set); return ""; }
+  const state = set.folder ? { folder: set.folder } : { list: set.images.map((im) => im.source) };
+  await paw.openTab(KEY, { state, title: set.name, split });
   return "";
 });

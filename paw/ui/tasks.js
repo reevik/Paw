@@ -581,6 +581,8 @@ function renderTaskView() {
   const S = curS();
   // A plugin's tab shows only the plugin (plugins.js), over the whole pane.
   host.closest(".pane")?.classList.toggle("plugin-tab", !!S?.plugin);
+  // One without a prompt of its own (paw.tab's prompt: false): no prompt line.
+  host.closest(".pane")?.classList.toggle("no-prompt", !!S?.plugin && pluginTabView(S)?.prompt === false);
   if (S?.plugin) { renderTaskLower(S); return renderPluginTab(S, host); }
   // A factory tab has its own board (factories.js).
   if (S?.factory) { renderTaskLower(S); return renderFactoryView(S, host); }

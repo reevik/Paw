@@ -169,11 +169,12 @@ const PLUGIN_BOOTSTRAP = String.raw`
      *  one shows it on the right in a tab like this: one on screen hears
      *  "open" { source, mime }, a new one starts with state { source }),
      *  folders (true: /open of a folder shows it the same way, with "open"
-     *  { folder } or state { folder }; needs "files") }. */
+     *  { folder } or state { folder }; needs "files"), prompt (false: the tab
+     *  has no prompt line; what it shows comes from /open, drops and clicks) }. */
     tab(name, opts, handler) {
       if (typeof opts === "function") { handler = opts; opts = {}; }
       tabViews.set(name, handler);
-      post({ type: "tabview", name, label: (opts && opts.label) || name, placeholder: (opts && opts.placeholder) || "", menu: !(opts && opts.menu === false), files: (opts && opts.files) || [], folders: !!(opts && opts.folders) });
+      post({ type: "tabview", name, label: (opts && opts.label) || name, placeholder: (opts && opts.placeholder) || "", menu: !(opts && opts.menu === false), files: (opts && opts.files) || [], folders: !!(opts && opts.folders), prompt: !(opts && opts.prompt === false) });
     },
     /** Open one of its tabs (needs "tabs"); resolves to the tab's id.
      *  opts: { state, title, split: "right" | "down", background }. */
@@ -210,10 +211,11 @@ const PLUGIN_BOOTSTRAP = String.raw`
        *  path, kind ("folder" | "file"), size, modified (ms), image, hidden, link }] },
        *  folders first, by name (b2 before b10). opts.hidden: dot files too. */
       list(path, opts) { return call({ type: "files-list", path: String(path), tab: tabId(opts && opts.tab), hidden: !!(opts && opts.hidden) }); },
-      /** Open a file outside the plugin, as /open would: a text file in the
-       *  terminal's editor (in a tab of its own), anything else (a folder too)
-       *  in the desktop's app for it. Resolves to what it was: "text", "image",
-       *  "file" or "folder". */
+      /** Open a file (or an image's URL) as /open does, from the plugin's
+       *  tab: a text file in the terminal's editor, in a tab of its own; an
+       *  image in the plugin tab that shows images (its files), beside this
+       *  one; anything else (a folder too) in the desktop's app for it.
+       *  Resolves to what it was: "text", "image", "file", "folder" or "url". */
       open(path, opts) { return call({ type: "files-open", path: String(path), tab: tabId(opts && opts.tab) }); },
     }),
     /** The plugin's own storage, kept between launches. */
@@ -384,7 +386,7 @@ async function pluginMessage(entry, m) {
       const files = (Array.isArray(m.files) ? m.files : []).map(String).filter((f) => /^[a-z]+\/([a-z0-9.+-]+|\*)$/.test(f)).slice(0, 20);
       // Folders: only with "files", which lists them.
       const folders = !!m.folders && entry.perms.has("files");
-      pluginHost.tabViews.set(`${id}/${name}`, { id, name, label: String(m.label ?? name).slice(0, 32), placeholder: String(m.placeholder ?? "").slice(0, 120), menu: m.menu !== false, files, folders });
+      pluginHost.tabViews.set(`${id}/${name}`, { id, name, label: String(m.label ?? name).slice(0, 32), placeholder: String(m.placeholder ?? "").slice(0, 120), menu: m.menu !== false, files, folders, prompt: m.prompt !== false });
       // Its tabs (restored, or open while it restarted) can show it now.
       for (const P of panes.values()) withPane(P, renderTaskView);
       return;
@@ -455,8 +457,11 @@ async function pluginMessage(entry, m) {
       const S = tabByPluginId(m.tab);
       try {
         const p = await invoke("open_probe", { source: String(m.path ?? ""), cwd: S?.cwd ?? null });
-        if (p.kind === "url") throw new Error("Not a file");
-        if (p.kind === "text" && S) editInTerminal(S, p.path);
+        const viewer = p.kind === "image" ? pluginTabForFile(p.mime) : p.kind === "url" ? pluginTabForFile("image/*") : null;
+        if (viewer && S) await showInPlugin(S, viewer, { source: p.path, ...(p.mime ? { mime: p.mime } : {}) }, p.path.replace(/[?#].*$/, "").split("/").filter(Boolean).pop() || p.path);
+        else if (p.kind === "url") await invoke("open_url", { url: p.path });
+        else if (p.kind === "image") await invoke("open_image_externally", { source: p.path, cwd: null });
+        else if (p.kind === "text" && S) editInTerminal(S, p.path);
         else await invoke("open_path", { path: p.path, cwd: null });
         reply(entry, m.req, p.kind);
       } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }

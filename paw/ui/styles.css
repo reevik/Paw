@@ -1549,6 +1549,8 @@ body.fa-dragging, body.fa-dragging * { cursor: grabbing !important; user-select:
 .img-cap { font-size: 11.5px; line-height: 1.4; padding: 0 2px; overflow-wrap: anywhere; }
 .img-name { font-weight: 600; }
 .img-preview.gone { cursor: default; opacity: .6; }
+/* A plugin tab without a prompt (paw.tab's prompt: false). */
+.pane.no-prompt .prompt-line { display: none; }
 /* Shown in the File Browser too: a small picture beside its name. */
 .img-preview.small { flex-direction: row; align-items: center; gap: 9px; padding: 4px 10px 4px 4px; }
 .img-preview.small .img-frame { min-width: 32px; min-height: 32px; }

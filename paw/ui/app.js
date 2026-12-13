@@ -2608,11 +2608,11 @@ async function previewOf(mime, bytes) {
 }
 
 async function openCommand(S, source) {
-  // Several web addresses: the images plugin shows them together; without
-  // one, a preview of each.
+  // Several web addresses: the plugin that browses shows them together;
+  // without one, a preview of each.
   const urls = source.split(/\s+/);
   if (urls.length > 1 && urls.every((u) => /^https?:\/\//i.test(u))) {
-    const v = pluginTabForFile("image/*");
+    const v = pluginTabForFolder();
     if (!v) { for (const u of urls) await openCommand(S, u); return; }
     return showInPlugin(S, v, { list: urls }, tx("{n} images", { n: urls.length }));
   }
@@ -4408,12 +4408,6 @@ async function openSpec(spec) {
 /** A file in the terminal's editor ($VISUAL, else $EDITOR, else vi), in the
  *  tab's terminal; in a new tab there when its shell is busy. */
 async function editInTerminal(S, file) {
-  // From a plugin's tab (the File Browser): not in its pane, but in the pane
-  // of a terminal beside it, if there is one.
-  if (S?.plugin) {
-    const other = [...panes.values()].find((P) => P.sid != null && P.sid !== S.sid && !sessions.get(P.sid)?.plugin);
-    if (other) { focusPane(other, false); S = sessions.get(other.sid); }
-  }
   if (!S || S.shellBusy || S.raw || S.plugin) {
     // A tab just for the editor: when it exits, the tab it covered comes back
     // and this one goes.
@@ -6104,6 +6098,8 @@ function focusPane(P, focusInput = true) {
   if (S) S.unread = 0;
   if (focusInput) {
     if (S?.raw && S.term) S.term.term.focus();
+    // A plugin tab without a prompt: its canvas takes the keys.
+    else if (S?.plugin && pluginTabView(S)?.prompt === false && S.view?.el) S.view.el.querySelector("canvas")?.focus();
     else $("input").focus();
   }
   renderTabs();

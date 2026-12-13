@@ -77,7 +77,7 @@ and Paw refuses anything else.
 | `views` | draw on a plan's board, next to its graph (the view sees that plan) |
 | `tabs` | open tabs of its own (or panes beside a tab, in a split) and draw in them; it hears what's typed in them and the files dropped on them |
 | `images` | open image files from disk and images from the web (Paw reads them and hands over only images) |
-| `files` | list what's in a folder (names, sizes, dates; not the files' contents) and open a file the way `/open` does: text in the terminal's editor, anything else in its app |
+| `files` | list what's in a folder (names, sizes, dates; not the files' contents) and open a file the way `/open` does: text in the terminal's editor, an image in an image tab, anything else in its app |
 
 A catalog entry asking for a permission the Paw reading it doesn't know is
 listed as needing a newer Paw. Paw 1.2.1 and older can't read such a catalog at
@@ -144,11 +144,14 @@ paw.view("graph3d", { label: "3D" }, (ctx) => {
 // files: the kinds of file it shows (MIME types). Paw's /open of such a file
 // shows it on the right, in a split pane with a tab like this: one already
 // on screen gets the "open" event below, one off screen moves into the pane,
-// else a new one starts with state { source } (a path or URL). /open with
-// several image URLs gives { list } instead.
+// else a new one starts with state { source } (a path or URL).
 // folders: true (needs "files"): /open of a folder does the same with
-// { folder } (its path), and so does /open with nothing (the tab's folder).
-paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["image/*"], folders: true }, (ctx) => {
+// { folder } (its path), and so does /open with nothing (the tab's folder);
+// /open with several image URLs gives such a tab { list }.
+// prompt: false: the tab has no prompt line (what it shows comes from /open,
+// clicks and drops; its canvas takes the keys). menu: false keeps it out of
+// the new-tab menu.
+paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["image/*"] }, (ctx) => {
   // ctx.canvas, width, height, dpr, theme as for a view; ctx.tab is the tab's id.
   // ctx.state: what setState kept (it comes back with the tab when Paw starts again).
   ctx.setTitle("photo.png");                 // the tab's name
@@ -194,9 +197,11 @@ const folder = await paw.images.folder("~/Pictures", { tab });
 const dir = await paw.files.list("~/Pictures", { tab, hidden: false });
 // { path, name, parent, truncated, entries: [{ name, path, kind ("folder" |
 //   "file"), size, modified (ms), image (by its extension), hidden, link }] }
-// A file opened outside the plugin, as /open does: a text file in the
-// terminal's editor (in a tab of its own), anything else, a folder too, in
-// its app. Resolves to "text", "image", "file" or "folder".
+// A file (or an image's URL) opened as /open opens it, from the plugin's tab:
+// a text file in the terminal's editor, in a tab of its own (it closes when
+// the editor exits); an image in the plugin tab that shows images (`files`),
+// beside this one; anything else, a folder too, in its app. Resolves to
+// "text", "image", "file", "folder" or "url".
 await paw.files.open(dir.entries[0].path, { tab });
 
 // Paw's language ("en", "de" or "tr"), for a plugin's own texts.

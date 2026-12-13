@@ -1,41 +1,44 @@
-// File Browser: folders and images in a tab of their own, or in a pane beside
-// another tab (a split). Paw's /open hands it what it shows:
+// File Browser: folders in a tab of their own, and images in another, each in
+// a pane beside the tab they were opened from (a split). Paw's /open hands
+// them what they show:
 //
-//   /open                 this tab's folder
+//   /open                 this tab's folder, in the File Browser
 //   /open <folder>        a folder: its files and folders as icons, pictures
 //                         as thumbnails, like Finder
-//   /open <image>         an image (a path or URL): JPEG, PNG, GIF (animated
-//                         too), WebP, SVG, AVIF, BMP, ICO, and on macOS TIFF and HEIC
+//   /open <image>         an image (a path or URL), in the Image tab: JPEG, PNG,
+//                         GIF (animated too), WebP, SVG, AVIF, BMP, ICO, and on
+//                         macOS TIFF and HEIC
 //   /open <URL> <URL> …   web images together, as thumbnails
 //
 // In a folder: click to select, double-click (or Return, or ⌘↓) to open: a
-// folder goes in, an image shows here, a text file opens in the terminal's
-// editor, anything else in its app. ⌘↑ or Backspace: the folder it's in;
-// ⌘[ and ⌘]: back and forward; type a name's first letters to jump to it;
-// + / −, ⌘-scroll or a pinch: bigger or smaller icons. The path bar's folders
-// can be clicked. Sort by name, date or size; hidden files on a button.
+// folder goes in; a file opens as /open opens it: an image in the Image tab
+// beside the browser, a text file in the terminal's editor in a tab of its
+// own, anything else in its app. ⌘↑ or Backspace: the folder it's in; ⌘[
+// and ⌘]: back and forward; type a name's first letters to jump to it; + / −,
+// ⌘-scroll or a pinch: bigger or smaller icons. The path bar's folders can be
+// clicked. Sort by name, date or size; hidden files on a button.
 //
 // An image: zoom with the buttons, + / − / 0 (fit) / 1 (100 %), ⌘+ / ⌘−, a
 // pinch or ⌘-scroll; drag or scroll to move around; double-click switches
-// between fit and 100 %; Esc or Backspace goes back to the folder.
+// between fit and 100 %.
 //
-// The tab's prompt takes a path or URL, and files can be dropped on it.
-// Paw lists the folders, reads the files and downloads the images (the
-// "files" and "images" permissions); this plugin never touches the network
-// or the disk itself.
+// Neither tab has a prompt: you type in your agent's tab. Files can be
+// dropped on them. Paw lists the folders, reads the files and downloads the
+// images (the "files" and "images" permissions); this plugin never touches
+// the network or the disk itself.
 
 const KEY = "files";
 const T = {
   en: {},
   de: {
+    "Image": "Bild",
+    "Drop an image here, or open one with /open.": "Zieh ein Bild hierher oder öffne eins mit /open.",
     "File Browser": "Dateibrowser",
-    "A path or URL: a folder, an image or any file… (or drop one here)": "Ein Pfad oder eine URL: ein Ordner, ein Bild oder eine Datei… (oder hierher ziehen)",
     "Fit": "Einpassen",
     "Fit in the view (0)": "In die Ansicht einpassen (0)",
     "Actual size (1)": "Originalgröße (1)",
     "Zoom out (−)": "Verkleinern (−)",
     "Zoom in (+)": "Vergrößern (+)",
-    "Type a path or URL below, or drop a file here.": "Gib unten einen Pfad oder eine URL ein oder zieh eine Datei hierher.",
     "Loading {name}…": "{name} wird geladen…",
     "{n} frames": "{n} Bilder",
     "Couldn't open {source}": "{source} konnte nicht geöffnet werden",
@@ -45,8 +48,6 @@ const T = {
     "1 item": "1 Objekt",
     "the first {n} shown": "die ersten {n} gezeigt",
     "Folder": "Ordner",
-    "Back to the folder (Esc)": "Zurück zum Ordner (Esc)",
-    "Back to the images (Esc)": "Zurück zu den Bildern (Esc)",
     "Back ({key})": "Zurück ({key})",
     "Forward ({key})": "Vorwärts ({key})",
     "The folder it's in ({key})": "Der übergeordnete Ordner ({key})",
@@ -63,18 +64,17 @@ const T = {
     "Files": "Dateien",
     "This folder is empty": "Dieser Ordner ist leer",
     "No images": "Keine Bilder",
-    "{name} is open in your editor": "{name} ist in deinem Editor geöffnet",
     "{name} is open in its app": "{name} ist in seiner App geöffnet",
   },
   tr: {
+    "Image": "Görsel",
+    "Drop an image here, or open one with /open.": "Buraya bir görsel bırakın ya da /open ile bir tane açın.",
     "File Browser": "Dosya Tarayıcı",
-    "A path or URL: a folder, an image or any file… (or drop one here)": "Bir yol veya URL: bir klasör, bir görsel ya da herhangi bir dosya… (ya da buraya bırakın)",
     "Fit": "Sığdır",
     "Fit in the view (0)": "Görünüme sığdır (0)",
     "Actual size (1)": "Gerçek boyut (1)",
     "Zoom out (−)": "Uzaklaştır (−)",
     "Zoom in (+)": "Yakınlaştır (+)",
-    "Type a path or URL below, or drop a file here.": "Aşağıya bir yol veya URL yazın ya da buraya bir dosya bırakın.",
     "Loading {name}…": "{name} yükleniyor…",
     "{n} frames": "{n} kare",
     "Couldn't open {source}": "{source} açılamadı",
@@ -84,8 +84,6 @@ const T = {
     "1 item": "1 öğe",
     "the first {n} shown": "ilk {n} tanesi gösteriliyor",
     "Folder": "Klasör",
-    "Back to the folder (Esc)": "Klasöre dön (Esc)",
-    "Back to the images (Esc)": "Görsellere dön (Esc)",
     "Back ({key})": "Geri ({key})",
     "Forward ({key})": "İleri ({key})",
     "The folder it's in ({key})": "Üst klasör ({key})",
@@ -102,7 +100,6 @@ const T = {
     "Files": "Dosyalar",
     "This folder is empty": "Bu klasör boş",
     "No images": "Görsel yok",
-    "{name} is open in your editor": "{name} düzenleyicinizde açık",
     "{name} is open in its app": "{name} kendi uygulamasında açık",
   },
 };
@@ -241,171 +238,116 @@ function lzw(minSize, data, count) {
   return out;
 }
 
-// ---------- the tab: a folder, a list of images, or an image ----------
+// ---------- what both tabs share: the canvas, and a message on it ----------
 
-const viewers = new Map(); // tab id → Viewer
-
-class Viewer {
+class Pane {
   constructor(ctx) {
     this.ctx = ctx;
     this.g = ctx.canvas.getContext("2d");
-    this.img = null;          // what paw.images.load gave
-    this.anim = null;         // { frames: [{ bitmap, delay }], i, timer }
-    this.fit = true;
-    this.s = 1; this.ox = 0; this.oy = 0;
     this.error = ""; this.loading = "";
-    this.browser = null;      // a Browser: a folder's files, or a list's images
-    this.back = []; this.fwd = []; // folders, for ⌘[ and ⌘]
     this.seq = 0;
     this.shown = true;
-    this.resize(ctx);
-    ctx.on("resize", (s) => this.resize(s));
-    ctx.on("visible", (shown) => { this.shown = shown; if (shown) { this.play(); this.refresh(); } });
-    ctx.on("input", ({ text, paths }) => this.openAll(paths && paths.length ? paths : urlsIn(text) || [text]));
-    ctx.on("drop", ({ paths }) => paths && paths.length && this.openAll(paths));
-    // Paw's /open: { source } an image, { folder }, or { list } of web images.
-    ctx.on("open", (w) => (w.folder ? this.openFolder(w.folder) : w.list ? this.showSet(fromList(w.list)) : this.open(w.source)));
-    ctx.on("action", ({ id }) => this.act(id));
-    ctx.on("zoom", ({ dir }) => this.act(dir > 0 ? "in" : dir < 0 ? "out" : "fit"));
-    ctx.on("key", (k) => this.key(k));
-    ctx.on("pointer", (e) => this.pointer(e));
-    ctx.on("wheel", (e) => this.wheel(e));
-    ctx.on("gesture", (e) => this.gesture(e));
-    ctx.on("close", () => { this.release(); if (this.browser) this.browser.release(); viewers.delete(ctx.tab); });
-    ctx.setPlaceholder(t("A path or URL: a folder, an image or any file… (or drop one here)"));
-    ctx.setTitle(t("File Browser"));
-    viewers.set(ctx.tab, this);
-    this.chrome();
-    this.draw();
-    prefsReady.then(() => this.start(ctx.state || {}));
+    this.size(ctx);
   }
-
-  start(state) {
-    if (Array.isArray(state.list) && state.list.length) {
-      // A list of images: back as it was, the image it showed too.
-      this.browser = new Browser(this, fromList(state.list));
-      if (state.source) this.open(state.source); else this.showSet(this.browser.set);
-    } else if (state.source) this.open(state.source);
-    else this.openFolder(state.folder || "."); // a new tab: its folder
-  }
-
-  /** The browser while it's what the tab shows. */
-  get b2() { return this.browser && this.browser.on ? this.browser : null; }
-  /** The folder shown, or the image's. */
-  get here() { return (this.browser && this.browser.set.folder) || (this.img && this.img.path && dirname(this.img.path)) || ""; }
-
-  /** A typed or dropped path: relative to the folder shown. */
-  resolve(source) {
-    source = String(source || "").trim();
-    if (!source || isUrl(source) || /^(\/|~|file:)/.test(source) || !this.here) return source;
-    return `${this.here.replace(/\/+$/, "")}/${source}`;
-  }
-
-  /** One source: a folder, an image or a file for its app; several: their pictures. */
-  openAll(sources) {
-    sources = sources.map((x) => this.resolve(x)).filter(Boolean);
-    if (sources.length > 1) return this.showSet(fromList(sources));
-    if (sources.length) this.openAny(sources[0]);
-  }
-
-  async openAny(source) {
-    if (isUrl(source)) return this.open(source);
-    const seq = ++this.seq;
-    const l = await paw.files.list(source, { tab: this.ctx.tab, hidden: prefs.hidden }).catch(() => null);
-    if (seq !== this.seq) return;
-    if (l) return this.showSet(fromListing(l));
-    this.open(source); // an image; anything else, its app
-  }
-
-  resize({ width, height, dpr }) {
+  size({ width, height, dpr }) {
     this.w = width; this.h = height; this.dpr = dpr || 1;
     this.ctx.canvas.width = Math.max(1, Math.round(width * this.dpr));
     this.ctx.canvas.height = Math.max(1, Math.round(height * this.dpr));
-    if (this.b2) { this.b2.layout(); this.draw(); return; }
-    if (this.fit) this.fitIn(); else this.clamp();
-    if (this.img && this.fit) this.chrome(); // the zoom it fits at changed
+  }
+  /** The canvas cleared; its theme. */
+  clear() {
+    const { g, w, h, dpr } = this;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    return this.ctx.theme || {};
+  }
+  /** Nothing to show: that it's loading, what went wrong, or `idle`. */
+  message(theme, idle) {
+    const { g, w, h } = this;
+    const text = this.error ? this.error.split("\n")
+      : this.loading ? [t("Loading {name}…", { name: nameOf(this.loading) || this.loading })]
+      : [idle];
+    const dim = theme.dim || "#8b8f98";
+    const rows = [];
+    text.forEach((line, i) => {
+      const font = `${i === 0 && this.error ? 600 : 400} ${i === 0 ? 14 : 12.5}px -apple-system, system-ui, sans-serif`;
+      g.font = font;
+      for (const l of wrap(g, line, Math.max(80, w - 48))) rows.push({ l, font, color: i === 0 && this.error ? "#e5534b" : dim });
+    });
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    rows.forEach((r, i) => {
+      g.font = r.font;
+      g.fillStyle = r.color;
+      g.fillText(r.l, w / 2, h / 2 + (i - (rows.length - 1) / 2) * 20);
+    });
+  }
+  checker(theme) {
+    if (this.pattern) return this.pattern;
+    const c = new OffscreenCanvas(16, 16);
+    const x = c.getContext("2d");
+    x.fillStyle = theme.dark ? "#2a2a2e" : "#ffffff";
+    x.fillRect(0, 0, 16, 16);
+    x.fillStyle = theme.dark ? "#36363b" : "#e9e9ec";
+    x.fillRect(0, 0, 8, 8);
+    x.fillRect(8, 8, 8, 8);
+    return (this.pattern = this.g.createPattern(c, "repeat"));
+  }
+}
+
+// ---------- the File Browser tab: a folder, or a list of web images ----------
+
+class FolderTab extends Pane {
+  constructor(ctx) {
+    super(ctx);
+    this.browser = null;           // a Browser
+    this.back = []; this.fwd = []; // folders, for ⌘[ and ⌘]
+    ctx.on("resize", (s) => { this.size(s); if (this.browser) this.browser.layout(); this.draw(); });
+    ctx.on("visible", (shown) => { this.shown = shown; if (shown) this.refresh(); });
+    ctx.on("drop", ({ paths }) => paths && paths.length && this.dropped(paths));
+    // Paw's /open: { folder }, or { list } of web images.
+    ctx.on("open", (w) => (w.folder ? this.openFolder(w.folder) : w.list ? this.showSet(fromList(w.list)) : null));
+    ctx.on("action", ({ id }) => this.browser && this.browser.act(id));
+    ctx.on("zoom", ({ dir }) => this.browser && this.browser.act(dir > 0 ? "in" : dir < 0 ? "out" : "fit"));
+    ctx.on("key", (k) => this.browser && this.browser.key(k));
+    ctx.on("pointer", (e) => this.browser && this.browser.pointer(e));
+    ctx.on("wheel", (e) => this.browser && this.browser.wheel(e));
+    ctx.on("gesture", (e) => this.browser && this.browser.gesture(e));
+    ctx.on("close", () => { if (this.browser) this.browser.release(); });
+    ctx.setTitle(t("File Browser"));
+    this.chrome();
     this.draw();
+    const state = ctx.state || {};
+    prefsReady.then(() => {
+      if (Array.isArray(state.list) && state.list.length) this.showSet(fromList(state.list));
+      else this.openFolder(state.folder || (state.source ? dirname(state.source) : ".")); // a new tab: its folder
+    });
   }
 
-  release() {
-    clearTimeout(this.anim && this.anim.timer);
-    if (this.anim) for (const f of this.anim.frames) f.bitmap.close();
-    if (this.img && this.img.bitmap) this.img.bitmap.close();
-    this.anim = null; this.img = null;
+  /** The folder shown. */
+  get here() { return (this.browser && this.browser.set.folder) || ""; }
+
+  /** Dropped on the tab: a folder is shown, a file opens; several files: their pictures. */
+  async dropped(paths) {
+    if (paths.length > 1) return this.showSet(fromList(paths));
+    const seq = ++this.seq;
+    const l = await paw.files.list(paths[0], { tab: this.ctx.tab, hidden: prefs.hidden }).catch(() => null);
+    if (seq !== this.seq) return;
+    if (l) this.showSet(fromListing(l)); else this.openOutside(paths[0]);
   }
 
-  /** A file outside the tab: a text file in the terminal's editor, anything else in its app. */
-  /** Resolves to what the status says now, or null when it couldn't
-   *  (`quiet`: without saying so). */
-  async openOutside(path, quiet) {
+  /** A file opened by Paw, as /open does: an image beside this tab, text in
+   *  a tab of its own (its editor), anything else in its app. */
+  async openOutside(path) {
     const name = nameOf(path);
     try {
       const kind = await paw.files.open(path, { tab: this.ctx.tab });
-      const msg = kind === "text" ? t("{name} is open in your editor", { name }) : t("{name} is open in its app", { name });
-      this.ctx.setStatus(msg);
-      return msg;
+      if (kind === "file" || kind === "folder") this.ctx.setStatus(t("{name} is open in its app", { name }));
     } catch (e) {
-      if (!quiet) this.ctx.setStatus(`${t("Couldn't open {source}", { source: name })}: ${e.message}`);
-      return null;
+      this.ctx.setStatus(`${t("Couldn't open {source}", { source: name })}: ${e.message}`);
     }
   }
 
-  // ---------- an image ----------
-  async open(source) {
-    source = String(source || "").trim();
-    if (!source) return;
-    const seq = ++this.seq;
-    const was = this.b2; // shown again if this turns out to be a file for its app
-    this.error = "";
-    this.loading = source;
-    if (this.browser) this.browser.on = false;
-    this.ctx.setStatus(t("Loading {name}…", { name: nameOf(source) }));
-    this.draw();
-    let img;
-    try {
-      img = await paw.images.load(source, { tab: this.ctx.tab });
-    } catch (e) {
-      if (seq !== this.seq) return;
-      this.loading = "";
-      // Not an image (or too big for one): its app, and the folder stays.
-      const msg = !isUrl(source) && (await this.openOutside(source, true));
-      if (seq !== this.seq) return;
-      if (msg) {
-        if (was) { was.on = true; was.chrome(); } else this.chrome();
-        this.ctx.setStatus(msg);
-        this.draw();
-        return;
-      }
-      this.release();
-      this.error = `${t("Couldn't open {source}", { source })}\n${e.message}`;
-      this.ctx.setStatus("");
-      this.chrome();
-      this.draw();
-      return;
-    }
-    if (seq !== this.seq) { img.bitmap.close(); return; }
-    this.release();
-    this.loading = "";
-    this.img = img;
-    this.fit = true;
-    this.fitIn();
-    this.ctx.setTitle(img.name);
-    this.source = source;
-    // The browser stays, for Esc, while the image is one of it.
-    const b = this.browser;
-    const ofList = !!(b && !b.set.folder && b.index(source) >= 0);
-    const ofFolder = !!(b && b.set.folder && img.path && dirname(img.path) === b.set.folder);
-    if (b && !ofList && !ofFolder) { b.release(); this.browser = null; }
-    this.ctx.setState(ofList ? { source, list: b.set.items.map((it) => it.source) } : { source: img.path || img.url });
-    if (img.mime === "image/gif") this.animate(img, seq);
-    img.bytes = null;
-    // Selected in the folder or list, for when Esc goes back to it.
-    if (ofList || ofFolder) b.selectSource(ofList ? source : img.path);
-    this.chrome();
-    this.draw();
-  }
-
-  // ---------- folders ----------
   /** A folder's files; `select`: the one to start at; `how`: "go" (back
    *  remembers where it was), "back", "fwd" or "reload". */
   async openFolder(path, select, how = "go") {
@@ -419,7 +361,6 @@ class Viewer {
       if (seq !== this.seq) return;
       this.loading = "";
       if (this.browser) this.browser.on = false;
-      this.release();
       this.error = `${t("Couldn't open {source}", { source: path })}\n${e.message}`;
       this.ctx.setStatus("");
       this.chrome();
@@ -434,7 +375,6 @@ class Viewer {
   /** A folder's files (fromListing) or a list's images (fromList). */
   showSet(set, select, how = "go") {
     ++this.seq;
-    this.release();
     this.error = "";
     this.loading = "";
     const prev = this.browser && this.browser.set.folder;
@@ -462,27 +402,103 @@ class Viewer {
 
   /** The folder shown again, listed afresh (when the tab is shown again). */
   refresh() {
-    const b = this.b2;
-    if (!b || !b.set.folder || this.loading || Date.now() - (this.listedAt || 0) < 2000) return;
+    const b = this.browser;
+    if (!b || !b.on || !b.set.folder || this.loading || Date.now() - (this.listedAt || 0) < 2000) return;
     this.openFolder(b.set.folder, b.selected(), "reload");
   }
-
   up() {
     const b = this.browser;
-    if (b && b.on && b.set.parent) this.openFolder(b.set.parent, b.set.folder);
+    if (b && b.set.parent) this.openFolder(b.set.parent, b.set.folder);
   }
   goBack() { if (this.back.length) this.openFolder(this.back.pop(), this.here, "back"); }
   goForward() { if (this.fwd.length) this.openFolder(this.fwd.pop(), null, "fwd"); }
 
-  /** From an image to its folder or list (Esc, Backspace, the button). */
-  toBrowser() {
-    if (this.b2) return;
-    const path = this.img && this.img.path;
-    const b = this.browser;
-    if (b && !b.set.folder) return this.showSet(b.set, this.source);
-    if (b && (!path || dirname(path) === b.set.folder)) return this.openFolder(b.set.folder, path, "reload");
-    if (path) return this.openFolder(dirname(path), path);
-    if (b) return this.openFolder(b.set.folder, null, "reload");
+  chrome() {
+    if (this.browser && this.browser.on) return this.browser.chrome();
+    if (!this.loading) this.ctx.setStatus("");
+    this.ctx.setActions([]);
+    this.ctx.setCursor(this.loading ? "progress" : "default");
+  }
+  draw() {
+    const theme = this.clear();
+    if (this.browser && this.browser.on) return this.browser.paint(this.g, theme); // while another folder loads, too
+    this.message(theme, "");
+  }
+}
+
+// ---------- the Image tab: one image, from Paw's /open or the File Browser ----------
+
+class Viewer extends Pane {
+  constructor(ctx) {
+    super(ctx);
+    this.img = null;          // what paw.images.load gave
+    this.anim = null;         // { frames: [{ bitmap, delay }], i, timer }
+    this.fit = true;
+    this.s = 1; this.ox = 0; this.oy = 0;
+    ctx.on("resize", (s) => this.resize(s));
+    ctx.on("visible", (shown) => { this.shown = shown; if (shown) this.play(); });
+    ctx.on("drop", ({ paths }) => paths && paths.length && this.open(paths[0]));
+    ctx.on("open", ({ source }) => this.open(source)); // Paw's /open, or the File Browser
+    ctx.on("action", ({ id }) => this.act(id));
+    ctx.on("zoom", ({ dir }) => this.act(dir > 0 ? "in" : dir < 0 ? "out" : "fit"));
+    ctx.on("key", (k) => this.key(k));
+    ctx.on("pointer", (e) => this.pointer(e));
+    ctx.on("wheel", (e) => this.wheel(e));
+    ctx.on("gesture", (e) => this.gesture(e));
+    ctx.on("close", () => this.release());
+    ctx.setTitle(t("Image"));
+    const state = ctx.state || {};
+    if (state.source) this.open(state.source);
+    else { this.chrome(); this.draw(); }
+  }
+
+  resize(s) {
+    this.size(s);
+    if (this.fit) this.fitIn(); else this.clamp();
+    if (this.img && this.fit) this.chrome(); // the zoom it fits at changed
+    this.draw();
+  }
+
+  release() {
+    clearTimeout(this.anim && this.anim.timer);
+    if (this.anim) for (const f of this.anim.frames) f.bitmap.close();
+    if (this.img && this.img.bitmap) this.img.bitmap.close();
+    this.anim = null; this.img = null;
+  }
+
+  async open(source) {
+    source = String(source || "").trim();
+    if (!source) return;
+    const seq = ++this.seq;
+    this.error = "";
+    this.loading = source;
+    this.ctx.setStatus(t("Loading {name}…", { name: nameOf(source) }));
+    this.draw();
+    let img;
+    try {
+      img = await paw.images.load(source, { tab: this.ctx.tab });
+    } catch (e) {
+      if (seq !== this.seq) return;
+      this.release();
+      this.loading = "";
+      this.error = `${t("Couldn't open {source}", { source })}\n${e.message}`;
+      this.ctx.setStatus("");
+      this.chrome();
+      this.draw();
+      return;
+    }
+    if (seq !== this.seq) { img.bitmap.close(); return; }
+    this.release();
+    this.loading = "";
+    this.img = img;
+    this.fit = true;
+    this.fitIn();
+    this.ctx.setTitle(img.name);
+    this.ctx.setState({ source: img.path || img.url });
+    if (img.mime === "image/gif") this.animate(img, seq);
+    img.bytes = null;
+    this.chrome();
+    this.draw();
   }
 
   async animate(img, seq) {
@@ -544,8 +560,6 @@ class Viewer {
   }
 
   act(id) {
-    if (id === "folder") return this.toBrowser();
-    if (this.b2) return this.b2.act(id);
     if (!this.img) return;
     if (id === "fit") { this.fit = true; this.fitIn(); this.chrome(); this.draw(); }
     else if (id === "actual") this.zoomTo(1);
@@ -553,16 +567,12 @@ class Viewer {
     else if (id === "out") this.zoomTo(this.s / STEP);
   }
 
-  key(k) {
-    if (this.b2) return this.b2.key(k);
-    const { key, mod } = k;
-    if (key === "Escape" || key === "Backspace" || (mod && key === "ArrowUp")) return this.toBrowser();
+  key({ key, mod }) {
     const a = { "+": "in", "=": "in", "-": "out", "_": "out", "0": "fit", "1": "actual" }[key];
     if (a && !mod) this.act(a);
   }
 
   pointer(e) {
-    if (this.b2) return this.b2.pointer(e);
     if (e.type === "dblclick") {
       if (!this.img) return;
       if (this.fit || Math.abs(this.s - 1) > 1e-6) this.zoomTo(1, e.x, e.y); else this.act("fit");
@@ -580,7 +590,6 @@ class Viewer {
   }
 
   wheel(e) {
-    if (this.b2) return this.b2.wheel(e);
     if (!this.img) return;
     if (e.ctrl || e.meta) {
       // A pinch on a trackpad (outside WebKit) or ⌘/⌃ and the wheel: zoom where the pointer is.
@@ -594,7 +603,6 @@ class Viewer {
   }
 
   gesture(e) {
-    if (this.b2) return this.b2.gesture(e);
     if (!this.img) return;
     if (e.type === "start") this.pinch = this.s;
     else if (e.type === "change" && this.pinch) this.zoomTo(this.pinch * e.scale, e.x, e.y);
@@ -603,85 +611,45 @@ class Viewer {
 
   // ---------- the head: status and buttons ----------
   chrome() {
-    if (this.b2) return this.b2.chrome();
     const img = this.img;
     if (img) {
       const parts = [`${img.width} × ${img.height}`, TYPE[img.mime] || img.mime, fmtSize(img.size)];
       if (this.anim) parts.push(t("{n} frames", { n: this.anim.frames.length }));
       parts.push(`${Math.round(this.s * 100)} %`);
       this.ctx.setStatus(parts.join(" · "));
-    } else if (!this.loading) this.ctx.setStatus("");
-    const actions = [];
-    if (this.browser && !this.browser.set.folder) actions.push({ id: "folder", label: t("{n} images", { n: this.browser.n }), title: t("Back to the images (Esc)") });
-    else if ((img && img.path) || this.browser) actions.push({ id: "folder", label: nameOf(this.here) || t("Folder"), title: t("Back to the folder (Esc)") });
-    if (img) {
       const actual = !this.fit && Math.abs(this.s - 1) < 1e-6;
-      actions.push(
+      this.ctx.setActions([
         { id: "out", label: "−", title: t("Zoom out (−)") },
         { id: "fit", label: t("Fit"), title: t("Fit in the view (0)"), on: this.fit },
         { id: "actual", label: "100 %", title: t("Actual size (1)"), on: actual },
         { id: "in", label: "+", title: t("Zoom in (+)") },
-      );
+      ]);
+    } else {
+      if (!this.loading) this.ctx.setStatus("");
+      this.ctx.setActions([]);
     }
-    this.ctx.setActions(actions);
     this.ctx.setCursor(img ? "grab" : this.loading ? "progress" : "default");
   }
 
   // ---------- drawing ----------
   draw() {
-    const { g, w, h, dpr } = this;
-    const theme = this.ctx.theme || {};
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.clearRect(0, 0, w, h);
-    if (this.b2) return this.b2.paint(g, theme); // while another folder loads, too
+    const theme = this.clear();
+    const { g } = this;
     const bitmap = this.anim ? this.anim.frames[this.anim.i].bitmap : this.img && this.img.bitmap;
-    if (bitmap) {
-      const dw = this.iw * this.s, dh = this.ih * this.s;
-      // A checkerboard under it shows where it's transparent.
-      g.save();
-      g.beginPath();
-      g.rect(this.ox, this.oy, dw, dh);
-      g.clip();
-      g.fillStyle = this.checker(theme);
-      g.fillRect(this.ox, this.oy, dw, dh);
-      g.restore();
-      // Big enough to see the pixels: show them sharp.
-      g.imageSmoothingEnabled = this.s < 3;
-      g.imageSmoothingQuality = "high";
-      g.drawImage(bitmap, this.ox, this.oy, dw, dh);
-      return;
-    }
-    // Nothing to show yet: that it's loading, or what went wrong.
-    const text = this.error ? this.error.split("\n")
-      : this.loading ? [t("Loading {name}…", { name: nameOf(this.loading) || this.loading })]
-      : [t("Type a path or URL below, or drop a file here.")];
-    const dim = theme.dim || "#8b8f98";
-    const rows = [];
-    text.forEach((line, i) => {
-      const font = `${i === 0 && this.error ? 600 : 400} ${i === 0 ? 14 : 12.5}px -apple-system, system-ui, sans-serif`;
-      g.font = font;
-      for (const l of wrap(g, line, Math.max(80, w - 48))) rows.push({ l, font, color: i === 0 && this.error ? "#e5534b" : dim });
-    });
-    g.textAlign = "center";
-    g.textBaseline = "middle";
-    const lh = 20;
-    rows.forEach((r, i) => {
-      g.font = r.font;
-      g.fillStyle = r.color;
-      g.fillText(r.l, w / 2, h / 2 + (i - (rows.length - 1) / 2) * lh);
-    });
-  }
-
-  checker(theme) {
-    if (this.pattern) return this.pattern;
-    const c = new OffscreenCanvas(16, 16);
-    const x = c.getContext("2d");
-    x.fillStyle = theme.dark ? "#2a2a2e" : "#ffffff";
-    x.fillRect(0, 0, 16, 16);
-    x.fillStyle = theme.dark ? "#36363b" : "#e9e9ec";
-    x.fillRect(0, 0, 8, 8);
-    x.fillRect(8, 8, 8, 8);
-    return (this.pattern = this.g.createPattern(c, "repeat"));
+    if (!bitmap) return this.message(theme, t("Drop an image here, or open one with /open."));
+    const dw = this.iw * this.s, dh = this.ih * this.s;
+    // A checkerboard under it shows where it's transparent.
+    g.save();
+    g.beginPath();
+    g.rect(this.ox, this.oy, dw, dh);
+    g.clip();
+    g.fillStyle = this.checker(theme);
+    g.fillRect(this.ox, this.oy, dw, dh);
+    g.restore();
+    // Big enough to see the pixels: show them sharp.
+    g.imageSmoothingEnabled = this.s < 3;
+    g.imageSmoothingQuality = "high";
+    g.drawImage(bitmap, this.ox, this.oy, dw, dh);
   }
 }
 
@@ -692,11 +660,6 @@ function nameOf(source) {
   const s = String(source).replace(/[?#].*$/, "").replace(/\/+$/, "");
   const last = s.slice(s.lastIndexOf("/") + 1) || s;
   try { return decodeURIComponent(last); } catch (e) { return last; }
-}
-/** Several URLs in typed text (one per word), or null. */
-function urlsIn(text) {
-  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
-  return words.length > 1 && words.every(isUrl) ? words : null;
 }
 
 // What the browser shows: { key, name, folder (its path, or null for a list),
@@ -850,14 +813,13 @@ class Browser {
     this.sel = i;
     if (this.cols) this.reveal(i, center);
   }
-  /** Double-click, Return: a folder goes in (an app opens), an image shows
-   *  here, anything else opens outside (text in the editor). */
+  /** Double-click, Return: a folder goes in (an app opens); a file opens
+   *  as /open opens it (an image beside this tab, text in its own tab). */
   openItem(i) {
     const it = this.set.items[i];
     if (!it) return;
     this.sel = i;
-    if (it.kind === "folder") return /\.app$/i.test(it.name) ? this.v.openOutside(it.source) : this.v.openFolder(it.source);
-    if (it.image) return this.v.open(it.source);
+    if (it.kind === "folder" && !/\.app$/i.test(it.name)) return this.v.openFolder(it.source);
     this.v.openOutside(it.source);
   }
   key({ key, alt, mod }) {
@@ -1233,5 +1195,8 @@ function wrap(g, text, max) {
   return out.length ? out : [""];
 }
 
-// Paw's /open hands it images (files) and folders (folders).
-paw.tab(KEY, { label: t("File Browser"), placeholder: t("A path or URL: a folder, an image or any file… (or drop one here)"), files: ["image/*"], folders: true }, (ctx) => new Viewer(ctx));
+// Paw's /open hands it folders (and lists of web images) and images, each to
+// its own kind of tab. Neither has a prompt: what they show comes from /open,
+// from clicks in the browser, and from files dropped on them.
+paw.tab(KEY, { label: t("File Browser"), folders: true, prompt: false }, (ctx) => new FolderTab(ctx));
+paw.tab("image", { label: t("Image"), files: ["image/*"], prompt: false, menu: false }, (ctx) => new Viewer(ctx));

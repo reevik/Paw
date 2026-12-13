@@ -912,6 +912,8 @@ function syncFolderView(T) {
     return null;
   }
   if (T.plugin.state?.folder !== S.cwd) { T.plugin.state = { ...(T.plugin.state ?? {}), folder: S.cwd }; saveWorkspaceSoon(); }
+  // Its own folder too: what its status bar shows, and where its paths start.
+  if (T.cwd !== S.cwd) { T.cwd = S.cwd; refresh(T); }
   return S;
 }
 

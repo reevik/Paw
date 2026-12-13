@@ -36,8 +36,6 @@ const T = {
     "Actual size (1)": "Originalgröße (1)",
     "Zoom out (−)": "Verkleinern (−)",
     "Zoom in (+)": "Vergrößern (+)",
-    "Previous image in the folder (←)": "Vorheriges Bild im Ordner (←)",
-    "Next image in the folder (→)": "Nächstes Bild im Ordner (→)",
     "Type a path or URL below, or drop a file here.": "Gib unten einen Pfad oder eine URL ein oder zieh eine Datei hierher.",
     "Loading {name}…": "{name} wird geladen…",
     "{n} frames": "{n} Bilder",
@@ -77,8 +75,6 @@ const T = {
     "Actual size (1)": "Gerçek boyut (1)",
     "Zoom out (−)": "Uzaklaştır (−)",
     "Zoom in (+)": "Yakınlaştır (+)",
-    "Previous image in the folder (←)": "Klasördeki önceki görsel (←)",
-    "Next image in the folder (→)": "Klasördeki sonraki görsel (→)",
     "Type a path or URL below, or drop a file here.": "Aşağıya bir yol veya URL yazın ya da buraya bir dosya bırakın.",
     "Loading {name}…": "{name} yükleniyor…",
     "{n} frames": "{n} kare",
@@ -645,7 +641,6 @@ class Viewer {
     const actions = [];
     if (this.browser && !this.browser.set.folder) actions.push({ id: "folder", label: t("{n} images", { n: this.browser.n }), title: t("Back to the images (Esc)") });
     else if ((img && img.path) || this.browser) actions.push({ id: "folder", label: nameOf(this.here) || t("Folder"), title: t("Back to the folder (Esc)") });
-    if (this.list) actions.push({ id: "prev", label: "‹", title: t("Previous image in the folder (←)") }, { id: "next", label: "›", title: t("Next image in the folder (→)") });
     if (img) {
       const actual = !this.fit && Math.abs(this.s - 1) < 1e-6;
       actions.push(

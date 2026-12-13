@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter};
 pub const OFFICIAL_SOURCE: &str = "https://raw.githubusercontent.com/reevik/Paw/main/plugins/";
 
 /// What a plugin may do; Settings shows these before installing.
-pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views", "tabs", "images", "files"];
+pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views", "tabs", "images", "files", "files-write"];
 
 /// This Paw's version, which a plugin's `min_paw` is compared with.
 pub const PAW_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -500,16 +500,27 @@ mod tests {
         let c = catalog_from(src).await.expect("plugins/index.json");
         assert!(!c.plugins.is_empty());
         let home = tmp("official");
+        let mut installable = 0;
         for m in &c.plugins {
-            assert!(!m.unsupported, "{}: asks for a permission Paw doesn't know", m.id);
+            assert!(m.permissions.iter().all(|p| PERMISSIONS.contains(&p.as_str())), "{}: asks for a permission Paw doesn't know", m.id);
             assert!(!m.author.is_empty() && !m.description.is_empty(), "{}: author and description", m.id);
             assert!(!m.min_paw.is_empty(), "{}: says which Paw it needs (min_paw)", m.id);
+            // For the next Paw (it needs what this one brings): listed as such,
+            // and its plugin.json agrees with the catalog.
+            if older(PAW_VERSION, &m.min_paw) {
+                assert!(m.unsupported, "{}: needs Paw {}, so it's listed as for a newer Paw", m.id, m.min_paw);
+                let own: Manifest = serde_json::from_slice(&std::fs::read(Path::new(src).join(&m.path).join("plugin.json")).unwrap()).unwrap();
+                assert_eq!((&own.version, &own.permissions, &own.min_paw), (&m.version, &m.permissions, &m.min_paw), "{}: index.json and plugin.json agree", m.id);
+                continue;
+            }
+            assert!(!m.unsupported, "{}: installable", m.id);
+            installable += 1;
             let got = install_from(src, &m.id, &home, &m.permissions).await.unwrap_or_else(|e| panic!("{}: {e}", m.id));
             assert_eq!(got.version, m.version, "{}: index.json and plugin.json agree", m.id);
             assert_eq!(got.permissions, m.permissions, "{}: same permissions in both", m.id);
             assert_eq!(got.min_paw, m.min_paw, "{}: same min_paw in both", m.id);
         }
-        assert_eq!(installed_in(&home, true).len(), c.plugins.len());
+        assert_eq!(installed_in(&home, true).len(), installable);
     }
 
     #[test]

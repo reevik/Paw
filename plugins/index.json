@@ -64,16 +64,17 @@
     {
       "id": "file-browser",
       "name": "File Browser",
-      "version": "1.0.0",
-      "description": "Folders and images in a tab of their own, or beside another tab in a split, opened with Paw's /open: a folder's files and folders as icons and its pictures as thumbnails, like Finder (double-click to go in or open; back, forward, up; sort by name, date or size), and images from disk or the web with zoom and pan. /open with several image URLs shows them together. JPEG, PNG, GIF (animated), WebP, SVG and more.",
+      "version": "1.1.0",
+      "description": "A Finder-like file browser in a tab of its own, opened with Paw's /open: a folder's files and folders as icons and its pictures as thumbnails. Select one or several (⌘-click, ⇧-click, a selection box, ⌘A), right-click for a menu, copy, cut and paste, drag onto a folder to move (⌥ to copy), duplicate, rename in place, new folder, Get Info, move to the Trash; double-click to go in or open. Images open beside it in an Image tab with zoom and pan. JPEG, PNG, GIF (animated), WebP, SVG and more.",
       "author": "Erhan Bağdemir",
       "license": "MIT",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/file-browser",
-      "min_paw": "1.3.0",
+      "min_paw": "1.4.0",
       "permissions": [
         "tabs",
         "images",
-        "files"
+        "files",
+        "files-write"
       ],
       "path": "file-browser"
     }

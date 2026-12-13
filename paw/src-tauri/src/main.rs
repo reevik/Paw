@@ -13,6 +13,7 @@ mod specs;
 mod sessions;
 mod stats;
 mod plugins;
+mod files;
 mod images;
 mod menubar;
 mod notify;
@@ -727,6 +728,7 @@ fn main() {
             images::image_pick,
             images::image_nearby,
             images::image_folder, images::files_list,
+            files::files_copy, files::files_move, files::files_rename, files::files_new_folder, files::files_trash, files::files_info,
             images::open_probe,
             images::open_path,
             images::open_image_externally,

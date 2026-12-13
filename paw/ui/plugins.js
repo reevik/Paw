@@ -162,7 +162,7 @@ const PLUGIN_BOOTSTRAP = String.raw`
     /** A kind of tab of the plugin's own (needs "tabs"): handler(ctx) is called
      *  for each one opened, with a canvas like a view's and ctx.tab, ctx.state,
      *  setState, setTitle, setStatus, setActions, setPlaceholder, setCursor;
-     *  ctx.on("input" | "drop" | "open" | "action" | "key" | "zoom" | "pointer" | "wheel" |
+     *  ctx.on("input" | "drop" | "dropover" | "open" | "action" | "key" | "zoom" | "pointer" | "wheel" |
      *  "gesture" | "resize" | "visible" | "close", fn). opts: { label,
      *  placeholder, menu (offered in the new-tab menu; true by default),
      *  files (the kinds of file it shows, as MIME types: "image/*": /open of
@@ -217,6 +217,44 @@ const PLUGIN_BOOTSTRAP = String.raw`
        *  one; anything else (a folder too) in the desktop's app for it.
        *  Resolves to what it was: "text", "image", "file", "folder" or "url". */
       open(path, opts) { return call({ type: "files-open", path: String(path), tab: tabId(opts && opts.tab) }); },
+      /** Show it in Finder (the file manager elsewhere), selected. */
+      reveal(path) { return call({ type: "files-reveal", path: String(path) }); },
+      /** Put full paths on the clipboard as text, one a line. */
+      copyPaths(paths) { return call({ type: "files-copy-paths", paths: [].concat(paths).map(String) }); },
+      // The rest change files (needs "files-write"). Paths are full paths.
+      // Nothing is overwritten: copy, move and duplicate resolve to
+      // { done: [new paths], failed: ["name: why"] }.
+      /** Copy into a folder; a name already there gets " copy" (" copy 2"…). */
+      copy(paths, folder) { return call({ type: "files-write", op: "copy", paths: [].concat(paths).map(String), dest: String(folder) }); },
+      /** Move into a folder; one whose name is taken there stays where it is. */
+      move(paths, folder) { return call({ type: "files-write", op: "move", paths: [].concat(paths).map(String), dest: String(folder) }); },
+      /** A new name in the same folder (refused if taken): its new path. */
+      rename(path, name) { return call({ type: "files-write", op: "rename", path: String(path), name: String(name) }); },
+      /** A new folder in a folder: name, or "untitled folder" (" 2"…): its path. */
+      newFolder(folder, name) { return call({ type: "files-write", op: "new-folder", dest: String(folder), name: name == null ? null : String(name) }); },
+      /** To the Trash (Put Back works): { done, failed }. Ask first (paw.ui.confirm). */
+      trash(paths) { return call({ type: "files-write", op: "trash", paths: [].concat(paths).map(String) }); },
+      /** Get Info: { path, name, kind, size, items, partial, created, modified,
+       *  mode ("rwxr-xr-x"), readonly, hidden, link }; a folder's size and
+       *  items are added up (for a few seconds at most: then partial). */
+      info(path) { return call({ type: "files-info", path: String(path) }); },
+    }),
+    /** Popups over a plugin's tab (needs "tabs"); x and y are where on its
+     *  canvas, as pointer events give them. */
+    ui: Object.freeze({
+      /** A menu: items { id, label, sub (a key, greyed), check, disabled } or
+       *  "-" (a line). Resolves to the id picked, or null. */
+      menu(items, opts) { return call({ type: "ui-menu", items: [].concat(items), tab: tabId(opts && opts.tab), x: +((opts && opts.x) || 0), y: +((opts && opts.y) || 0) }); },
+      /** "Are you sure?" with the question, Yes (opts.yes: its words) and No.
+       *  Resolves to true or false. */
+      confirm(question, opts) { return call({ type: "ui-confirm", question: String(question), detail: String((opts && opts.detail) || ""), yes: String((opts && opts.yes) || ""), tab: tabId(opts && opts.tab), x: +((opts && opts.x) || 0), y: +((opts && opts.y) || 0) }); },
+      /** A text field over the canvas at x, y (width, height), with value
+       *  (select: [from, to] of it selected). Resolves to the text when
+       *  Return is pressed or it loses focus, or null on Esc. */
+      input(opts) {
+        const o = opts || {};
+        return call({ type: "ui-input", tab: tabId(o.tab), x: +o.x || 0, y: +o.y || 0, width: +o.width || 160, height: +o.height || 22, value: String(o.value ?? ""), select: Array.isArray(o.select) ? o.select.map(Number) : null, align: o.align === "center" ? "center" : "left" });
+      },
     }),
     /** The plugin's own storage, kept between launches. */
     storage: Object.freeze({
@@ -467,6 +505,45 @@ async function pluginMessage(entry, m) {
       } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
       return;
     }
+    case "files-reveal": {
+      if (!need("files")) return;
+      try { reply(entry, m.req, await invoke("reveal_path", { path: String(m.path ?? "") })); } catch (e) { reply(entry, m.req, null, String(e)); }
+      return;
+    }
+    case "files-copy-paths": {
+      if (!need("files")) return;
+      const paths = (Array.isArray(m.paths) ? m.paths : []).map(String).filter((p) => p.startsWith("/")).slice(0, 10000);
+      await copyText(paths.join("\n"));
+      return reply(entry, m.req, paths.length);
+    }
+    case "files-write": {
+      if (!need("files-write")) return;
+      const paths = (Array.isArray(m.paths) ? m.paths : []).map(String).slice(0, 10000);
+      const call = {
+        copy: () => invoke("files_copy", { sources: paths, dest: String(m.dest ?? "") }),
+        move: () => invoke("files_move", { sources: paths, dest: String(m.dest ?? "") }),
+        rename: () => invoke("files_rename", { path: String(m.path ?? ""), name: String(m.name ?? "") }),
+        "new-folder": () => invoke("files_new_folder", { parent: String(m.dest ?? ""), name: m.name == null ? null : String(m.name) }),
+        trash: () => invoke("files_trash", { paths }),
+      }[m.op];
+      if (!call) return reply(entry, m.req, null, `Unknown file operation “${m.op}”`);
+      try { reply(entry, m.req, await call()); } catch (e) { reply(entry, m.req, null, String(e)); }
+      return;
+    }
+    case "files-info": {
+      if (!need("files")) return;
+      try { reply(entry, m.req, await invoke("files_info", { path: String(m.path ?? "") })); } catch (e) { reply(entry, m.req, null, String(e)); }
+      return;
+    }
+    case "ui-menu": case "ui-confirm": case "ui-input": {
+      if (!need("tabs")) return;
+      const S = tabByPluginId(m.tab);
+      const at = S?.plugin?.key?.startsWith(`${id}/`) ? pluginCanvasPoint(S, m.x, m.y) : null;
+      if (!at) return reply(entry, m.req, null, "That tab isn't on screen");
+      if (m.type === "ui-menu") return reply(entry, m.req, await pluginMenu(at, m.items));
+      if (m.type === "ui-confirm") return reply(entry, m.req, await pluginConfirm(at, m));
+      return reply(entry, m.req, await pluginInput(S, at, m));
+    }
     case "image-nearby": {
       if (!need("images")) return;
       try { reply(entry, m.req, await invoke("image_nearby", { path: String(m.path ?? "") })); } catch (e) { reply(entry, m.req, null, String(e)); }
@@ -671,14 +748,22 @@ function pluginViewElement(S, key, kind) {
     // window's shortcuts (with ⌘ or ⌃) stay the window's.
     canvas.tabIndex = 0;
     canvas.addEventListener("pointerdown", () => canvas.focus());
+    // A right-click (or ⌃-click): the view's own menu, if it has one.
+    canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); canvas.focus(); send("pointer", { type: "contextmenu", ...pt(e) }); });
     canvas.addEventListener("keydown", (e) => {
-      // ⌘ (Ctrl off macOS) with an arrow or [ ]: no window shortcut, the view's
-      // (a file browser's up, back and forward).
-      const mod = (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && /^(Arrow(Up|Down|Left|Right)|\[|\])$/.test(e.key);
+      // ⌘ (Ctrl off macOS) with an arrow, [ ], C X V A I or ⌫: the view's,
+      // not the window's (a file browser's up, back and forward, copy, cut,
+      // paste, select all, get info, move to the Trash).
+      const mod = (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && /^(Arrow(Up|Down|Left|Right)|\[|\]|[cxvai]|Backspace|Delete)$/i.test(e.key);
       if (((e.metaKey || e.ctrlKey) && !mod) || e.isComposing) return;
       if (mod || /^(Arrow|Page|Home$|End$| $)/.test(e.key)) e.preventDefault();
-      send("key", { key: e.key, code: e.code, shift: e.shiftKey, alt: e.altKey, mod });
+      send("key", { key: mod && e.key.length === 1 ? e.key.toLowerCase() : e.key, code: e.code, shift: e.shiftKey, alt: e.altKey, mod });
     });
+    // The Edit menu's Copy, Cut and Paste (macOS sends them to the focused
+    // element instead of the keys): the same as ⌘C, ⌘X and ⌘V.
+    for (const [type, key] of [["copy", "c"], ["cut", "x"], ["paste", "v"]]) {
+      canvas.addEventListener(type, (e) => { e.preventDefault(); send("key", { key, code: `Key${key.toUpperCase()}`, shift: false, alt: false, mod: true }); });
+    }
   }
   return el;
 }
@@ -839,9 +924,110 @@ function pluginTabInput(S, text, atts = []) {
   if (!pluginTabSend(S, "input", { text, paths })) sys(S, tx("✗ {plugin} isn't running, so nothing here can take this.", { plugin: pluginTabName(S) }));
 }
 
-/** Files dropped on a plugin tab. */
-function pluginTabDrop(S, paths) {
-  if (!pluginTabSend(S, "drop", { paths })) sys(S, tx("✗ {plugin} isn't running, so nothing here can take this.", { plugin: pluginTabName(S) }));
+/** Files dropped on a plugin tab; `pos`: where (the window's physical pixels). */
+function pluginTabDrop(S, paths, pos) {
+  if (!pluginTabSend(S, "drop", { paths, ...pluginDropPoint(S, pos) })) sys(S, tx("✗ {plugin} isn't running, so nothing here can take this.", { plugin: pluginTabName(S) }));
+}
+
+/** Files dragged over a plugin tab (pos), or away from it (null): "dropover". */
+function pluginTabDragOver(S, pos) {
+  const at = pos ? pluginDropPoint(S, pos) : {};
+  if (S.dragOver === !!pos && !pos) return;
+  S.dragOver = !!pos;
+  pluginTabSend(S, "dropover", pos ? at : { x: null, y: null });
+}
+
+/** A drop's position (physical pixels in the window) on the tab's canvas. */
+function pluginDropPoint(S, pos) {
+  const c = S.view?.el?.querySelector("canvas");
+  if (!c || !pos) return {};
+  const k = window.devicePixelRatio || 1, r = c.getBoundingClientRect();
+  return { x: pos.x / k - r.left, y: pos.y / k - r.top };
+}
+
+// ---------- popups over a plugin's tab (paw.ui) ----------
+
+/** A point on the tab's canvas, in the window (null when it isn't shown). */
+function pluginCanvasPoint(S, x, y) {
+  const c = S.view?.el?.querySelector("canvas");
+  if (!c || !paneOf(S)) return null;
+  const r = c.getBoundingClientRect();
+  if (!r.width) return null;
+  return { x: r.left + Math.max(0, Math.min(r.width, x)), y: r.top + Math.max(0, Math.min(r.height, y)), canvas: c };
+}
+
+/** paw.ui.menu: the window's context menu, at that point. */
+function pluginMenu(at, raw) {
+  const items = (Array.isArray(raw) ? raw : []).slice(0, 60).map((it) => it === "-" ? "-" : {
+    id: String(it?.id ?? ""), label: String(it?.label ?? "").slice(0, 80), sub: it?.sub ? String(it.sub).slice(0, 24) : "",
+    check: !!it?.check, disabled: !!it?.disabled,
+  }).filter((it) => it === "-" || it.label);
+  return new Promise((resolve) => {
+    let picked = false;
+    contextMenu(at.x, at.y, items.map((it) => it === "-" ? it : { ...it, run: () => { picked = true; resolve(it.id); } }), {
+      onClose: () => setTimeout(() => { if (!picked) resolve(null); at.canvas.focus(); }, 0),
+    });
+  });
+}
+
+/** paw.ui.confirm: "Are you sure?" by that point, Yes or No (y / n, Return / Esc). */
+function pluginConfirm(at, { question, detail, yes }) {
+  document.querySelector(".plugin-pop")?.dispatchEvent(new Event("cancel"));
+  const box = div("plugin-pop menu");
+  box.setAttribute("role", "alertdialog");
+  box.innerHTML = `<div class="pp-q"><b>${esc(tx("Are you sure?"))}</b> ${esc(String(question).slice(0, 300))}</div>` +
+    (detail ? `<div class="pp-detail">${esc(String(detail).slice(0, 400))}</div>` : "") +
+    `<div class="pp-acts"><button type="button" class="tk-btn" data-no>${esc(tx("No"))}</button><button type="button" class="tk-btn danger" data-yes>${esc(String(yes || "").slice(0, 40) || tx("Yes"))}</button></div>`;
+  document.body.appendChild(box);
+  const w = box.offsetWidth, h = box.offsetHeight;
+  box.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, at.x))}px`;
+  box.style.top = `${Math.max(8, Math.min(window.innerHeight - h - 8, at.y))}px`;
+  return new Promise((resolve) => {
+    const done = (v) => {
+      box.remove();
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onDown, true);
+      at.canvas.focus();
+      resolve(v);
+    };
+    const onKey = (e) => {
+      const k = e.key.toLowerCase();
+      if (k === "escape" || k === "n") { e.preventDefault(); e.stopPropagation(); done(false); }
+      else if (k === "enter" || k === "y") { e.preventDefault(); e.stopPropagation(); done(true); }
+    };
+    const onDown = (e) => { if (!box.contains(e.target)) done(false); };
+    box.addEventListener("cancel", () => done(false));
+    box.querySelector("[data-yes]").onclick = () => done(true);
+    box.querySelector("[data-no]").onclick = () => done(false);
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onDown, true);
+    box.querySelector("[data-yes]").focus();
+  });
+}
+
+/** paw.ui.input: a text field over the canvas (a name being edited in place). */
+function pluginInput(S, at, { width, height, value, select, align }) {
+  document.querySelector(".plugin-field")?.blur();
+  const host = S.view.el;
+  const r = host.getBoundingClientRect();
+  const f = document.createElement("input");
+  f.className = "plugin-field";
+  f.spellcheck = false;
+  f.value = String(value).slice(0, 1000);
+  f.style.cssText = `left:${at.x - r.left}px;top:${at.y - r.top}px;width:${Math.max(40, Math.min(r.width, width))}px;height:${Math.max(16, Math.min(60, height))}px;text-align:${align}`;
+  host.appendChild(f);
+  f.focus();
+  if (select) f.setSelectionRange(Math.max(0, select[0] | 0), Math.max(0, select[1] | 0)); else f.select();
+  return new Promise((resolve) => {
+    let over = false;
+    const done = (v) => { if (over) return; over = true; f.remove(); at.canvas.focus(); resolve(v); };
+    f.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); done(f.value); }
+      else if (e.key === "Escape") { e.preventDefault(); done(null); }
+    });
+    f.addEventListener("blur", () => done(f.value));
+  });
 }
 
 /** ⌘+ / ⌘− / ⌘0 in a plugin tab: its zoom, not the font's. */

@@ -2542,6 +2542,11 @@ function paneAtDrop(pos) {
 }
 function showDropTarget(pos) {
   const P = pos === null ? null : paneAtDrop(pos);
+  // A plugin's tab hears where files are dragged over it (a folder to drop on).
+  for (const Q of panes.values()) {
+    const S = Q.sid != null ? sessions.get(Q.sid) : null;
+    if (S?.plugin) pluginTabDragOver(S, Q === P ? pos : null);
+  }
   for (const Q of panes.values()) withPane(Q, () => $("input-wrap")?.classList.toggle("drop-here", Q === P && Q.sid != null));
 }
 listen("tauri://drag-enter", (e) => showDropTarget(e.payload?.position));
@@ -2554,7 +2559,7 @@ listen("tauri://drag-drop", async (e) => {
   const S = P?.sid != null ? sessions.get(P.sid) : null;
   if (!S || !paths.length) return;
   if (focusedPane !== P) focusPane(P, false);
-  if (S.plugin) return pluginTabDrop(S, paths);
+  if (S.plugin) return pluginTabDrop(S, paths, e.payload?.position);
   let r;
   try {
     r = await invoke("attach_paths", { paths, session: S.pawId });
@@ -4044,7 +4049,8 @@ function renameGroup(g) {
 
 // A context menu in the shared #menu element: items are
 // { label, sub?, run } or "-" for a separator, or { swatches: [...] }.
-function contextMenu(x, y, items) {
+function contextMenu(x, y, items, { onClose } = {}) {
+  menuOnClose = onClose ?? null;
   const menu = $("menu");
   menu.innerHTML = "";
   menu.classList.remove("menu-stack");
@@ -4064,8 +4070,10 @@ function contextMenu(x, y, items) {
       continue;
     }
     const b = document.createElement("button");
-    b.className = "menu-item" + (it.dot ? " with-dot" : "");
+    b.className = "menu-item" + (it.dot ? " with-dot" : "") + ("check" in it ? " with-check" : "");
+    b.disabled = !!it.disabled;
     b.innerHTML = (it.dot ? `<span class="mi-dot" style="background:${it.dot}"></span>` : "") +
+      ("check" in it ? `<span class="mi-check">${it.check ? "✓" : ""}</span>` : "") +
       `<span class="mi-name">${esc(it.label)}</span>` + (it.sub ? `<span class="mi-sub">${esc(it.sub)}</span>` : "");
     b.onclick = () => { closeMenu(); it.run(); };
     menu.appendChild(b);
@@ -6552,7 +6560,14 @@ function openMenu() {
   menu.style.top = `${r.bottom + 4}px`;
   menu.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
 }
-function closeMenu() { $("menu").classList.add("hidden"); }
+// Called once when the menu closes (contextMenu's onClose), picked or not.
+let menuOnClose = null;
+function closeMenu() {
+  $("menu").classList.add("hidden");
+  const f = menuOnClose;
+  menuOnClose = null;
+  f?.();
+}
 $("tab-menu").onclick = (e) => { e.stopPropagation(); $("menu").classList.contains("hidden") ? openMenu() : closeMenu(); };
 document.addEventListener("mousedown", (e) => { if (!e.target.closest("#menu, #tab-menu")) closeMenu(); });
 // Clicking a menu item doesn't take the selection away (Copy, Create a task).

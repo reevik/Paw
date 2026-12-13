@@ -99,6 +99,7 @@ I18N.add("tr", {
   "open tabs of its own and draw in them": "kendi sekmelerini açmak ve içlerinde çizim yapmak",
   "open image files from your disk and images from the web": "diskinizdeki görsel dosyalarını ve web'deki görselleri açmak",
   "list the files in your folders and open them in their apps": "klasörlerinizdeki dosyaları listelemek ve onları kendi uygulamalarında açmak",
+  "copy, move, rename and make files and folders, and move them to the Trash": "dosya ve klasörleri kopyalamak, taşımak, yeniden adlandırmak, oluşturmak ve Çöp Sepeti'ne atmak",
   "The image couldn't be shown: {error}": "Görsel gösterilemedi: {error}",
   "it can't be decoded": "çözümlenemiyor",
   "Type for {plugin}… (/help for commands)": "{plugin} için yazın… (komutlar için /help)",

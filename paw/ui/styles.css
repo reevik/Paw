@@ -371,6 +371,21 @@ button:disabled { opacity: .4; pointer-events: none; }
 .menu-stack .menu-item { flex-direction: column; align-items: stretch; gap: 1px; }
 .menu-stack .mi-sub { padding-left: 1.3em; }
 .menu-sep { height: 1px; background: var(--hair); margin: 5px 6px; }
+.menu-item:disabled { opacity: .4; pointer-events: none; }
+.mi-check { width: 1em; flex: none; text-align: center; color: var(--accent); }
+.menu-item:hover .mi-check { color: white; }
+/* paw.ui.confirm: "Are you sure?" over a plugin's tab (plugins.js). */
+.plugin-pop { min-width: 260px; max-width: 360px; padding: 12px 12px 10px; line-height: 1.4; }
+.plugin-pop .pp-q b { font-weight: 600; }
+.plugin-pop .pp-detail { margin-top: 4px; color: var(--text-3); font-size: 12px; }
+.plugin-pop .pp-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+/* paw.ui.input: a name edited in place, over a plugin's canvas. */
+.plugin-field {
+  position: absolute; z-index: 5; box-sizing: border-box; padding: 1px 4px; margin: 0;
+  font: 400 11.5px -apple-system, system-ui, sans-serif; color: var(--t-fg);
+  background: var(--t-bg-solid); border: 1px solid var(--t-accent); border-radius: 4px; outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--t-accent) 25%, transparent);
+}
 .menu-empty { padding: 8px 10px; color: var(--text-3); font-size: 12px; }
 .mini-avatar {
   width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; flex-shrink: 0;

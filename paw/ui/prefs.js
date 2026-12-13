@@ -1477,6 +1477,7 @@ const PERMISSION_TEXT = {
   tabs: tx("open tabs of its own and draw in them"),
   images: tx("open image files from your disk and images from the web"),
   files: tx("list the files in your folders and open them in their apps"),
+  "files-write": tx("copy, move, rename and make files and folders, and move them to the Trash"),
 };
 const plState = { catalog: null, installed: [], error: "", loading: false, busy: new Set(), appVersion: "" };
 const older = (a, b) => {

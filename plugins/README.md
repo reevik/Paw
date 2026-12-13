@@ -82,7 +82,8 @@ and Paw refuses anything else.
 | `views` | draw on a plan's board, next to its graph (the view sees that plan) |
 | `tabs` | open tabs of its own (or panes beside a tab, in a split) and draw in them; it hears what's typed in them and the files dropped on them |
 | `images` | open image files from disk and images from the web (Paw reads them and hands over only images) |
-| `files` | list what's in a folder (names, sizes, dates; not the files' contents) and open a file the way `/open` does: text in the terminal's editor, an image in an image tab, anything else in its app |
+| `files` | list what's in a folder (names, sizes, dates; not the files' contents), see a file's details (Get Info), show it in Finder, put paths on the clipboard, and open a file the way `/open` does: text in the terminal's editor, an image in an image tab, anything else in its app |
+| `files-write` | copy, move, rename and make files and folders, and move them to the Trash (never overwriting anything or deleting outright) |
 
 A catalog entry asking for a permission the Paw reading it doesn't know is
 listed as needing a newer Paw too, even without `min_paw`. Paw 1.2.1 and older can't read such a catalog at
@@ -167,13 +168,16 @@ paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["
   ctx.setCursor("grab");
   ctx.on("action", ({ id }) => {});            // a button was clicked
   ctx.on("input", ({ text, paths }) => {});    // Enter in the tab's prompt (paths: attached files)
-  ctx.on("drop", ({ paths }) => {});           // files dropped on the tab
+  ctx.on("drop", ({ paths, x, y }) => {});     // files dropped on the tab (x, y: where on the canvas)
+  ctx.on("dropover", ({ x, y }) => {});        // files dragged over it (x null: dragged away or dropped)
   ctx.on("open", ({ source, mime, folder, list }) => {}); // show this (from /open, with `files` or `folders`)
   ctx.on("key", ({ key, code, shift, alt, mod }) => {}); // keys while the canvas has focus (a click gives it);
-  // mod: ⌘ (Ctrl on Linux) with an arrow, [ or ], which reach the tab; other ⌘ keys stay the window's
+  // mod: ⌘ (Ctrl on Linux) with an arrow, [ ], C, X, V, A, I or ⌫ (key in lowercase), which
+  // reach the tab, as do the Edit menu's Copy, Cut and Paste; other ⌘ keys stay the window's
   ctx.on("zoom", ({ dir }) => {});             // ⌘+ (1), ⌘− (−1), ⌘0 (0) in the tab
   ctx.on("gesture", ({ type, scale, x, y }) => {}); // a trackpad pinch: start, change, end
-  // and "pointer", "wheel" (with ctrl and meta), "resize", "visible", "close" as for a view
+  // and "pointer", "wheel" (with ctrl and meta), "resize", "visible", "close" as for a view;
+  // a tab's "pointer" also has type "contextmenu" (a right-click, or ⌃-click on macOS)
 });
 const id = await paw.openTab("viewer", { state: { source: "…" }, title: "photo.png" });
 await paw.openTab("viewer", { split: "right" }); // or "down": in a pane beside the focused tab
@@ -208,6 +212,33 @@ const dir = await paw.files.list("~/Pictures", { tab, hidden: false });
 // beside this one; anything else, a folder too, in its app. Resolves to
 // "text", "image", "file", "folder" or "url".
 await paw.files.open(dir.entries[0].path, { tab });
+await paw.files.reveal(path);           // shown in Finder (the file manager elsewhere), selected
+await paw.files.copyPaths([path, path2]); // their full paths on the clipboard, one a line
+
+// Changing files (needs "files-write"): full paths only. Nothing is ever
+// overwritten or deleted outright. Copy, move and trash resolve to
+// { done: [new paths], failed: ["name: why"] }, doing what they can.
+await paw.files.copy(paths, folder);    // a name already there gets " copy", " copy 2"… (Finder's way)
+await paw.files.move(paths, folder);    // one whose name is taken there stays where it is
+const renamed = await paw.files.rename(path, "new name.txt"); // its new path; refused if the name's taken
+const made = await paw.files.newFolder(folder);   // "untitled folder" (" 2"…), or newFolder(folder, "name")
+await paw.files.trash(paths);           // to the Trash (Put Back works): ask first, with paw.ui.confirm
+const about = await paw.files.info(path); // "files" is enough for this one
+// { path, name, kind ("folder" | "file" | "link"), size, items, partial, created,
+//   modified, mode ("rwxr-xr-x"), readonly, hidden, link } — a folder's size and
+//   items are added up, for 3 seconds at most (then partial: at least that much)
+
+// Popups over a plugin's tab (needs "tabs"), at x, y on its canvas (as a
+// pointer event gives them): the window's own menu, "Are you sure?", and a
+// text field to edit a name in place.
+const picked = await paw.ui.menu([
+  { id: "open", label: "Open", sub: "↩" }, "-",
+  { id: "hidden", label: "Show Hidden Files", check: true },
+  { id: "paste", label: "Paste", disabled: true },
+], { tab, x, y });                      // its id, or null
+const sure = await paw.ui.confirm("Move 3 items to the Trash?", { tab, x, y, yes: "Move to Trash", detail: "…" });
+const name = await paw.ui.input({ tab, x, y, width: 120, height: 20, value: "notes.txt", select: [0, 5], align: "center" });
+// the text when Return is pressed or it loses focus; null on Esc
 
 // Paw's language ("en", "de" or "tr"), for a plugin's own texts.
 paw.language;

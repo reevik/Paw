@@ -166,6 +166,10 @@ paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["
   ctx.setState({ source: "/path/photo.png" }); // JSON, up to 64 KB
   ctx.setPlaceholder("Path or URL…");
   ctx.setCursor("grab");
+  // What the tab shows, in words, for the agent in a tab beside it (up to 4 KB;
+  // "" for nothing). Paw adds it to the user's next message while this tab is
+  // on screen, if it changed since their last one, and shows that it did.
+  ctx.setContext("The File Browser shows the folder /Users/me/Pictures.\nSelected in it: /Users/me/Pictures/cat.png");
   ctx.on("action", ({ id }) => {});            // a button was clicked
   ctx.on("input", ({ text, paths }) => {});    // Enter in the tab's prompt (paths: attached files)
   ctx.on("drop", ({ paths, x, y }) => {});     // files dropped on the tab (x, y: where on the canvas)

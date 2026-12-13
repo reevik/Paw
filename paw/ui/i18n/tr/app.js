@@ -394,6 +394,7 @@ I18N.add("tr", {
   "shared {n} external skill": "{n} harici beceri paylaşıldı",
   "shared {n} shell outputs": "{n} kabuk çıktısı paylaşıldı",
   "shared {n} shell output": "{n} kabuk çıktısı paylaşıldı",
+  "shared what {tabs} shows": "{tabs} içeriği paylaşıldı",
   "(long output — trimmed when it was saved)": "(uzun çıktı — kaydedilirken kısaltıldı)",
   "session {id} · {model}": "oturum {id} · {model}",
   "Thinking…": "Düşünüyor…",

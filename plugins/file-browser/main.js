@@ -30,6 +30,10 @@
 // (moved from the same disk, copied from another); ⌘I: Get Info; ⌘⌫: to
 // the Trash, once you've said yes; F2: rename in place.
 //
+// The agent in the tab beside it hears what it shows (ctx.setContext): the
+// folder and the full paths of what's selected (the Image tab: its image),
+// with your next message, when that changed.
+//
 // An image: zoom with the buttons, + / − / 0 (fit) / 1 (100 %), ⌘+ / ⌘−, a
 // pinch or ⌘-scroll; drag or scroll to move around; double-click switches
 // between fit and 100 %.
@@ -790,6 +794,7 @@ class FolderTab extends Pane {
 
   chrome() {
     if (this.browser && this.browser.on) return this.browser.chrome();
+    tellAgent(this.ctx, "");
     if (!this.loading) this.ctx.setStatus("");
     this.ctx.setActions([]);
     this.ctx.setCursor(this.loading ? "progress" : "default");
@@ -992,6 +997,7 @@ class Viewer extends Pane {
       if (this.anim) parts.push(t("{n} frames", { n: this.anim.frames.length }));
       parts.push(`${Math.round(this.s * 100)} %`);
       this.ctx.setStatus(parts.join(" · "));
+      tellAgent(this.ctx, `The Image tab shows ${img.path || img.url} (${img.width} × ${img.height}, ${TYPE[img.mime] || img.mime}, ${img.size} bytes).`);
       const actual = !this.fit && Math.abs(this.s - 1) < 1e-6;
       this.ctx.setActions([
         { id: "out", label: "−", title: t("Zoom out (−)") },
@@ -1002,6 +1008,7 @@ class Viewer extends Pane {
     } else {
       if (!this.loading) this.ctx.setStatus("");
       this.ctx.setActions([]);
+      tellAgent(this.ctx, "");
     }
     this.ctx.setCursor(img ? "grab" : this.loading ? "progress" : "default");
   }
@@ -1404,6 +1411,7 @@ class Browser {
       : chosen.length ? [t("{n} of {total} selected", { n: chosen.length, total: this.n }), bytes ? fmtSize(bytes) : ""] : [count];
     if (this.set.truncated) parts.push(t("the first {n} shown", { n: this.n }));
     if (!this.v.loading) this.v.ctx.setStatus(parts.filter(Boolean).join(" · "));
+    tellAgent(this.v.ctx, folderContext(this));
     const sortLabel = { name: t("Name"), date: t("Date"), size: t("Size") }[prefs.sort];
     const actions = [];
     if (folder) {
@@ -1798,6 +1806,33 @@ function wrap(g, text, max) {
   }
   if (line.trim()) out.push(line.trim());
   return out.length ? out : [""];
+}
+
+/** Tell the agent beside the tab what it shows (in English: it's for the
+ *  agent, not for you), when that changed. */
+function tellAgent(ctx, text) {
+  if (ctx.told === text || typeof ctx.setContext !== "function") return;
+  ctx.told = text;
+  ctx.setContext(text);
+}
+
+/** What a File Browser shows, for the agent: the folder and what's selected. */
+function folderContext(b) {
+  const lines = [];
+  if (b.set.folder) {
+    const notes = [b.n === 1 ? "1 item" : `${b.n} items`];
+    if (b.set.truncated) notes.push("only the first ones listed");
+    if (!prefs.hidden) notes.push("hidden files not shown");
+    lines.push(`The File Browser shows the folder ${b.set.folder} (${notes.join(", ")}).`);
+  } else lines.push(`The File Browser shows ${b.n} images from the web.`);
+  const chosen = b.chosenItems();
+  if (!chosen.length) lines.push("Nothing is selected in it.");
+  else {
+    lines.push(`Selected in it (${chosen.length}):`);
+    for (const it of chosen.slice(0, 40)) lines.push(`- ${it.source}${it.kind === "folder" ? " (folder)" : it.size != null ? ` (${it.size} bytes)` : ""}`);
+    if (chosen.length > 40) lines.push(`- … and ${chosen.length - 40} more`);
+  }
+  return lines.join("\n");
 }
 
 /** What a file is, for Get Info. */

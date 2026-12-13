@@ -99,6 +99,9 @@ const PLUGIN_BOOTSTRAP = String.raw`
         setActions(list) { set({ actions: (list || []).map((a) => ({ id: String(a.id), label: String(a.label ?? a.id), title: String(a.title ?? ""), primary: !!a.primary, disabled: !!a.disabled, on: !!a.on })) }); },
         setPlaceholder(text) { set({ placeholder: String(text ?? "") }); },
         setCursor(cursor) { set({ cursor: String(cursor ?? "") }); },
+        // What the tab shows, in words, for the agent beside it ("" for nothing):
+        // sent with the user's next message while the tab is on screen, if it changed.
+        setContext(text) { set({ context: String(text ?? "") }); },
       });
       else Object.assign(ctx, {
         task: m.task,
@@ -161,7 +164,7 @@ const PLUGIN_BOOTSTRAP = String.raw`
     },
     /** A kind of tab of the plugin's own (needs "tabs"): handler(ctx) is called
      *  for each one opened, with a canvas like a view's and ctx.tab, ctx.state,
-     *  setState, setTitle, setStatus, setActions, setPlaceholder, setCursor;
+     *  setState, setTitle, setStatus, setActions, setPlaceholder, setCursor, setContext;
      *  ctx.on("input" | "drop" | "dropover" | "open" | "action" | "key" | "zoom" | "pointer" | "wheel" |
      *  "gesture" | "resize" | "visible" | "close", fn). opts: { label,
      *  placeholder, menu (offered in the new-tab menu; true by default),
@@ -454,6 +457,7 @@ async function pluginMessage(entry, m) {
       if ("status" in m) p.status = String(m.status).slice(0, 200);
       if ("placeholder" in m) { p.placeholder = String(m.placeholder).slice(0, 120); inPane(S, renderHeader); }
       if ("actions" in m) p.actions = (m.actions ?? []).slice(0, 12);
+      if ("context" in m) p.context = String(m.context ?? "").slice(0, 4000);
       if ("cursor" in m) { const c = v.el.querySelector("canvas"); if (c) c.style.cursor = /^[a-z-]{0,20}$/.test(m.cursor) ? m.cursor : ""; }
       if ("status" in m || "actions" in m || "title" in m) inPane(S, () => renderPluginHead(S));
       return;

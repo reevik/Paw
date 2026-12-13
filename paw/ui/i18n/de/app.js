@@ -394,6 +394,7 @@ I18N.add("de", {
   "shared {n} external skill": "{n} externen Skill geteilt",
   "shared {n} shell outputs": "{n} Shell-Ausgaben geteilt",
   "shared {n} shell output": "{n} Shell-Ausgabe geteilt",
+  "shared what {tabs} shows": "Inhalt von {tabs} geteilt",
   "(long output — trimmed when it was saved)": "(lange Ausgabe — beim Speichern gekürzt)",
   "session {id} · {model}": "Sitzung {id} · {model}",
   "Thinking…": "Denkt nach…",

@@ -2873,6 +2873,22 @@ function renderMarkdown(md, breaks = false) {
 // right. The buttons are Paw's own, added after DOMPurify (which removes any a
 // reply brings). Run shows only in a tab's conversation, where there is a shell.
 const SHELL_LANGS = new Set(["bash", "sh", "zsh", "shell", "console", "shell-session", "fish", "terminal"]);
+/** A code block's text, coloured by highlight.js (vendor/highlight.js) when
+ *  it's tagged with a language it knows; null when it isn't. Kept for a
+ *  while: a streaming reply is drawn again with every bit that arrives. */
+const highlighted = new Map();
+function highlightCode(text, lang) {
+  if (!lang || !window.hljs?.getLanguage(lang)) return null;
+  const key = `${lang}\u0000${text}`;
+  let html = highlighted.get(key);
+  if (html == null) {
+    try { html = hljs.highlight(text, { language: lang, ignoreIllegals: true }).value; } catch { return null; }
+    if (highlighted.size > 300) highlighted.delete(highlighted.keys().next().value);
+  } else highlighted.delete(key); // most recently used goes last
+  highlighted.set(key, html);
+  return html;
+}
+
 function withCodeActions(html) {
   if (!html.includes("<pre")) return html;
   const t = document.createElement("template");
@@ -2883,6 +2899,9 @@ function withCodeActions(html) {
     const lang = (code.className.match(/language-([\w-]+)/)?.[1] ?? "").toLowerCase();
     // Shell-tagged, or untagged and one line (`git status`): a command.
     const run = SHELL_LANGS.has(lang) || (!lang && !code.textContent.trim().includes("\n"));
+    // highlight.js escapes the text itself: its spans are the only markup.
+    const coloured = highlightCode(code.textContent, lang);
+    if (coloured != null) { code.innerHTML = coloured; code.classList.add("hljs"); }
     const box = document.createElement("div");
     box.className = "code-block";
     const acts = document.createElement("div");

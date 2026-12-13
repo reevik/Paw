@@ -38,6 +38,13 @@
    "license": "MIT",
    "url": "https://github.com/mermaid-js/mermaid",
    "about": "Diagrams in agent replies"
+  },
+  {
+   "name": "highlight.js",
+   "version": "11.12.0",
+   "license": "BSD-3-Clause",
+   "url": "https://github.com/highlightjs/highlight.js",
+   "about": "Colours code in agent replies"
   }
  ],
  "rust": [

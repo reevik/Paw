@@ -22,6 +22,7 @@ VENDOR = [
     {"name": "marked", "version": "12.0.2", "license": "MIT", "url": "https://github.com/markedjs/marked", "about": "Markdown in agent replies"},
     {"name": "DOMPurify", "version": "3.1.6", "license": "MPL-2.0 OR Apache-2.0", "url": "https://github.com/cure53/DOMPurify", "about": "Keeps rendered replies safe"},
     {"name": "Mermaid", "version": "12.4.1", "license": "MIT", "url": "https://github.com/mermaid-js/mermaid", "about": "Diagrams in agent replies"},
+    {"name": "highlight.js", "version": "11.12.0", "license": "BSD-3-Clause", "url": "https://github.com/highlightjs/highlight.js", "about": "Colours code in agent replies"},
 ]
 
 # Shown first, with a line on what each one does for Paw.

@@ -601,6 +601,20 @@ html.linux .sidebar-top { height: 12px; }
   white-space: pre; line-height: 1.5;
 }
 .md pre code { padding: 0; background: none; font-size: .95em; color: var(--t-fg); }
+/* Code coloured by highlight.js (highlightCode in app.js), in the theme's
+   terminal colours, so it reads like the rest of the tab in any theme. */
+.hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-template-tag { color: var(--t-purple); }
+.hljs-string, .hljs-regexp, .hljs-char, .hljs-symbol, .hljs-addition, .hljs-selector-attr { color: var(--t-green); }
+.hljs-number, .hljs-literal, .hljs-meta, .hljs-title.class_, .hljs-selector-class, .hljs-template-variable { color: var(--t-yellow); }
+.hljs-title, .hljs-title.function_, .hljs-section, .hljs-selector-id { color: var(--t-blue); }
+.hljs-type, .hljs-built_in, .hljs-attr, .hljs-attribute, .hljs-property, .hljs-link, .hljs-meta .hljs-keyword { color: var(--t-cyan); }
+.hljs-name, .hljs-tag .hljs-name, .hljs-variable.language_, .hljs-deletion, .hljs-selector-pseudo { color: var(--t-red); }
+.hljs-comment, .hljs-quote { color: var(--t-dim); font-style: italic; }
+.hljs-meta .hljs-string { color: var(--t-green); }
+.hljs-params, .hljs-subst, .hljs-operator, .hljs-punctuation, .hljs-variable { color: inherit; }
+.hljs-section, .hljs-strong { font-weight: 600; }
+.hljs-emphasis { font-style: italic; }
+.hljs-link { text-decoration: underline; }
 /* A code block with Copy / Run at its right (withCodeActions in app.js). */
 .code-block {
   display: flex; align-items: flex-start; gap: 8px; margin: .4em 0 .8em; padding: 8px 8px 8px 12px;

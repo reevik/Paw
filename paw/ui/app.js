@@ -1672,6 +1672,14 @@ listen("shell:done", ({ payload: d }) => {
   if (d.cwd) S.cwd = d.cwd;
   inPane(S, renderAttachments);
   pluginShellDone(S, d.code);
+  if (S.afterEdit != null) {
+    // The editor's own tab: the tab it covered back in its pane, and it closes.
+    const back = sessions.get(S.afterEdit);
+    S.afterEdit = null;
+    const P = paneOf(S);
+    if (P && back && !paneOf(back)) { if (focusedPane !== P) focusPane(P, false); select(back.sid); }
+    setTimeout(() => closeSession(S.sid), 0);
+  }
   if (S.shellCmd) pluginEvent("command", { tab: pluginTab(S), command: S.shellCmd, code: d.code });
   shareShortOutput(S);
   refreshShellCommands(); // pick up anything just installed (brew install …)
@@ -4400,7 +4408,19 @@ async function openSpec(spec) {
 /** A file in the terminal's editor ($VISUAL, else $EDITOR, else vi), in the
  *  tab's terminal; in a new tab there when its shell is busy. */
 async function editInTerminal(S, file) {
-  if (!S || S.shellBusy || S.raw || S.plugin) S = await newSession(undefined, S ? { cwd: S.cwd } : {});
+  // From a plugin's tab (the File Browser): not in its pane, but in the pane
+  // of a terminal beside it, if there is one.
+  if (S?.plugin) {
+    const other = [...panes.values()].find((P) => P.sid != null && P.sid !== S.sid && !sessions.get(P.sid)?.plugin);
+    if (other) { focusPane(other, false); S = sessions.get(other.sid); }
+  }
+  if (!S || S.shellBusy || S.raw || S.plugin) {
+    // A tab just for the editor: when it exits, the tab it covered comes back
+    // and this one goes.
+    const back = focusedPane?.sid ?? null;
+    S = await newSession(undefined, S ? { cwd: S.cwd } : {});
+    if (S && back != null && back !== S.sid) S.afterEdit = back;
+  }
   if (!S) return;
   // eval: so an editor with arguments ("code --wait") works in zsh as in bash.
   const path = shq(file).replace(/[$`"\\]/g, "\\$&");

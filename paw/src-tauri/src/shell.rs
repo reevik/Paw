@@ -168,14 +168,19 @@ fn sq(s: &str) -> String {
 
 const MARKER_FN: &str = r#"printf '\033]7770;done;%s;%s\007' "$__rc" "$PWD""#;
 const READY: &str = r#"printf '\033]7770;ready;0;%s\007' "$PWD""#;
-/// After a command that had the terminal echo on (an interactive one, see
-/// `with_echo`): off again, as the hidden shell keeps it.
-const ECHO_OFF_AGAIN: &str = r#"[[ -n "$__paw_tty" ]] && { stty -echo 2>/dev/null; unset __paw_tty; }"#;
+/// After every command, the hidden shell is put back as it was set up: a
+/// command may have changed it. `reset`, `stty sane` or an interactive one
+/// (see `with_echo`) turn the terminal's echo on, and every later command line
+/// would show up as output. `source ~/.zshrc` or `PS1=…` bring prompts back,
+/// and a history file that `__paw_run` lines would go into. The terminal
+/// settings are restored to those saved at setup (`__paw_stty`).
+const ZSH_QUIET_FN: &str = r#"__paw_quiet() { unset HISTFILE; SAVEHIST=0; unsetopt zle prompt_cr prompt_sp 2>/dev/null; PROMPT=''; PS1=''; RPROMPT=''; RPS1=''; PS2=''; precmd_functions=(); preexec_functions=(); unfunction precmd preexec 2>/dev/null; [[ -n "$__paw_stty" ]] && stty "$__paw_stty" 2>/dev/null; unset __paw_tty; }"#;
+const BASH_QUIET_FN: &str = r#"__paw_quiet() { unset HISTFILE; set +o emacs +o vi 2>/dev/null; PS1=''; PS2=''; PROMPT_COMMAND=''; [[ -n "$__paw_stty" ]] && stty "$__paw_stty" 2>/dev/null; unset __paw_tty; }"#;
 
 /// An interactive command (ssh, a REPL, psql…) runs with the terminal's echo
 /// on. The hidden shell keeps it off, and programs take that over: ssh copies
 /// the terminal's settings to the remote one, whose shell then doesn't show
-/// what you type (as for a password). `__paw_run` turns it off again after.
+/// what you type (as for a password). `__paw_quiet` turns it off again after.
 fn with_echo(command: &str) -> String {
     format!("__paw_tty=1; stty echo 2>/dev/null; {command}")
 }
@@ -190,8 +195,8 @@ const BASH_NAMES_FN: &str = r#"__paw_names() { local n; n="$(compgen -A alias -A
 /// PROMPT_COMMAND, cleared here), so none of this reaches ~/.bash_history.
 fn bash_setup_line() -> String {
     format!(
-        "unset HISTFILE; stty -echo 2>/dev/null; set +o emacs +o vi 2>/dev/null; PS1=''; PS2=''; PROMPT_COMMAND=''; \
-         {BASH_NAMES_FN}; __paw_run() {{ eval \"$1\"; local __rc=$?; {ECHO_OFF_AGAIN}; __paw_names; {MARKER_FN}; }}; __paw_names; {READY}\n"
+        "unset HISTFILE; stty -echo 2>/dev/null; __paw_stty=\"$(stty -g 2>/dev/null)\"; set +o emacs +o vi 2>/dev/null; PS1=''; PS2=''; PROMPT_COMMAND=''; \
+         {BASH_NAMES_FN}; {BASH_QUIET_FN}; __paw_run() {{ eval \"$1\"; local __rc=$?; __paw_quiet; __paw_names; {MARKER_FN}; }}; __paw_names; {READY}\n"
     )
 }
 
@@ -221,12 +226,13 @@ fn prepare_zdotdir() -> std::io::Result<PathBuf> {
          # Paw's hidden shell: no history file, no prompt, no echo, no line editor.\n\
          unset HISTFILE; SAVEHIST=0\n\
          setopt no_inc_append_history no_share_history no_append_history 2>/dev/null\n\
-         stty -echo 2>/dev/null; unsetopt zle prompt_cr prompt_sp 2>/dev/null\n\
+         stty -echo 2>/dev/null; unsetopt zle prompt_cr prompt_sp 2>/dev/null; __paw_stty=\"$(stty -g 2>/dev/null)\"\n\
          PROMPT=''; PS1=''; RPROMPT=''; RPS1=''; PS2=''; precmd_functions=(); preexec_functions=()\n\
          # `always` runs even when Ctrl-C aborts the command.\n\
          {ZSH_NAMES_FN}\n\
+         {ZSH_QUIET_FN}\n\
          __paw_run() {{ {{ eval \"$1\" }} always {{ local __rc=$?; (( TRY_BLOCK_INTERRUPT )) && __rc=130; \
-         TRY_BLOCK_INTERRUPT=0; {ECHO_OFF_AGAIN}; __paw_names; {MARKER_FN}; }} }}\n\
+         TRY_BLOCK_INTERRUPT=0; __paw_quiet; __paw_names; {MARKER_FN}; }} }}\n\
          if [[ \"$PAW_USER_ZDOTDIR\" == \"$HOME\" ]]; then unset ZDOTDIR; else ZDOTDIR=\"$PAW_USER_ZDOTDIR\"; fi\n\
          unset PAW_ZDOTDIR PAW_USER_ZDOTDIR\n\
          __paw_names\n\
@@ -343,6 +349,8 @@ enum Item {
     RawOn { forced: bool, startup: bool },
     RawOff,
     Data(Vec<u8>),
+    /// The screen was cleared: what the tab shows so far goes.
+    Clear,
 }
 
 /// Startup output kept, at most, in case it has to be shown.
@@ -352,6 +360,9 @@ const STARTUP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 const ALT_ENTER: [&[u8]; 3] = [b"\x1b[?1049h", b"\x1b[?1047h", b"\x1b[?47h"];
 const ALT_EXIT: [&[u8]; 3] = [b"\x1b[?1049l", b"\x1b[?1047l", b"\x1b[?47l"];
+/// Erase the screen (`clear`, `tput clear`) or reset the terminal (`printf '\ec'`):
+/// outside a command's terminal, the tab's output is cleared.
+const CLEAR: [&[u8]; 2] = [b"\x1b[2J", b"\x1bc"];
 
 fn find_any(hay: &[u8], needles: &[&[u8]]) -> Option<(usize, usize)> {
     needles
@@ -424,7 +435,7 @@ impl Parser {
             }
         }
         if !self.raw && self.ready && !self.pending.is_empty() && find(&self.pending, b"\x1b]").is_none()
-            && held_back(&self.pending, &ALT_ENTER) == 0
+            && held_back(&self.pending, &ALT_ENTER) == 0 && held_back(&self.pending, &CLEAR) == 0
         {
             let text = render_terminal_line(&String::from_utf8_lossy(&self.pending));
             if !text.is_empty() {
@@ -473,6 +484,15 @@ impl Parser {
         let alt = if self.ready { find_any(&self.pending, &ALT_ENTER) } else { None };
         let first = |x: Option<usize>| x.unwrap_or(usize::MAX);
 
+        let clear = if self.ready { find_any(&self.pending, &CLEAR) } else { None };
+        if let Some((c, len)) = clear {
+            if c < first(mk) && c < first(nl) && c < alt.map_or(usize::MAX, |(a, _)| a) {
+                // What came before it on this line is cleared too.
+                self.pending.drain(..c + len);
+                out.push(Item::Clear);
+                return true;
+            }
+        }
         if let Some((a, _)) = alt {
             if a < first(mk) && a < first(nl) {
                 let before: Vec<u8> = self.pending.drain(..a).collect();
@@ -688,6 +708,9 @@ pub fn shell_open(app: AppHandle, state: State<'_, ShellManager>, cwd: String, s
                     }
                     Item::Line(text) => batch.line(text),
                     Item::Partial(text) => batch.partial(text),
+                    Item::Clear => {
+                        let _ = app.emit("shell:clear", id);
+                    }
                     Item::Ready(cwd) => {
                         let queued = {
                             let mut map = shells.lock().unwrap();
@@ -897,6 +920,7 @@ mod tests {
                 Item::RawOff => "RAW-OFF".into(),
                 Item::Data(d) => format!("B:{}", String::from_utf8_lossy(&d)),
                 Item::Names(n) => format!("N:{n}"),
+                Item::Clear => "CLEAR".into(),
             })
             .collect()
     }
@@ -917,6 +941,21 @@ mod tests {
         // marker split across reads
         assert!(lines(p.feed(b"\x1b]7770;done;1")).is_empty());
         assert_eq!(lines(p.feed(b"30;/tmp\x07")), vec!["D:130:/tmp"]);
+    }
+
+    #[test]
+    fn a_cleared_screen_clears_the_output() {
+        let mut p = Parser::new();
+        p.feed(b"\x1b]7770;ready;0;/tmp\x07");
+        // clear (macOS and Linux), tput clear, printf '\ec': text before it on its line goes too.
+        assert_eq!(lines(p.feed(b"before\r\n\x1b[3J\x1b[H\x1b[2Jafter\r\n")), vec!["L:before", "CLEAR", "L:after"]);
+        assert_eq!(lines(p.feed(b"\x1b[H\x1b[2J\x1b[3J\x1b]7770;done;0;/tmp\x07")), vec!["CLEAR", "D:0:/tmp"]);
+        assert_eq!(lines(p.feed(b"gone\x1bcshown\r\n")), vec!["CLEAR", "L:shown"]);
+        // Split across reads: held back, not shown as a partial line.
+        assert!(lines(p.feed(b"\x1b[2")).is_empty());
+        assert_eq!(lines(p.feed(b"J\x1b]7770;done;0;/tmp\x07")), vec!["CLEAR", "D:0:/tmp"]);
+        // Not the cursor moving alone, nor line erasing.
+        assert_eq!(lines(p.feed(b"\x1b[Hxy\x1b[K\r\n")), vec!["L:xy"]);
     }
 
     #[test]
@@ -1031,6 +1070,7 @@ mod pty_tests {
                     Item::RawOff => got.push("<raw off>".into()),
                     Item::Data(d) => got.push(format!("<{} raw bytes>", d.len())),
                     Item::Names(n) => got.push(format!("<{} names>", n.split_whitespace().count())),
+                    Item::Clear => got.push("<clear>".into()),
                 }
             }
             got
@@ -1089,6 +1129,7 @@ mod raw_pty_tests {
                         Item::RawOff => "RAW OFF".into(),
                         Item::Data(d) => format!("data {}B", d.len()),
                         Item::Names(_) => continue,
+                        Item::Clear => "CLEAR".into(),
                     };
                     let _ = tx.send(s);
                 }

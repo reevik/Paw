@@ -114,6 +114,7 @@ I18N.add("tr", {
   "Agent: every line goes to the agent (!cmd still runs in the shell). ⇧Tab to switch.": "Ajan: her satır ajana gider (!cmd yine kabukta çalışır). Değiştirmek için ⇧Tab.",
   "command": "komut",
   "shell exited — the next command starts a new one": "kabuk kapandı — sonraki komut yenisini başlatır",
+  "started a fresh shell (exec would replace it with one Paw can't talk to)": "yeni bir kabuk başlatıldı (exec onu Paw'ın konuşamadığı bir kabukla değiştirirdi)",
   "history cleared": "geçmiş temizlendi",
   "history is empty": "geçmiş boş",
   "history": "geçmiş",

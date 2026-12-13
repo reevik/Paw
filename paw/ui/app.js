@@ -1374,6 +1374,18 @@ async function openShell(S) {
   }
 }
 
+/** `exec zsh`, `exec $SHELL -l`: a fresh shell in place of the tab's. The new
+ *  one wouldn't know how Paw talks to its shell, so the tab's shell restarts
+ *  instead, as fresh as an exec'd one (what the old one set is gone). */
+const EXEC_SHELL = /^exec\s+(?:-\S+\s+)*(?:\S*\/)?(?:zsh|bash|sh|\$SHELL|\$\{SHELL\})(?:\s|$)/;
+
+async function restartShell(S) {
+  if (S.shell != null) { shellToSid.delete(S.shell); invoke("shell_close", { id: S.shell }).catch(() => {}); S.shell = null; }
+  await openShell(S);
+  if (S.shell != null) sys(S, tx("started a fresh shell (exec would replace it with one Paw can't talk to)"));
+  refresh(S);
+}
+
 async function runShell(S, command, { raw = false } = {}) {
   command = command.trim();
   if (!command) return;
@@ -1381,6 +1393,7 @@ async function runShell(S, command, { raw = false } = {}) {
   if (await historyBuiltin(S, command)) return;
   recordHistory(command);
   pushLine(S, { stream: "cmd", text: command, ts: Date.now() });
+  if (EXEC_SHELL.test(command) && !/[<>|;&]/.test(command)) return restartShell(S);
   if (S.shell == null) await openShell(S);
   if (S.shell == null) return;
   S.shellBusy = true;
@@ -1659,6 +1672,16 @@ listen("shell:output", ({ payload: o }) => {
     S.partialMd = false;
     inPane(S, () => renderPartial(S));
   }
+});
+
+// `clear`, `tput clear`, `reset`: the tab's output goes, as with /clear (what
+// the command printed after it still comes).
+listen("shell:clear", ({ payload: id }) => {
+  const S = sessions.get(shellToSid.get(id));
+  if (!S) return;
+  S.lines = [];
+  S.partial = null;
+  inPane(S, renderOutput);
 });
 
 listen("shell:done", ({ payload: d }) => {

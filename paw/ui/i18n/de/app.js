@@ -114,6 +114,7 @@ I18N.add("de", {
   "Agent: every line goes to the agent (!cmd still runs in the shell). ⇧Tab to switch.": "Agent: Jede Zeile geht an den Agenten (!cmd läuft weiter in der Shell). ⇧Tab zum Wechseln.",
   "command": "Befehl",
   "shell exited — the next command starts a new one": "Shell beendet — der nächste Befehl startet eine neue",
+  "started a fresh shell (exec would replace it with one Paw can't talk to)": "neue Shell gestartet (exec würde sie durch eine ersetzen, mit der Paw nicht sprechen kann)",
   "history cleared": "Verlauf gelöscht",
   "history is empty": "Verlauf ist leer",
   "history": "Verlauf",

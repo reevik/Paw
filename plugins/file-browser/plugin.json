@@ -1,0 +1,18 @@
+{
+  "id": "file-browser",
+  "name": "File Browser",
+  "version": "1.0.0",
+  "description": "Folders and images in a tab of their own, or beside another tab in a split, opened with Paw's /open: a folder's files and folders as icons and its pictures as thumbnails, like Finder (double-click to go in or open; back, forward, up; sort by name, date or size), and images from disk or the web with zoom, pan and the folder's other images on ← and →. /open with several image URLs shows them together. JPEG, PNG, GIF (animated), WebP, SVG and more.",
+  "author": "Erhan Bağdemir",
+  "license": "MIT",
+  "homepage": "https://github.com/reevik/Paw/tree/main/plugins/file-browser",
+  "permissions": [
+    "tabs",
+    "images",
+    "files"
+  ],
+  "main": "main.js",
+  "files": [
+    "main.js"
+  ]
+}

@@ -12,7 +12,7 @@ their own. This folder is the **official catalog**.
 | [Usage Meter](usage-meter) | Today's prompts and tokens in the status bar | commands, statusbar, events |
 | [Snippets](snippets) | Saved prompts, back in the prompt with `/snip <name>` | commands, prompt |
 | [Plan Graph 3D](task-graph-3d) | A plan as a glowing 3D graph on its board (“3D” next to “Graph”) | views |
-| [Image Viewer](image-viewer) | Images from disk or the web in a tab, or in a pane beside one (`/image <path or URL>`) | commands, tabs, images |
+| [File Browser](file-browser) | Folders as icons and thumbnails, like Finder, and images from disk or the web, in a tab or a pane beside one (Paw's `/open`) | tabs, images, files |
 
 ### Why images go through Paw
 
@@ -77,6 +77,7 @@ and Paw refuses anything else.
 | `views` | draw on a plan's board, next to its graph (the view sees that plan) |
 | `tabs` | open tabs of its own (or panes beside a tab, in a split) and draw in them; it hears what's typed in them and the files dropped on them |
 | `images` | open image files from disk and images from the web (Paw reads them and hands over only images) |
+| `files` | list what's in a folder (names, sizes, dates; not the files' contents) and open a file the way `/open` does: text in the terminal's editor, anything else in its app |
 
 A catalog entry asking for a permission the Paw reading it doesn't know is
 listed as needing a newer Paw. Paw 1.2.1 and older can't read such a catalog at
@@ -140,12 +141,14 @@ paw.view("graph3d", { label: "3D" }, (ctx) => {
 // paw.openTab opens one. Its handler gets a canvas like a view's, under a
 // head with the tab's title, a status and the plugin's buttons; the prompt
 // stays below it.
-// files: the kinds of file it shows (MIME types). A click on the preview
-// Paw's /open shows of such a file shows it on the right, in a split pane
-// with a tab like this: one already on screen gets the "open" event below,
-// one off screen moves into the pane, else a new one starts with
-// state { source } (a path or URL).
-paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["image/*"] }, (ctx) => {
+// files: the kinds of file it shows (MIME types). Paw's /open of such a file
+// shows it on the right, in a split pane with a tab like this: one already
+// on screen gets the "open" event below, one off screen moves into the pane,
+// else a new one starts with state { source } (a path or URL). /open with
+// several image URLs gives { list } instead.
+// folders: true (needs "files"): /open of a folder does the same with
+// { folder } (its path), and so does /open with nothing (the tab's folder).
+paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["image/*"], folders: true }, (ctx) => {
   // ctx.canvas, width, height, dpr, theme as for a view; ctx.tab is the tab's id.
   // ctx.state: what setState kept (it comes back with the tab when Paw starts again).
   ctx.setTitle("photo.png");                 // the tab's name
@@ -157,8 +160,9 @@ paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["
   ctx.on("action", ({ id }) => {});            // a button was clicked
   ctx.on("input", ({ text, paths }) => {});    // Enter in the tab's prompt (paths: attached files)
   ctx.on("drop", ({ paths }) => {});           // files dropped on the tab
-  ctx.on("open", ({ source, mime }) => {});    // show this file (a preview clicked, with `files`)
-  ctx.on("key", ({ key, code, shift, alt }) => {}); // keys while the canvas has focus (a click gives it)
+  ctx.on("open", ({ source, mime, folder, list }) => {}); // show this (from /open, with `files` or `folders`)
+  ctx.on("key", ({ key, code, shift, alt, mod }) => {}); // keys while the canvas has focus (a click gives it);
+  // mod: ⌘ (Ctrl on Linux) with an arrow, [ or ], which reach the tab; other ⌘ keys stay the window's
   ctx.on("zoom", ({ dir }) => {});             // ⌘+ (1), ⌘− (−1), ⌘0 (0) in the tab
   ctx.on("gesture", ({ type, scale, x, y }) => {}); // a trackpad pinch: start, change, end
   // and "pointer", "wheel" (with ctrl and meta), "resize", "visible", "close" as for a view
@@ -184,6 +188,17 @@ const thumb = await paw.images.load(img.path, { tab, thumb: 256 });
 const folder = await paw.images.folder("~/Pictures", { tab });
 // { path, name, images: [{ path, name, size }] }
 
+// Folders (needs "files"): what's in one ("." is the tab's folder), folders
+// first, by name; hidden (dot) files only with { hidden: true }. At most
+// 10,000 entries (truncated says when there were more).
+const dir = await paw.files.list("~/Pictures", { tab, hidden: false });
+// { path, name, parent, truncated, entries: [{ name, path, kind ("folder" |
+//   "file"), size, modified (ms), image (by its extension), hidden, link }] }
+// A file opened outside the plugin, as /open does: a text file in the
+// terminal's editor (in a tab of its own), anything else, a folder too, in
+// its app. Resolves to "text", "image", "file" or "folder".
+await paw.files.open(dir.entries[0].path, { tab });
+
 // Paw's language ("en", "de" or "tr"), for a plugin's own texts.
 paw.language;
 
@@ -194,7 +209,7 @@ const count = await paw.storage.get("count");
 
 A tab is `{ id, title, agent, model, cwd, active, view }` (`view`: the kind of
 plugin tab it is, `"plugin-id/name"`, or null); pass it (or its `id`) to
-`print`, `prompt`, `run` and `images`. Commands can't reuse Paw's own names (`/help`,
+`print`, `prompt`, `run`, `images` and `files`. Commands can't reuse Paw's own names (`/help`,
 `/plan`, …) or another plugin's.
 
 ## Trying a plugin while writing it

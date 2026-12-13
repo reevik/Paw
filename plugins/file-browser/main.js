@@ -17,8 +17,7 @@
 //
 // An image: zoom with the buttons, + / − / 0 (fit) / 1 (100 %), ⌘+ / ⌘−, a
 // pinch or ⌘-scroll; drag or scroll to move around; double-click switches
-// between fit and 100 %; ← and → go to the previous and next image in the
-// folder; Esc or Backspace goes back to the folder.
+// between fit and 100 %; Esc or Backspace goes back to the folder.
 //
 // The tab's prompt takes a path or URL, and files can be dropped on it.
 // Paw lists the folders, reads the files and downloads the images (the
@@ -255,7 +254,6 @@ class Viewer {
     this.fit = true;
     this.s = 1; this.ox = 0; this.oy = 0;
     this.error = ""; this.loading = "";
-    this.list = null; this.index = -1;
     this.browser = null;      // a Browser: a folder's files, or a list's images
     this.back = []; this.fwd = []; // folders, for ⌘[ and ⌘]
     this.seq = 0;
@@ -379,7 +377,6 @@ class Viewer {
         return;
       }
       this.release();
-      this.list = null;
       this.error = `${t("Couldn't open {source}", { source })}\n${e.message}`;
       this.ctx.setStatus("");
       this.chrome();
@@ -402,26 +399,10 @@ class Viewer {
     this.ctx.setState(ofList ? { source, list: b.set.items.map((it) => it.source) } : { source: img.path || img.url });
     if (img.mime === "image/gif") this.animate(img, seq);
     img.bytes = null;
-    // ← and →: the images of the list or folder shown, in its order; else the folder's.
-    if (ofList || ofFolder) {
-      const all = b.images();
-      const at = ofList ? source : img.path;
-      this.list = all.length > 1 ? all : null;
-      this.index = all.indexOf(at);
-      b.selectSource(at);
-      this.chrome();
-      this.draw();
-      return;
-    }
+    // Selected in the folder or list, for when Esc goes back to it.
+    if (ofList || ofFolder) b.selectSource(ofList ? source : img.path);
     this.chrome();
     this.draw();
-    if (img.path) {
-      const list = await paw.images.nearby(img.path).catch(() => []);
-      if (seq !== this.seq) return;
-      this.list = list.length > 1 ? list : null;
-      this.index = this.list ? this.list.indexOf(img.path) : -1;
-      this.chrome();
-    } else { this.list = null; this.index = -1; }
   }
 
   // ---------- folders ----------
@@ -565,7 +546,6 @@ class Viewer {
   act(id) {
     if (id === "folder") return this.toBrowser();
     if (this.b2) return this.b2.act(id);
-    if (id === "prev" || id === "next") return this.step(id === "next" ? 1 : -1);
     if (!this.img) return;
     if (id === "fit") { this.fit = true; this.fitIn(); this.chrome(); this.draw(); }
     else if (id === "actual") this.zoomTo(1);
@@ -573,17 +553,11 @@ class Viewer {
     else if (id === "out") this.zoomTo(this.s / STEP);
   }
 
-  step(d) {
-    if (!this.list) return;
-    this.index = (this.index + d + this.list.length) % this.list.length;
-    this.open(this.list[this.index]);
-  }
-
   key(k) {
     if (this.b2) return this.b2.key(k);
     const { key, mod } = k;
     if (key === "Escape" || key === "Backspace" || (mod && key === "ArrowUp")) return this.toBrowser();
-    const a = { "+": "in", "=": "in", "-": "out", "_": "out", "0": "fit", "1": "actual", ArrowLeft: "prev", ArrowRight: "next", PageUp: "prev", PageDown: "next" }[key];
+    const a = { "+": "in", "=": "in", "-": "out", "_": "out", "0": "fit", "1": "actual" }[key];
     if (a && !mod) this.act(a);
   }
 
@@ -634,7 +608,6 @@ class Viewer {
     if (img) {
       const parts = [`${img.width} × ${img.height}`, TYPE[img.mime] || img.mime, fmtSize(img.size)];
       if (this.anim) parts.push(t("{n} frames", { n: this.anim.frames.length }));
-      if (this.list) parts.push(`${this.index + 1}/${this.list.length}`);
       parts.push(`${Math.round(this.s * 100)} %`);
       this.ctx.setStatus(parts.join(" · "));
     } else if (!this.loading) this.ctx.setStatus("");
@@ -779,9 +752,6 @@ class Browser {
     const i = at ? this.index(at) : -1;
     this.sel = i >= 0 ? i : Math.min(this.sel, Math.max(0, this.n - 1));
   }
-  /** Its images, in the order shown (for ← and → in the viewer). */
-  images() { return this.set.items.filter((it) => it.image).map((it) => it.source); }
-
   release() {
     this.gen++;
     for (const th of this.thumbs.values()) if (th.bitmap) th.bitmap.close();

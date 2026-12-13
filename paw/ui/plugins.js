@@ -902,10 +902,16 @@ function followedTab(T) {
   return id ? [...sessions.values()].find((S) => S.pawId === id && !S.plugin) ?? null : null;
 }
 
-/** A folder view's state: the folder its tab is in now. */
+/** A folder view's state: the folder its tab is in now. One without a tab
+ *  (it closed, or the view is from before views followed tabs) would show a
+ *  folder no tab is in: it closes. */
 function syncFolderView(T) {
   const S = followedTab(T);
-  if (S && T.plugin.state?.folder !== S.cwd) { T.plugin.state = { ...(T.plugin.state ?? {}), folder: S.cwd }; saveWorkspaceSoon(); }
+  if (!S) {
+    if (pluginHost.tabViews.get(T.plugin?.key)?.folders) setTimeout(() => { if (sessions.has(T.sid)) closeSession(T.sid); }, 0);
+    return null;
+  }
+  if (T.plugin.state?.folder !== S.cwd) { T.plugin.state = { ...(T.plugin.state ?? {}), folder: S.cwd }; saveWorkspaceSoon(); }
   return S;
 }
 

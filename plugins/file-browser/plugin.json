@@ -1,7 +1,7 @@
 {
   "id": "file-browser",
   "name": "File Browser",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "The folder your tab is in, as Finder shows it, in a pane beside it: open it with /open, and it follows the tab as you cd (double-click a folder to cd there, ⌘↑ for cd ..). Select one or several, right-click for a menu, copy, cut and paste, drag onto a folder to move (⌥ to copy), duplicate, rename in place, new folder, Get Info, move to the Trash. Images open beside it in an Image tab with zoom and pan.",
   "author": "Erhan Bağdemir",
   "license": "MIT",

@@ -758,6 +758,8 @@ async function closeSession(sid) {
   if (S.shell != null) { invoke("shell_close", { id: S.shell }); shellToSid.delete(S.shell); }
   const P = paneOf(S);
   sessions.delete(sid);
+  // Its File Browser (a folder view of this tab) goes with it.
+  if (!S.plugin) for (const T of [...sessions.values()]) if (T.plugin?.follows === S.pawId) setTimeout(() => closeSession(T.sid), 0);
   saveWorkspaceSoon();
   const idx = openTabs.indexOf(sid);
   openTabs.splice(idx, 1);

@@ -46,6 +46,7 @@ const T = {
   en: {},
   de: {
     "Couldn't go there: {why}": "Dorthin ging es nicht: {why}",
+    "There's no folder here to drop into yet.": "Hier ist noch kein Ordner, in den etwas abgelegt werden kann.",
     "Moved {what} here": "{what} hierher verschoben",
     "Copied {what} here": "{what} hierher kopiert",
     "Not copied: {why}": "Nicht kopiert: {why}",
@@ -137,6 +138,7 @@ const T = {
   },
   tr: {
     "Couldn't go there: {why}": "Oraya gidilemedi: {why}",
+    "There's no folder here to drop into yet.": "Burada henüz bırakılacak bir klasör yok.",
     "Moved {what} here": "{what} buraya taşındı",
     "Copied {what} here": "{what} buraya kopyalandı",
     "Not copied: {why}": "Kopyalanmadı: {why}",
@@ -451,10 +453,8 @@ class FolderTab extends Pane {
   /** The folder shown. */
   get here() { return (this.browser && this.browser.set.folder) || ""; }
 
-  /** Dropped on the tab: with a folder shown, into it (or into the folder
-   *  dropped on): moved from the same disk, copied from another, as Finder
-   *  does; else a folder is shown, a file
-   *  opens, several files: their pictures. */
+  /** Dropped on the tab: into the folder shown (or the folder dropped on):
+   *  moved from the same disk, copied from another, as Finder does. */
   async dropped(paths, x, y) {
     const b = this.browser;
     if (b && b.on && b.set.folder) {
@@ -462,11 +462,9 @@ class FolderTab extends Pane {
       b.dropAt = null;
       return this.dropInto(paths, target ? target.path : b.set.folder, "drop", x, y);
     }
-    if (paths.length > 1) return this.showSet(fromList(paths));
-    const seq = ++this.seq;
-    const l = await paw.files.list(paths[0], { tab: this.ctx.tab, hidden: prefs.hidden }).catch(() => null);
-    if (seq !== this.seq) return;
-    if (l) this.showSet(fromListing(l)); else this.openOutside(paths[0]);
+    // No folder shown yet (it's loading, or couldn't be read): nowhere to put
+    // them. (Showing a dropped folder would show one the tab isn't in.)
+    this.ctx.setStatus(t("There's no folder here to drop into yet."));
   }
 
   // ---------- changing files (Paw does it: the "files-write" permission) ----------
@@ -737,7 +735,7 @@ class FolderTab extends Pane {
     this.showSet(fromListing(l), select, how);
   }
 
-  /** A folder's files (fromListing) or a list's images (fromList). */
+  /** A folder's files (fromListing). */
   showSet(set, select, how = "go") {
     ++this.seq;
     this.error = "";
@@ -774,7 +772,6 @@ class FolderTab extends Pane {
   }
   /** Into a folder: a cd in the tab this one shows (Paw then sends its folder). */
   cd(path) {
-    if (typeof this.ctx.cd !== "function") return this.openFolder(path);
     this.ctx.cd(path).catch((e) => this.ctx.setStatus(t("Couldn't go there: {why}", { why: e.message })));
   }
   up() {
@@ -1041,13 +1038,6 @@ const fromListing = (l) => ({
   key: `folder:${l.path}`, name: l.name, folder: l.path, parent: l.parent || null, truncated: !!l.truncated,
   items: l.entries.map((e, i0) => ({ source: e.path, name: e.name, kind: e.kind, image: !!e.image, size: e.kind === "file" ? e.size : null, modified: e.modified || 0, hidden: !!e.hidden, i0 })),
 });
-const MAX_LIST = 1000;
-function fromList(sources) {
-  const seen = new Set();
-  const list = sources.map(String).filter((x) => x && !seen.has(x) && seen.add(x)).slice(0, MAX_LIST);
-  return { key: `list:${list.join("\n")}`, name: list.length === 1 ? t("1 image") : t("{n} images", { n: list.length }), folder: null, parent: null, truncated: false,
-    items: list.map((x, i0) => ({ source: x, name: nameOf(x), kind: "file", image: true, size: null, modified: 0, hidden: false, i0 })) };
-}
 
 // ---------- the browser: a folder's files as icons, pictures as thumbnails ----------
 const THUMBS_AT_ONCE = 4;

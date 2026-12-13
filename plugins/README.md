@@ -216,10 +216,12 @@ await paw.files.reveal(path);           // shown in Finder (the file manager els
 await paw.files.copyPaths([path, path2]); // their full paths on the clipboard, one a line
 
 // Changing files (needs "files-write"): full paths only. Nothing is ever
-// overwritten or deleted outright. Copy, move and trash resolve to
-// { done: [new paths], failed: ["name: why"] }, doing what they can.
+// overwritten or deleted outright. Copy, move, drop and trash resolve to
+// { done: [new paths], failed: ["name: why"], copied: [those of done that
+// were copied] }, doing what they can.
 await paw.files.copy(paths, folder);    // a name already there gets " copy", " copy 2"… (Finder's way)
 await paw.files.move(paths, folder);    // one whose name is taken there stays where it is
+await paw.files.drop(paths, folder);    // as Finder takes a drop: moved on the same disk, copied from another
 const renamed = await paw.files.rename(path, "new name.txt"); // its new path; refused if the name's taken
 const made = await paw.files.newFolder(folder);   // "untitled folder" (" 2"…), or newFolder(folder, "name")
 await paw.files.trash(paths);           // to the Trash (Put Back works): ask first, with paw.ui.confirm

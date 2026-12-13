@@ -222,12 +222,15 @@ const PLUGIN_BOOTSTRAP = String.raw`
       /** Put full paths on the clipboard as text, one a line. */
       copyPaths(paths) { return call({ type: "files-copy-paths", paths: [].concat(paths).map(String) }); },
       // The rest change files (needs "files-write"). Paths are full paths.
-      // Nothing is overwritten: copy, move and duplicate resolve to
-      // { done: [new paths], failed: ["name: why"] }.
+      // Nothing is overwritten: copy, move and drop resolve to
+      // { done: [new paths], failed: ["name: why"], copied: [those of done copied] }.
       /** Copy into a folder; a name already there gets " copy" (" copy 2"…). */
       copy(paths, folder) { return call({ type: "files-write", op: "copy", paths: [].concat(paths).map(String), dest: String(folder) }); },
       /** Move into a folder; one whose name is taken there stays where it is. */
       move(paths, folder) { return call({ type: "files-write", op: "move", paths: [].concat(paths).map(String), dest: String(folder) }); },
+      /** Dropped on a folder, as Finder takes them: moved on the same disk,
+       *  copied from another one (the originals stay). */
+      drop(paths, folder) { return call({ type: "files-write", op: "drop", paths: [].concat(paths).map(String), dest: String(folder) }); },
       /** A new name in the same folder (refused if taken): its new path. */
       rename(path, name) { return call({ type: "files-write", op: "rename", path: String(path), name: String(name) }); },
       /** A new folder in a folder: name, or "untitled folder" (" 2"…): its path. */
@@ -522,6 +525,7 @@ async function pluginMessage(entry, m) {
       const call = {
         copy: () => invoke("files_copy", { sources: paths, dest: String(m.dest ?? "") }),
         move: () => invoke("files_move", { sources: paths, dest: String(m.dest ?? "") }),
+        drop: () => invoke("files_drop", { sources: paths, dest: String(m.dest ?? "") }),
         rename: () => invoke("files_rename", { path: String(m.path ?? ""), name: String(m.name ?? "") }),
         "new-folder": () => invoke("files_new_folder", { parent: String(m.dest ?? ""), name: m.name == null ? null : String(m.name) }),
         trash: () => invoke("files_trash", { paths }),

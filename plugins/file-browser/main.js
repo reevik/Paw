@@ -26,8 +26,9 @@
 // Copy, Cut, Copy Path, Move to Trash; on empty space New Folder, Paste,
 // sorting); ⌘C / ⌘X / ⌘V copy, cut and paste (between File Browser tabs too);
 // drag the selection onto a folder (or one in the path bar) to move it, with
-// ⌥ to copy it; files dropped from Finder are copied in; ⌘I: Get Info; ⌘⌫:
-// to the Trash, once you've said yes; F2: rename in place.
+// ⌥ to copy it; files dropped from Finder come in as Finder takes them
+// (moved from the same disk, copied from another); ⌘I: Get Info; ⌘⌫: to
+// the Trash, once you've said yes; F2: rename in place.
 //
 // An image: zoom with the buttons, + / − / 0 (fit) / 1 (100 %), ⌘+ / ⌘−, a
 // pinch or ⌘-scroll; drag or scroll to move around; double-click switches
@@ -100,6 +101,7 @@ const T = {
     "Copied {what}: paste it with {key}": "{what} kopiert: mit {key} einsetzen",
     "Copied {what} to {folder}": "{what} nach {folder} kopiert",
     "Moved {what} to {folder}": "{what} nach {folder} verschoben",
+    "Moved {moved} and copied {copied} to {folder}": "{moved} nach {folder} verschoben und {copied} kopiert",
     "Image": "Bild",
     "Drop an image here, or open one with /open.": "Zieh ein Bild hierher oder öffne eins mit /open.",
     "File Browser": "Dateibrowser",
@@ -194,6 +196,7 @@ const T = {
     "Copied {what}: paste it with {key}": "{what} kopyalandı: {key} ile yapıştırın",
     "Copied {what} to {folder}": "{what}, {folder} klasörüne kopyalandı",
     "Moved {what} to {folder}": "{what}, {folder} klasörüne taşındı",
+    "Moved {moved} and copied {copied} to {folder}": "{moved} {folder} klasörüne taşındı, {copied} kopyalandı",
     "Image": "Görsel",
     "Drop an image here, or open one with /open.": "Buraya bir görsel bırakın ya da /open ile bir tane açın.",
     "File Browser": "Dosya Tarayıcı",
@@ -460,15 +463,16 @@ class FolderTab extends Pane {
   /** The folder shown. */
   get here() { return (this.browser && this.browser.set.folder) || ""; }
 
-  /** Dropped on the tab: with a folder shown, copied into it (or into the
-   *  folder dropped on), as Finder does; else a folder is shown, a file
+  /** Dropped on the tab: with a folder shown, into it (or into the folder
+   *  dropped on): moved from the same disk, copied from another, as Finder
+   *  does; else a folder is shown, a file
    *  opens, several files: their pictures. */
   async dropped(paths, x, y) {
     const b = this.browser;
     if (b && b.on && b.set.folder) {
       const target = x != null ? b.folderAt(x, y) : null;
       b.dropAt = null;
-      return this.dropInto(paths, target ? target.path : b.set.folder, true, x, y);
+      return this.dropInto(paths, target ? target.path : b.set.folder, "drop", x, y);
     }
     if (paths.length > 1) return this.showSet(fromList(paths));
     const seq = ++this.seq;
@@ -540,18 +544,26 @@ class FolderTab extends Pane {
     } catch (e) { this.ctx.setStatus(t("Not copied: {why}", { why: e.message })); }
   }
 
-  /** Dragged onto a folder (⌥: copied), or dropped from outside (copied). */
-  async dropInto(paths, folder, copy, x, y) {
+  /** Into a folder: "move" (dragged here), "copy" (with ⌥), or "drop" (from
+   *  Finder: moved on the same disk, copied from another, as Finder does). */
+  async dropInto(paths, folder, how, x, y) {
     // Already in that folder: nothing to move, and no copies made of a drop from there.
     const todo = paths.filter((p) => dirname(p) !== folder && p !== folder);
     if (!todo.length) return;
     const name = nameOf(folder) || "/";
+    const notDone = how === "copy" ? "Not copied: {why}" : "Not moved: {why}";
     try {
-      const out = copy ? await paw.files.copy(todo, folder) : await paw.files.move(todo, folder);
-      if (clip && !copy) clip.paths = clip.paths.filter((p) => !todo.includes(p));
+      const out = await paw.files[how](todo, folder);
+      const copied = new Set(out.copied || (how === "copy" ? out.done : []));
+      const moved = out.done.filter((p) => !copied.has(p));
+      // What moved isn't where it was cut from any more.
+      if (clip && moved.length) clip.paths = clip.paths.filter((p) => !(todo.includes(p) && moved.includes(`${folder.replace(/\/$/, "")}/${nameOf(p)}`)));
       await this.relist(folder === this.here ? out.done : []);
-      this.report(out, t(copy ? "Copied {what} to {folder}" : "Moved {what} to {folder}", { what: what(out.done), folder: name }), copy ? "Not copied: {why}" : "Not moved: {why}");
-    } catch (e) { this.ctx.setStatus(t(copy ? "Not copied: {why}" : "Not moved: {why}", { why: e.message })); }
+      const ok = !copied.size ? t("Moved {what} to {folder}", { what: what(moved), folder: name })
+        : !moved.length ? t("Copied {what} to {folder}", { what: what(out.done), folder: name })
+        : t("Moved {moved} and copied {copied} to {folder}", { moved: what(moved), copied: what([...copied]), folder: name });
+      this.report(out, out.done.length ? ok : "", notDone);
+    } catch (e) { this.ctx.setStatus(t(notDone, { why: e.message })); }
   }
 
   /** ⌘⌫: to the Trash, once you've said yes. */
@@ -1324,7 +1336,7 @@ class Browser {
         this.dropAt = null;
         this.v.ctx.setCursor("default");
         this.draw();
-        if (d.target) this.v.dropInto(d.paths, d.target.path, e.alt, e.x, e.y);
+        if (d.target) this.v.dropInto(d.paths, d.target.path, e.alt ? "copy" : "move", e.x, e.y);
         return;
       }
       if (this.band) { this.band = null; this.draw(); return; }

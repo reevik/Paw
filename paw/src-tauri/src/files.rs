@@ -109,81 +109,120 @@ pub struct Outcome {
     pub done: Vec<String>,
     /// "name: why" for those that couldn't be done.
     pub failed: Vec<String>,
+    /// Those of `done` that were copied, not moved (a copy; a drop from another disk).
+    pub copied: Vec<String>,
 }
 
 fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
 
-/// Copy into `dest` (a folder). A name already there gets " copy" (" copy 2"…).
-pub fn copy(sources: &[String], dest: &str) -> Result<Outcome, String> {
+/// Copy one item into `dest` (a folder). A name already there gets " copy" (" copy 2"…).
+fn copy_one(s: &str, dest: &Path) -> Result<String, String> {
+    let from = path_of(s)?;
+    if !exists(&from) {
+        return Err("it isn't there any more".to_string());
+    }
+    if from.is_dir() && inside(dest, &from) {
+        return Err("a folder can't be copied into itself".into());
+    }
+    let to = free_name(dest, &name_of(&from), "copy", from.is_dir());
+    copy_all(&from, &to).map_err(|e| {
+        let _ = if to.is_dir() { std::fs::remove_dir_all(&to) } else { std::fs::remove_file(&to) };
+        e.to_string()
+    })?;
+    Ok(to.display().to_string())
+}
+
+/// Move one item into `dest` (a folder). A name already there is left alone:
+/// that one isn't moved. Across disks: a copy, then the original goes.
+fn move_one(s: &str, dest: &Path) -> Result<String, String> {
+    let from = path_of(s)?;
+    if !exists(&from) {
+        return Err("it isn't there any more".to_string());
+    }
+    if from.parent() == Some(dest) {
+        return Ok(from.display().to_string()); // already there
+    }
+    if from.is_dir() && inside(dest, &from) {
+        return Err("a folder can't be moved into itself".into());
+    }
+    let to = dest.join(name_of(&from));
+    if exists(&to) {
+        return Err(format!("{} already has one with that name", name_of(dest)));
+    }
+    if std::fs::rename(&from, &to).is_err() {
+        // Another disk: a copy, then the original goes (once the copy is whole).
+        copy_all(&from, &to).map_err(|e| {
+            let _ = if to.is_dir() { std::fs::remove_dir_all(&to) } else { std::fs::remove_file(&to) };
+            e.to_string()
+        })?;
+        let gone = if from.is_dir() && !from.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            std::fs::remove_dir_all(&from)
+        } else {
+            std::fs::remove_file(&from)
+        };
+        gone.map_err(|e| format!("copied, but the original couldn't be removed: {e}"))?;
+    }
+    Ok(to.display().to_string())
+}
+
+/// Each source through `one`, into `dest`: what it gave, or "name: why".
+fn each(sources: &[String], dest: &str, mut one: impl FnMut(&str, &Path) -> Result<(String, bool), String>) -> Result<Outcome, String> {
     let dest = folder_of(dest)?;
     let mut out = Outcome::default();
     for s in sources {
-        let r = (|| {
-            let from = path_of(s)?;
-            if !exists(&from) {
-                return Err("it isn't there any more".to_string());
+        match one(s, &dest) {
+            Ok((p, copied)) => {
+                if copied {
+                    out.copied.push(p.clone());
+                }
+                out.done.push(p);
             }
-            if from.is_dir() && inside(&dest, &from) {
-                return Err("a folder can't be copied into itself".into());
-            }
-            let to = free_name(&dest, &name_of(&from), "copy", from.is_dir());
-            copy_all(&from, &to).map_err(|e| {
-                let _ = if to.is_dir() { std::fs::remove_dir_all(&to) } else { std::fs::remove_file(&to) };
-                e.to_string()
-            })?;
-            Ok(to.display().to_string())
-        })();
-        match r {
-            Ok(p) => out.done.push(p),
             Err(e) => out.failed.push(format!("{}: {e}", name_of(Path::new(s)))),
         }
     }
     Ok(out)
 }
 
+/// Copy into `dest` (a folder). A name already there gets " copy" (" copy 2"…).
+pub fn copy(sources: &[String], dest: &str) -> Result<Outcome, String> {
+    each(sources, dest, |s, d| copy_one(s, d).map(|p| (p, true)))
+}
+
 /// Move into `dest` (a folder). A name already there is left alone: that one isn't moved.
 pub fn move_to(sources: &[String], dest: &str) -> Result<Outcome, String> {
-    let dest = folder_of(dest)?;
-    let mut out = Outcome::default();
-    for s in sources {
-        let r = (|| {
-            let from = path_of(s)?;
-            if !exists(&from) {
-                return Err("it isn't there any more".to_string());
-            }
-            if from.parent() == Some(dest.as_path()) {
-                return Ok(from.display().to_string()); // already there
-            }
-            if from.is_dir() && inside(&dest, &from) {
-                return Err("a folder can't be moved into itself".into());
-            }
-            let to = dest.join(name_of(&from));
-            if exists(&to) {
-                return Err(format!("{} already has one with that name", name_of(&dest)));
-            }
-            if std::fs::rename(&from, &to).is_err() {
-                // Another disk: a copy, then the original goes (once the copy is whole).
-                copy_all(&from, &to).map_err(|e| {
-                    let _ = if to.is_dir() { std::fs::remove_dir_all(&to) } else { std::fs::remove_file(&to) };
-                    e.to_string()
-                })?;
-                let gone = if from.is_dir() && !from.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-                    std::fs::remove_dir_all(&from)
-                } else {
-                    std::fs::remove_file(&from)
-                };
-                gone.map_err(|e| format!("copied, but the original couldn't be removed: {e}"))?;
-            }
-            Ok(to.display().to_string())
-        })();
-        match r {
-            Ok(p) => out.done.push(p),
-            Err(e) => out.failed.push(format!("{}: {e}", name_of(Path::new(s)))),
+    each(sources, dest, |s, d| move_one(s, d).map(|p| (p, false)))
+}
+
+/// Are `a` and `b` on the same disk (file system)? Only Unix can say; elsewhere: no.
+fn same_disk(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (a.symlink_metadata(), b.metadata()) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev(),
+            _ => false,
         }
     }
-    Ok(out)
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+/// Files dropped on a folder, as Finder takes them: moved when they're on the
+/// same disk, copied from another one (the originals stay). `copied` says which.
+pub fn drop_into(sources: &[String], dest: &str) -> Result<Outcome, String> {
+    each(sources, dest, |s, d| {
+        let from = path_of(s)?;
+        if same_disk(&from, d) {
+            move_one(s, d).map(|p| (p, false))
+        } else {
+            copy_one(s, d).map(|p| (p, true))
+        }
+    })
 }
 
 /// Give a file or folder a new name, in the same folder. Refused if the name's taken.
@@ -334,6 +373,11 @@ pub async fn files_copy(sources: Vec<String>, dest: String) -> Result<Outcome, S
 }
 
 #[tauri::command]
+pub async fn files_drop(sources: Vec<String>, dest: String) -> Result<Outcome, String> {
+    blocking(move || drop_into(&sources, &dest)).await
+}
+
+#[tauri::command]
 pub async fn files_move(sources: Vec<String>, dest: String) -> Result<Outcome, String> {
     blocking(move || move_to(&sources, &dest)).await
 }
@@ -416,6 +460,22 @@ mod tests {
         assert_eq!(new_folder(&s(&d), None).unwrap(), s(&d.join("untitled folder 2")));
         assert!(new_folder(&s(&d), Some("dir")).is_err());
         assert_eq!(new_folder(&s(&d), Some("Fresh")).unwrap(), s(&d.join("Fresh")));
+    }
+
+    #[test]
+    fn a_drop_moves_on_the_same_disk() {
+        let d = tmp("drop");
+        std::fs::create_dir(d.join("into")).unwrap();
+        std::fs::write(d.join("a.txt"), "A").unwrap();
+        std::fs::write(d.join("taken.txt"), "new").unwrap();
+        std::fs::write(d.join("into/taken.txt"), "old").unwrap();
+        let o = drop_into(&[s(&d.join("a.txt")), s(&d.join("taken.txt"))], &s(&d.join("into"))).unwrap();
+        assert_eq!(o.done, [s(&d.join("into/a.txt"))]);
+        assert!(o.copied.is_empty(), "the same disk: moved, not copied");
+        assert!(!d.join("a.txt").exists(), "moved");
+        assert!(o.failed[0].contains("already has one") && std::fs::read_to_string(d.join("into/taken.txt")).unwrap() == "old", "nothing overwritten");
+        let c = copy(&[s(&d.join("taken.txt"))], &s(&d.join("into"))).unwrap();
+        assert_eq!(c.copied, c.done, "a copy says so");
     }
 
     #[test]

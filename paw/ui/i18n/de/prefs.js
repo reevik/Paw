@@ -368,6 +368,8 @@ I18N.add("de", {
   "list the files in your folders and open them in their apps": "die Dateien in deinen Ordnern auflisten und sie in ihren Apps öffnen",
   "copy, move, rename and make files and folders, and move them to the Trash": "Dateien und Ordner kopieren, verschieben, umbenennen und anlegen und sie in den Papierkorb legen",
   "Update Paw": "Paw aktualisieren",
+  "Not in the catalog": "Nicht im Katalog",
+  "The catalog doesn't list it (any more), so it gets no updates. Remove it if you don't use it.": "Der Katalog führt es nicht (mehr), daher bekommt es keine Updates. Entferne es, wenn du es nicht nutzt.",
   "This is Paw {version}. Update Paw to install it.": "Das ist Paw {version}. Aktualisiere Paw, um es zu installieren.",
   "Needs Paw {version} or newer": "Braucht Paw {version} oder neuer",
   "v{version} needs Paw {paw} or newer": "v{version} braucht Paw {paw} oder neuer",

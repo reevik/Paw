@@ -1524,7 +1524,7 @@ function needsPawHtml(needs, version) {
     <a href="#" class="pl-update-paw" data-url="https://github.com/reevik/Paw/releases/latest">${esc(tx("Update Paw"))}</a>`;
 }
 
-function pluginCard(m, { installed, enabled, update, updateNeeds, needs }) {
+function pluginCard(m, { installed, enabled, update, updateNeeds, needs, gone }) {
   const busy = plState.busy.has(m.id);
   const meta = [m.version && `v${m.version}`, m.author && tx("by {author}", { author: m.author }), m.license].filter(Boolean).map(esc).join(" · ");
   const link = m.homepage ? ` · <a href="#" data-url="${esc(m.homepage)}">${esc(tx("website"))}</a>` : "";
@@ -1537,7 +1537,8 @@ function pluginCard(m, { installed, enabled, update, updateNeeds, needs }) {
       : `<button type="button" class="btn-primary small" data-pl-install="${esc(m.id)}" ${busy ? "disabled" : ""}>${esc(busy ? tx("Installing…") : tx("Install"))}</button>`;
   return `<div class="pl-card${installed && !enabled ? " off" : ""}">
     <div class="pl-top">
-      <div class="pl-title"><b>${esc(m.name)}</b> <span class="hint">${meta}${link}</span></div>
+      <div class="pl-title"><b>${esc(m.name)}</b> <span class="hint">${meta}${link}</span>${gone
+        ? ` <span class="pl-gone" title="${esc(tx("The catalog doesn't list it (any more), so it gets no updates. Remove it if you don't use it."))}">${esc(tx("Not in the catalog"))}</span>` : ""}</div>
       ${installed ? `<label class="switch" title="${esc(enabled ? tx("On") : tx("Off"))}"><input type="checkbox" data-pl-toggle="${esc(m.id)}" ${enabled ? "checked" : ""} /><span></span></label>` : ""}
     </div>
     ${m.description ? `<div class="pl-desc">${esc(m.description)}</div>` : ""}
@@ -1550,11 +1551,14 @@ function renderPlugins() {
   if (document.activeElement !== $("pl-source")) $("pl-source").value = settings?.general?.plugin_source ?? "";
   const cat = new Map((plState.catalog?.plugins ?? []).map((m) => [m.id, m]));
   const inst = plState.installed;
+  // Installed, but the catalog (once it's loaded) doesn't list it: left it,
+  // replaced by another, or put there by hand.
+  const known = !plState.loading && !plState.error && !!plState.catalog;
   $("pl-installed").innerHTML = inst.length
     ? inst.map((p) => {
       const newer = cat.get(p.manifest.id);
       const update = newer && older(p.manifest.version, newer.version) ? newer.version : null;
-      return pluginCard(p.manifest, { installed: true, enabled: p.enabled, update, updateNeeds: update ? needsPaw(newer) : null });
+      return pluginCard(p.manifest, { installed: true, enabled: p.enabled, update, updateNeeds: update ? needsPaw(newer) : null, gone: known && !newer });
     }).join("")
     : `<div class="pl-empty">${esc(tx("No plugins installed yet."))}</div>`;
   const ids = new Set(inst.map((p) => p.manifest.id));

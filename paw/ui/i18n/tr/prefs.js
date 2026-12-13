@@ -368,6 +368,8 @@ I18N.add("tr", {
   "list the files in your folders and open them in their apps": "klasörlerinizdeki dosyaları listelemek ve onları kendi uygulamalarında açmak",
   "copy, move, rename and make files and folders, and move them to the Trash": "dosya ve klasörleri kopyalamak, taşımak, yeniden adlandırmak, oluşturmak ve Çöp Sepeti'ne atmak",
   "Update Paw": "Paw'ı güncelle",
+  "Not in the catalog": "Katalogda yok",
+  "The catalog doesn't list it (any more), so it gets no updates. Remove it if you don't use it.": "Katalog bunu (artık) listelemiyor, bu yüzden güncelleme almaz. Kullanmıyorsanız kaldırın.",
   "This is Paw {version}. Update Paw to install it.": "Bu Paw {version}. Kurmak için Paw'ı güncelleyin.",
   "Needs Paw {version} or newer": "Paw {version} veya daha yenisi gerekir",
   "v{version} needs Paw {paw} or newer": "v{version} Paw {paw} veya daha yenisini gerektirir",

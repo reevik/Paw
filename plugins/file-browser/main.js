@@ -1,24 +1,22 @@
-// File Browser: folders in a tab of their own, and images in another, each in
-// a pane beside the tab they were opened from (a split). Paw's /open hands
-// them what they show:
+// File Browser: the folder an agent's tab is in, as files, in a pane beside
+// it (/open), and images in a tab of their own.
 //
-//   /open                 this tab's folder, in the File Browser
-//   /open <folder>        a folder: its files and folders as icons, pictures
-//                         as thumbnails, like Finder
-//   /open <image>         an image (a path or URL), in the Image tab: JPEG, PNG,
-//                         GIF (animated too), WebP, SVG, AVIF, BMP, ICO, and on
-//                         macOS TIFF and HEIC
-//   /open <URL> <URL> …   web images together, as thumbnails
+//   /open                 this tab's folder, in the File Browser beside it
 //
-// In a folder: click to select (⌘-click adds or removes one, ⇧-click a run
-// of them, drag across the empty space to draw a selection box, ⌘A all);
-// double-click (or Return, or ⌘↓) to open: a folder goes in; a file opens
-// as /open opens it: an image in the Image tab beside the browser, a text
-// file in the terminal's editor in a tab of its own, anything else in its
-// app. ⌘↑ or Backspace: the folder it's in; ⌘[ and ⌘]: back and forward;
-// type a name's first letters to jump to it; + / −, ⌘-scroll or a pinch:
-// bigger or smaller icons. The path bar's folders can be clicked. Sort by
-// name, date or size; hidden files on a button.
+// The File Browser is the view of that tab's folder, not a navigator of its
+// own: it shows the folder the tab is in and follows it when it changes (cd,
+// /cd, the agent moving), and lists it again when a command or the agent's
+// turn there ends. Double-clicking a folder (or Return, ⌘↓) is a cd in that
+// tab, as are ⌘↑ / Backspace (cd ..) and a click on a folder in the path bar.
+// A file opens as you'd expect: an image in the Image tab beside it (JPEG,
+// PNG, GIF, animated too, WebP, SVG, AVIF, BMP, ICO, and on macOS TIFF and
+// HEIC), a text file in the terminal's editor in a tab of its own, anything
+// else in its app.
+//
+// Click to select (⌘-click adds or removes one, ⇧-click a run of them, drag
+// across the empty space to draw a selection box, ⌘A all); type a name's
+// first letters to jump to it. Sort by name, date or size; hidden files on
+// a button.
 //
 // Like Finder, files can be changed (Paw does it, with the "files-write"
 // permission; nothing is overwritten, and removing goes to the Trash): a
@@ -34,7 +32,7 @@
 // folder and the full paths of what's selected (the Image tab: its image),
 // with your next message, when that changed.
 //
-// An image: zoom with the buttons, + / − / 0 (fit) / 1 (100 %), ⌘+ / ⌘−, a
+// The Image tab: zoom with the buttons, + / − / 0 (fit) / 1 (100 %), ⌘+ / ⌘−, a
 // pinch or ⌘-scroll; drag or scroll to move around; double-click switches
 // between fit and 100 %.
 //
@@ -47,6 +45,7 @@ const KEY = "files";
 const T = {
   en: {},
   de: {
+    "Couldn't go there: {why}": "Dorthin ging es nicht: {why}",
     "Moved {what} here": "{what} hierher verschoben",
     "Copied {what} here": "{what} hierher kopiert",
     "Not copied: {why}": "Nicht kopiert: {why}",
@@ -123,17 +122,12 @@ const T = {
     "1 item": "1 Objekt",
     "the first {n} shown": "die ersten {n} gezeigt",
     "Folder": "Ordner",
-    "Back ({key})": "Zurück ({key})",
-    "Forward ({key})": "Vorwärts ({key})",
-    "The folder it's in ({key})": "Der übergeordnete Ordner ({key})",
     "Name": "Name",
     "Date": "Datum",
     "Size": "Größe",
     "Sorted by name, date or size (click to change)": "Nach Name, Datum oder Größe sortiert (klicken zum Wechseln)",
     "Hidden": "Versteckte",
     "Show hidden files": "Versteckte Dateien zeigen",
-    "Smaller icons (−)": "Kleinere Symbole (−)",
-    "Bigger icons (+)": "Größere Symbole (+)",
     "Open this folder in Finder": "Diesen Ordner im Finder öffnen",
     "Open this folder in your file manager": "Diesen Ordner in deinem Dateimanager öffnen",
     "Files": "Dateien",
@@ -142,6 +136,7 @@ const T = {
     "{name} is open in its app": "{name} ist in seiner App geöffnet",
   },
   tr: {
+    "Couldn't go there: {why}": "Oraya gidilemedi: {why}",
     "Moved {what} here": "{what} buraya taşındı",
     "Copied {what} here": "{what} buraya kopyalandı",
     "Not copied: {why}": "Kopyalanmadı: {why}",
@@ -218,17 +213,12 @@ const T = {
     "1 item": "1 öğe",
     "the first {n} shown": "ilk {n} tanesi gösteriliyor",
     "Folder": "Klasör",
-    "Back ({key})": "Geri ({key})",
-    "Forward ({key})": "İleri ({key})",
-    "The folder it's in ({key})": "Üst klasör ({key})",
     "Name": "Ad",
     "Date": "Tarih",
     "Size": "Boyut",
     "Sorted by name, date or size (click to change)": "Ada, tarihe veya boyuta göre sıralı (değiştirmek için tıklayın)",
     "Hidden": "Gizli",
     "Show hidden files": "Gizli dosyaları göster",
-    "Smaller icons (−)": "Daha küçük simgeler (−)",
-    "Bigger icons (+)": "Daha büyük simgeler (+)",
     "Open this folder in Finder": "Bu klasörü Finder'da aç",
     "Open this folder in your file manager": "Bu klasörü dosya yöneticinizde açın",
     "Files": "Dosyalar",
@@ -250,19 +240,18 @@ const fmtDate = (ms) => { try { return new Date(ms).toLocaleString(LOCALE, { dat
 const TYPE = { "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP", "image/svg+xml": "SVG", "image/avif": "AVIF",
   "image/bmp": "BMP", "image/x-icon": "ICO", "image/tiff": "TIFF", "image/heic": "HEIC" };
 const MAX_SCALE = 64;
-const STEP = 1.25;
+const STEP = 1.25; // the Image tab's zoom steps
 
-// The browser's grid: icon size (prefs.tile) between min and max.
-const TILE = { min: 56, max: 320, start: 104, gap: 14, pad: 16, label: 22 };
+// The browser's grid: its icons' size (start), spacing and labels.
+const TILE = { start: 104, gap: 14, pad: 16, label: 22 };
 const BAR = 34; // the path bar's height
 
 // Kept between launches (paw.storage): how folders are shown.
-const prefs = { sort: "name", hidden: false, tile: TILE.start };
+const prefs = { sort: "name", hidden: false };
 const prefsReady = paw.storage.get("prefs").then((p) => {
   if (!p || typeof p !== "object") return;
   if (["name", "date", "size"].includes(p.sort)) prefs.sort = p.sort;
   prefs.hidden = !!p.hidden;
-  if (Number(p.tile)) prefs.tile = Math.round(Math.min(TILE.max, Math.max(TILE.min, Number(p.tile))));
 }).catch(() => {});
 const savePrefs = () => paw.storage.set("prefs", { ...prefs }).catch(() => {});
 
@@ -439,29 +428,24 @@ class Pane {
 class FolderTab extends Pane {
   constructor(ctx) {
     super(ctx);
-    this.browser = null;           // a Browser
-    this.back = []; this.fwd = []; // folders, for ⌘[ and ⌘]
+    this.browser = null; // a Browser
     ctx.on("resize", (s) => { this.size(s); if (this.browser) this.browser.layout(); this.draw(); });
     ctx.on("visible", (shown) => { this.shown = shown; if (shown) this.refresh(); });
     ctx.on("drop", ({ paths, x, y }) => paths && paths.length && this.dropped(paths, x, y));
     ctx.on("dropover", ({ x, y }) => this.browser && this.browser.on && this.browser.dragOver(x, y));
-    // Paw's /open: { folder }, or { list } of web images.
-    ctx.on("open", (w) => (w.folder ? this.openFolder(w.folder) : w.list ? this.showSet(fromList(w.list)) : null));
+    // Paw: the folder of the tab this one shows ({ folder }), when it opens,
+    // when that tab's folder changes, and when what's in it may have changed.
+    ctx.on("open", (w) => w.folder && this.follow(w.folder));
     ctx.on("action", ({ id }) => this.browser && this.browser.act(id));
-    ctx.on("zoom", ({ dir }) => this.browser && this.browser.act(dir > 0 ? "in" : dir < 0 ? "out" : "fit"));
     ctx.on("key", (k) => this.browser && this.browser.key(k));
     ctx.on("pointer", (e) => this.browser && this.browser.pointer(e));
     ctx.on("wheel", (e) => this.browser && this.browser.wheel(e));
-    ctx.on("gesture", (e) => this.browser && this.browser.gesture(e));
     ctx.on("close", () => { if (this.browser) this.browser.release(); });
     ctx.setTitle(t("File Browser"));
     this.chrome();
     this.draw();
     const state = ctx.state || {};
-    prefsReady.then(() => {
-      if (Array.isArray(state.list) && state.list.length) this.showSet(fromList(state.list));
-      else this.openFolder(state.folder || (state.source ? dirname(state.source) : ".")); // a new tab: its folder
-    });
+    prefsReady.then(() => { if (!this.browser && !this.loading) this.openFolder(state.folder || "."); });
   }
 
   /** The folder shown. */
@@ -732,9 +716,11 @@ class FolderTab extends Pane {
   async openFolder(path, select, how = "go") {
     const seq = ++this.seq;
     this.error = "";
-    this.loading = path;
-    this.ctx.setStatus(t("Loading {name}…", { name: nameOf(path) || path }));
-    this.draw();
+    if (how !== "reload") {
+      this.loading = path;
+      this.ctx.setStatus(t("Loading {name}…", { name: nameOf(path) || path }));
+      this.draw();
+    }
     let l;
     try { l = await paw.files.list(path, { tab: this.ctx.tab, hidden: prefs.hidden }); } catch (e) {
       if (seq !== this.seq) return;
@@ -756,13 +742,6 @@ class FolderTab extends Pane {
     ++this.seq;
     this.error = "";
     this.loading = "";
-    const prev = this.browser && this.browser.set.folder;
-    if (set.folder && prev && prev !== set.folder) {
-      if (how === "back") this.fwd.push(prev);
-      else if (how === "fwd") this.back.push(prev);
-      else if (how === "go") { this.back.push(prev); this.fwd = []; }
-      if (this.back.length > 100) this.back.shift();
-    }
     if (!this.browser || this.browser.set.key !== set.key) {
       if (this.browser) this.browser.release();
       this.browser = new Browser(this, set);
@@ -771,26 +750,37 @@ class FolderTab extends Pane {
     b.on = true;
     if (set.folder) this.listedAt = Date.now();
     b.layout();
-    if (select && b.index(select) >= 0) b.selectSource(select, true);
-    else b.reveal(b.sel);
+    if (how !== "reload" && select && b.index(select) >= 0) b.selectSource(select, true);
+    else if (how !== "reload") b.reveal(b.sel);
     this.ctx.setTitle(set.name);
     this.ctx.setState(set.folder ? { folder: set.folder } : { list: set.items.map((it) => it.source) });
     this.chrome();
     this.draw();
   }
 
+  /** Paw says which folder the tab it shows is in: that one, or the same
+   *  one listed again (what's selected stays). Gone up: the folder it came
+   *  from is selected. */
+  follow(folder) {
+    const here = this.here;
+    if (folder === here) return this.openFolder(folder, null, "reload");
+    this.openFolder(folder, here && dirname(here) === folder ? here : null);
+  }
   /** The folder shown again, listed afresh (when the tab is shown again). */
   refresh() {
     const b = this.browser;
     if (!b || !b.on || !b.set.folder || this.loading || Date.now() - (this.listedAt || 0) < 2000) return;
-    this.openFolder(b.set.folder, b.selected(), "reload");
+    this.openFolder(b.set.folder, null, "reload");
+  }
+  /** Into a folder: a cd in the tab this one shows (Paw then sends its folder). */
+  cd(path) {
+    if (typeof this.ctx.cd !== "function") return this.openFolder(path);
+    this.ctx.cd(path).catch((e) => this.ctx.setStatus(t("Couldn't go there: {why}", { why: e.message })));
   }
   up() {
     const b = this.browser;
-    if (b && b.set.parent) this.openFolder(b.set.parent, b.set.folder);
+    if (b && b.set.parent) this.cd(b.set.parent);
   }
-  goBack() { if (this.back.length) this.openFolder(this.back.pop(), this.here, "back"); }
-  goForward() { if (this.fwd.length) this.openFolder(this.fwd.pop(), null, "fwd"); }
 
   chrome() {
     if (this.browser && this.browser.on) return this.browser.chrome();
@@ -1088,7 +1078,7 @@ class Browser {
     this.sortItems();
   }
   get n() { return this.set.items.length; }
-  get tile() { return prefs.tile; }
+  get tile() { return TILE.start; }
   selected() { const it = this.set.items[this.sel]; return it ? it.source : null; }
   /** The selected items, in the order shown. */
   chosenItems() { return this.set.items.filter((it) => this.chosen.has(it.source)); }
@@ -1173,29 +1163,10 @@ class Browser {
     this.clampY();
   }
   /** Bigger or smaller icons. */
-  resizeTiles(tile, x, y) {
-    tile = Math.round(Math.min(TILE.max, Math.max(TILE.min, tile)));
-    if (tile === this.tile) return;
-    // The item under the pointer (or the selected one) stays where it is.
-    const i = x == null ? this.sel : Math.max(0, this.at(x, y));
-    const before = this.cell(i).y;
-    prefs.tile = tile;
-    savePrefs();
-    this.layout();
-    this.y += this.cell(i).y - before;
-    this.clampY();
-    this.chrome();
-    this.draw();
-  }
+
 
   // ---------- input ----------
   act(id) {
-    if (id === "in") return this.resizeTiles(this.tile * STEP);
-    if (id === "out") return this.resizeTiles(this.tile / STEP);
-    if (id === "fit") return this.resizeTiles(TILE.start);
-    if (id === "back") return this.v.goBack();
-    if (id === "fwd") return this.v.goForward();
-    if (id === "up") return this.v.up();
     if (id === "reveal" && this.set.folder) return this.v.openOutside(this.set.folder);
     if (id === "sort") return this.sortBy({ name: "date", date: "size", size: "name" }[prefs.sort] || "name");
     if (id === "hidden") {
@@ -1236,7 +1207,7 @@ class Browser {
     const it = this.set.items[i];
     if (!it) return;
     this.chooseOnly(i);
-    if (it.kind === "folder" && !/\.app$/i.test(it.name)) return this.v.openFolder(it.source);
+    if (it.kind === "folder" && !/\.app$/i.test(it.name)) return this.v.cd(it.source);
     this.v.openOutside(it.source);
   }
   /** Return with several selected: a folder goes in, else each file opens (ten at most). */
@@ -1244,7 +1215,7 @@ class Browser {
     const items = this.chosenItems();
     if (items.length <= 1) return this.openItem(items.length ? this.index(items[0].source) : this.sel);
     const folder = items.find((it) => it.kind === "folder" && !/\.app$/i.test(it.name));
-    if (folder) return this.v.openFolder(folder.source);
+    if (folder) return this.v.cd(folder.source);
     for (const it of items.slice(0, 10)) this.v.openOutside(it.source);
   }
   key({ key, alt, shift, mod }) {
@@ -1257,8 +1228,6 @@ class Browser {
     if (key === "F2") return this.v.renameChosen();
     if (key === "Escape" && this.drag) { this.drag = null; this.press = null; this.dropAt = null; this.draw(); return; }
     if (key === "Backspace" || ((mod || alt) && key === "ArrowUp")) return this.v.up();
-    if ((mod && key === "[") || (alt && key === "ArrowLeft")) return this.v.goBack();
-    if ((mod && key === "]") || (alt && key === "ArrowRight")) return this.v.goForward();
     if (mod && key === "ArrowDown") return this.openChosen();
     if (mod) return;
     const page = Math.max(1, Math.floor(this.viewH / this.rowH)) * this.cols;
@@ -1268,8 +1237,6 @@ class Browser {
     if (key === "Home") return this.select(0, shift);
     if (key === "End") return this.select(this.n - 1, shift);
     if (key === "Enter" || key === " ") return this.openChosen();
-    const a = { "+": "in", "=": "in", "-": "out", "_": "out" }[key];
-    if (a) return this.act(a);
     if (key.length === 1 && !alt) this.jump(key);
   }
   /** A name's first letters, typed quickly: the first item they start. */
@@ -1348,7 +1315,7 @@ class Browser {
       }
       if (this.band) { this.band = null; this.draw(); return; }
       const c = this.crumbAt(e.x, e.y);
-      if (c && this.downCrumb && c.path === this.downCrumb.path) { this.downCrumb = null; return this.v.openFolder(c.path, this.set.folder); }
+      if (c && this.downCrumb && c.path === this.downCrumb.path) { this.downCrumb = null; return this.v.cd(c.path); }
       if (p && p.only && this.at(e.x, e.y) === p.i) { this.chooseOnly(p.i); this.chrome(); this.draw(); }
     } else if (e.type === "dblclick") {
       const i = this.at(e.x, e.y);
@@ -1388,17 +1355,13 @@ class Browser {
     if (at !== this.dropAt) { this.dropAt = at; this.draw(); }
   }
   wheel(e) {
-    if (e.ctrl || e.meta) return this.resizeTiles(this.tile * Math.exp(-e.dy * 0.01), e.x, e.y);
+    if (e.ctrl || e.meta) return; // no zooming the icons (a pinch comes as this)
     this.y += e.dy;
     this.clampY();
     this.hover = this.at(e.x, e.y);
     this.draw();
   }
-  gesture(e) {
-    if (e.type === "start") this.pinch = this.tile;
-    else if (e.type === "change" && this.pinch) this.resizeTiles(this.pinch * e.scale, e.x, e.y);
-    else this.pinch = 0;
-  }
+
 
   // ---------- the head ----------
   chrome() {
@@ -1416,17 +1379,10 @@ class Browser {
     const actions = [];
     if (folder) {
       actions.push(
-        { id: "back", label: "‹", title: t("Back ({key})", { key: `${MOD}[` }), disabled: !this.v.back.length },
-        { id: "fwd", label: "›", title: t("Forward ({key})", { key: `${MOD}]` }), disabled: !this.v.fwd.length },
-        { id: "up", label: "↑", title: t("The folder it's in ({key})", { key: `${MOD}↑` }), disabled: !this.set.parent },
         { id: "sort", label: `${sortLabel} ▾`, title: t("Sorted by name, date or size (click to change)") },
         { id: "hidden", label: t("Hidden"), title: t("Show hidden files"), on: prefs.hidden },
       );
     }
-    actions.push(
-      { id: "out", label: "−", title: t("Smaller icons (−)"), disabled: this.tile <= TILE.min },
-      { id: "in", label: "+", title: t("Bigger icons (+)"), disabled: this.tile >= TILE.max },
-    );
     if (folder) actions.push({ id: "reveal", label: IS_MAC ? "Finder" : t("Files"), title: IS_MAC ? t("Open this folder in Finder") : t("Open this folder in your file manager") });
     this.v.ctx.setActions(actions);
     this.v.ctx.setCursor(this.hover >= 0 ? "pointer" : "default");

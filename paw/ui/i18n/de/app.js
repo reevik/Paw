@@ -596,12 +596,12 @@ I18N.add("de", {
   // /open
   "a file, folder or URL": "eine Datei, ein Ordner oder eine URL",
   "opened {path} in its app": "{path} in seiner App geöffnet",
-  "opened {url} in your browser": "{url} im Browser geöffnet",
   "isn't there any more": "ist nicht mehr da",
   "Click to show it on the right, in {viewer}": "Klicken, um es rechts in {viewer} zu zeigen",
   "Click to open it in your image app": "Klicken, um es in deiner Bilder-App zu öffnen",
   "Copy to the clipboard": "In die Zwischenablage kopieren",
   "Run it in this tab": "In diesem Tab ausführen",
-  "show an image or a folder, edit a text file, or open a file in its app": "ein Bild oder einen Ordner zeigen, eine Textdatei bearbeiten oder eine Datei in ihrer App öffnen",
   "an image: shown on the right with the File Browser plugin, else a preview here; a folder: its files on the right with the plugin, else your file manager (nothing given: this tab's folder); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app": "ein Bild: rechts im Plugin Dateibrowser, sonst eine Vorschau hier; ein Ordner: seine Dateien rechts im Plugin, sonst dein Dateimanager (ohne Angabe: der Ordner dieses Tabs); eine Textdatei: dein Editor ($VISUAL, $EDITOR oder vi); alles andere öffnet sich in seiner App",
+  "/open shows this tab's folder and takes no path: cd to the folder first, or open a file from the File Browser.": "/open zeigt den Ordner dieses Tabs und nimmt keinen Pfad: wechsle zuerst mit cd in den Ordner oder öffne eine Datei im Dateibrowser.",
+  "show this tab's folder in the File Browser, beside it": "den Ordner dieses Tabs daneben im Dateibrowser zeigen",
 });

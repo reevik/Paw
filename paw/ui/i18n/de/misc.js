@@ -107,4 +107,6 @@ I18N.add("de", {
   "This tab belongs to the plugin “{plugin}”, which isn't on. Settings › Plugins installs it or turns it on.": "Dieser Tab gehört zum Plugin „{plugin}“, das nicht eingeschaltet ist. Unter Einstellungen › Plugins lässt es sich installieren oder einschalten.",
   "✗ {plugin} isn't running, so nothing here can take this.": "✗ {plugin} läuft nicht, also kann hier nichts das entgegennehmen.",
   "{key}-click to open it beside this tab, in a split": "{key}-Klick öffnet es neben diesem Tab, geteilt",
+  "The tab whose folder this shows is closed.": "Der Tab, dessen Ordner hier gezeigt wird, ist geschlossen.",
+  "A command is still running in {tab}.": "In {tab} läuft noch ein Befehl.",
 });

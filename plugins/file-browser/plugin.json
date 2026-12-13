@@ -2,7 +2,7 @@
   "id": "file-browser",
   "name": "File Browser",
   "version": "1.1.0",
-  "description": "A Finder-like file browser in a tab of its own, opened with Paw's /open: a folder's files and folders as icons and its pictures as thumbnails. Select one or several (⌘-click, ⇧-click, a selection box, ⌘A), right-click for a menu, copy, cut and paste, drag onto a folder to move (⌥ to copy), duplicate, rename in place, new folder, Get Info, move to the Trash; double-click to go in or open. Images open beside it in an Image tab with zoom and pan. JPEG, PNG, GIF (animated), WebP, SVG and more.",
+  "description": "The folder your tab is in, as Finder shows it, in a pane beside it: open it with /open, and it follows the tab as you cd (double-click a folder to cd there, ⌘↑ for cd ..). Select one or several, right-click for a menu, copy, cut and paste, drag onto a folder to move (⌥ to copy), duplicate, rename in place, new folder, Get Info, move to the Trash. Images open beside it in an Image tab with zoom and pan.",
   "author": "Erhan Bağdemir",
   "license": "MIT",
   "homepage": "https://github.com/reevik/Paw/tree/main/plugins/file-browser",

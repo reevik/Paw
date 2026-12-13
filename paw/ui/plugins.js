@@ -102,6 +102,9 @@ const PLUGIN_BOOTSTRAP = String.raw`
         // What the tab shows, in words, for the agent beside it ("" for nothing):
         // sent with the user's next message while the tab is on screen, if it changed.
         setContext(text) { set({ context: String(text ?? "") }); },
+        // A folder view (paw.tab's folders): change the folder of the tab it
+        // shows, as typing cd there does. Paw then sends "open" { folder }.
+        cd(path) { return call({ type: "tab-cd", tab: m.tab, path: String(path) }); },
       });
       else Object.assign(ctx, {
         task: m.task,
@@ -164,7 +167,7 @@ const PLUGIN_BOOTSTRAP = String.raw`
     },
     /** A kind of tab of the plugin's own (needs "tabs"): handler(ctx) is called
      *  for each one opened, with a canvas like a view's and ctx.tab, ctx.state,
-     *  setState, setTitle, setStatus, setActions, setPlaceholder, setCursor, setContext;
+     *  setState, setTitle, setStatus, setActions, setPlaceholder, setCursor, setContext, cd;
      *  ctx.on("input" | "drop" | "dropover" | "open" | "action" | "key" | "zoom" | "pointer" | "wheel" |
      *  "gesture" | "resize" | "visible" | "close", fn). opts: { label,
      *  placeholder, menu (offered in the new-tab menu; true by default),
@@ -543,6 +546,13 @@ async function pluginMessage(entry, m) {
       try { reply(entry, m.req, await invoke("files_info", { path: String(m.path ?? "") })); } catch (e) { reply(entry, m.req, null, String(e)); }
       return;
     }
+    case "tab-cd": {
+      if (!need("tabs")) return;
+      const T = tabByPluginId(m.tab);
+      if (!T?.plugin?.key?.startsWith(`${id}/`)) return reply(entry, m.req, null, "That tab isn't the plugin's");
+      try { reply(entry, m.req, await folderViewCd(T, String(m.path ?? ""))); } catch (e) { reply(entry, m.req, null, e.message); }
+      return;
+    }
     case "ui-menu": case "ui-confirm": case "ui-input": {
       if (!need("tabs")) return;
       const S = tabByPluginId(m.tab);
@@ -719,6 +729,7 @@ function pluginViewElement(S, key, kind) {
   // pause while the window is hidden, and the view would never open).
   setTimeout(() => {
     if (S.view?.vid !== vid) return;
+    if (kind === "tab") syncFolderView(S);
     const what = kind === "tab" ? { kind, tab: S.pawId, state: S.plugin?.state ?? null } : { kind, task: pluginTask(S) };
     entry.worker.postMessage({ type: "view-open", vid, name: v.name, canvas: off, ...size(), ...what, theme: boardTheme() }, [off]);
     const ro = new ResizeObserver(() => send("resize", size()));
@@ -859,9 +870,12 @@ function pluginTabPlaceholder(S) {
 }
 
 /** Open a plugin's tab (or a pane with it beside the focused one: split "right" or "down"). */
-async function openPluginTab(key, { state = null, title = "", split = null, background = false } = {}) {
+async function openPluginTab(key, { state = null, title = "", split = null, background = false, follows = null } = {}) {
   const from = focusedS();
-  const opts = { plugin: { key, state: state ?? null, title }, cwd: from?.cwd, background: background && !split };
+  // A folder view shows the folder of the tab it's opened from (or of the
+  // tab that one shows).
+  if (!follows && pluginHost.tabViews.get(key)?.folders) follows = from?.plugin ? from.plugin.follows ?? null : from?.pawId ?? null;
+  const opts = { plugin: { key, state: state ?? null, title, ...(follows ? { follows } : {}) }, cwd: from?.cwd, background: background && !split };
   if (split && focusedPane) return splitPane(split === "down" ? "column" : "row", () => newSession(from?.agent.id, opts));
   return newSession(from?.agent.id, opts);
 }
@@ -873,6 +887,70 @@ function pluginTabForFile(mime) {
     if (v.files.some((f) => f === mime || (f.endsWith("/*") && String(mime).startsWith(f.slice(0, -1))))) return { key, ...v };
   }
   return null;
+}
+
+// ---------- folder views: a tab's folder, as files ----------
+// A plugin tab that shows folders (paw.tab's folders, the File Browser) is
+// the view of one tab's folder: the tab it was opened from (plugin.follows).
+// It shows that folder, follows it when it changes (cd, /cd), and is listed
+// again when a command or the agent's turn there ends. A folder clicked in
+// it is a cd in that tab.
+
+/** The tab a folder view shows the folder of (null: none, or it's closed). */
+function followedTab(T) {
+  const id = T?.plugin?.follows;
+  return id ? [...sessions.values()].find((S) => S.pawId === id && !S.plugin) ?? null : null;
+}
+
+/** A folder view's state: the folder its tab is in now. */
+function syncFolderView(T) {
+  const S = followedTab(T);
+  if (S && T.plugin.state?.folder !== S.cwd) { T.plugin.state = { ...(T.plugin.state ?? {}), folder: S.cwd }; saveWorkspaceSoon(); }
+  return S;
+}
+
+/** S's folder changed, or what's in it may have (a command, the agent's turn
+ *  ended): the folder views of it show it (again). */
+function folderViewsShow(S) {
+  if (!S || S.plugin) return;
+  for (const T of sessions.values()) {
+    if (T.plugin?.follows !== S.pawId) continue;
+    syncFolderView(T);
+    pluginTabSend(T, "open", { folder: S.cwd });
+  }
+}
+
+/** A folder view's cd: in the tab it shows, as if typed there. */
+async function folderViewCd(T, path) {
+  const S = followedTab(T);
+  if (!S) throw new Error(tx("The tab whose folder this shows is closed."));
+  if (!path.startsWith("/")) throw new Error("a full path, please");
+  if (S.shellBusy) throw new Error(tx("A command is still running in {tab}.", { tab: tabLabel(S) }));
+  await runShell(S, `cd ${shq(path)}`);
+  return true;
+}
+
+/** /open: the File Browser beside this tab, showing its folder (its own,
+ *  if it has one already); without one, the folder in Finder. */
+async function openFolderView(S) {
+  const v = pluginTabForFolder();
+  if (!v) {
+    try {
+      await invoke("open_path", { path: S.cwd, cwd: null });
+      sys(S, tx("opened {path} in its app", { path: tildify(S.cwd) }));
+    } catch (e) { sys(S, `✗ ${e}`); }
+    return;
+  }
+  const from = focusedPane;
+  const T = [...sessions.values()].find((T) => T.plugin?.key === v.key && T.plugin.follows === S.pawId);
+  const name = S.cwd.split("/").filter(Boolean).pop() || S.cwd;
+  if (T) {
+    folderViewsShow(S);
+    if (!paneOf(T)) await splitPane("row", () => select(T.sid));
+  } else {
+    await openPluginTab(v.key, { state: { folder: S.cwd }, title: name, split: "right", follows: S.pawId });
+  }
+  if (from && panes.has(from.id) && focusedPane !== from) focusPane(from);
 }
 
 /** The plugin tab that shows folders (its `folders`), if one is running. */
@@ -1073,7 +1151,7 @@ async function restorePluginTab(t) {
     sid: nextSid++, pawId: t.id ?? newPawId(), createdAt: Date.now(), agent: structuredClone(agent), mode: sessionMode(agent), cwd,
     model: t.model ?? "", approval: defaultApproval(agent), proc: null, info: null, lines: [], busy: false,
     history: t.history ?? [], histIdx: (t.history ?? []).length, draft: "", unread: 0, shell: null, shellBusy: false, inputMode: "agent",
-    plugin: { key: t.plugin.key, state: t.plugin.state ?? null, title: String(t.plugin.title ?? "") },
+    plugin: { key: t.plugin.key, state: t.plugin.state ?? null, title: String(t.plugin.title ?? ""), ...(typeof t.plugin.follows === "string" ? { follows: t.plugin.follows } : {}) },
     ...(t.title ? { title: t.title } : {}),
   };
   if (t.group) S.group = t.group;

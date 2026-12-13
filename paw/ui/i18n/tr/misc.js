@@ -107,4 +107,6 @@ I18N.add("tr", {
   "This tab belongs to the plugin “{plugin}”, which isn't on. Settings › Plugins installs it or turns it on.": "Bu sekme “{plugin}” eklentisine ait ve eklenti açık değil. Ayarlar › Eklentiler onu kurar ya da açar.",
   "✗ {plugin} isn't running, so nothing here can take this.": "✗ {plugin} çalışmıyor, bu yüzden burada bunu alabilecek bir şey yok.",
   "{key}-click to open it beside this tab, in a split": "Bu sekmenin yanında, bölünmüş görünümde açmak için {key}-tıklayın",
+  "The tab whose folder this shows is closed.": "Klasörü burada gösterilen sekme kapalı.",
+  "A command is still running in {tab}.": "{tab} içinde hâlâ bir komut çalışıyor.",
 });

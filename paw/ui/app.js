@@ -855,6 +855,7 @@ const atCapacity = () => agentsWorking() >= maxAgents();
 /** A turn ended (or never started): free its slot and start what waits. */
 function turnFinished(S) {
   if (!S.working) return;
+  folderViewsShow(S); // the agent may have changed files there
   S.working = false;
   setTimeout(pumpAgents, 0);
 }
@@ -1249,8 +1250,9 @@ async function slashCommand(S, line) {
     }
     case "/open":
       echo();
-      // Nothing given: this tab's folder.
-      await openCommand(S, arg.trim() || ".");
+      // The File Browser of this tab's folder. It takes no path: /cd (or cd) first.
+      if (arg.trim()) { sys(S, tx("/open shows this tab's folder and takes no path: cd to the folder first, or open a file from the File Browser.")); return true; }
+      await openFolderView(S);
       return true;
     case "/session": {
       echo();
@@ -1671,6 +1673,7 @@ listen("shell:done", ({ payload: d }) => {
   if (d.code !== 0) pushLine(S, { stream: "shellexit", code: d.code, ts: Date.now() });
   if (S.shellCmd) logCommand(S, "you", `exit ${d.code}`, S.shellCmd);
   if (d.cwd) S.cwd = d.cwd;
+  folderViewsShow(S); // the File Browser of this tab: its (new) folder, listed again
   inPane(S, renderAttachments);
   pluginShellDone(S, d.code);
   if (S.afterEdit != null) {
@@ -1850,7 +1853,7 @@ function slashSpecs(S) {
     { cmd: "/session", desc: tx("open this tab's folder: conversation, files, scripts") },
     { cmd: "/plugins", desc: tx("the plugins installed and their commands") },
     { cmd: "/cd", usage: "<dir>", desc: tx("change folder (the agent follows)"), dirs: true },
-    { cmd: "/open", usage: "[file | folder | URL]", desc: tx("show an image or a folder, edit a text file, or open a file in its app"), files: true },
+    { cmd: "/open", desc: tx("show this tab's folder in the File Browser, beside it") },
     ...[...pluginHost.commands.entries()].map(([n, c]) => ({ cmd: `/${n}`, usage: c.usage, desc: c.description || tx("from {name}", { name: pluginHost.plugins.get(c.id)?.manifest.name ?? c.id }),
       args: () => (c.usage ? { free: c.usage } : {}) })),
   ];
@@ -2616,51 +2619,6 @@ async function previewOf(mime, bytes) {
   return { src: c.toDataURL(mime === "image/jpeg" ? "image/jpeg" : "image/png", 0.9), width, height };
 }
 
-async function openCommand(S, source) {
-  // Several web addresses: the plugin that browses shows them together;
-  // without one, a preview of each.
-  const urls = source.split(/\s+/);
-  if (urls.length > 1 && urls.every((u) => /^https?:\/\//i.test(u))) {
-    const v = pluginTabForFolder();
-    if (!v) { for (const u of urls) await openCommand(S, u); return; }
-    return showInPlugin(S, v, { list: urls }, tx("{n} images", { n: urls.length }));
-  }
-  let p;
-  try { p = await invoke("open_probe", { source, cwd: S.cwd }); } catch (e) { sys(S, `✗ ${e}`); return; }
-  // Text: the editor, in this tab's terminal.
-  if (p.kind === "text") return editInTerminal(S, p.path);
-  // A folder: the plugin that browses folders, on the right; else the file manager.
-  const browser = p.kind === "folder" ? pluginTabForFolder() : null;
-  if (browser) return showInPlugin(S, browser, { folder: p.path }, p.path.split("/").filter(Boolean).pop() || p.path);
-  if (p.kind === "file" || p.kind === "folder") {
-    try {
-      await invoke("open_path", { path: p.path, cwd: null });
-      sys(S, tx("opened {path} in its app", { path: tildify(p.path) }));
-    } catch (e) { sys(S, `✗ ${e}`); }
-    return;
-  }
-  let got, shown;
-  try {
-    got = await loadImageFrame(p.path, S.cwd);
-    shown = await previewOf(got.info.mime, got.bytes);
-  } catch (e) {
-    // A web page, not an image: the browser shows it.
-    if (p.kind === "url" && /isn't an image/.test(String(e))) {
-      try { await invoke("open_url", { url: p.path }); sys(S, tx("opened {url} in your browser", { url: p.path })); } catch (err) { sys(S, `✗ ${err}`); }
-      return;
-    }
-    sys(S, `✗ ${e?.message ?? e}`);
-    return;
-  }
-  const i = got.info;
-  const image = { source: i.path ?? i.url, name: i.name, mime: i.mime, size: i.size, width: shown.width, height: shown.height };
-  // With a plugin that shows images, it shows it right away (on the right)
-  // and the tab keeps a small picture of it.
-  const viewer = pluginTabForFile(i.mime);
-  pushLine(S, { stream: "image", ts: Date.now(), preview: shown.src, image, ...(viewer ? { small: true } : {}) });
-  if (viewer) await showImage(S, image);
-}
-
 const IMAGE_TYPE = { "image/svg+xml": "SVG", "image/x-icon": "ICO", "image/jpeg": "JPEG", "image/webp": "WebP" };
 const imageFacts = (im) => [`${im.width} × ${im.height}`, IMAGE_TYPE[im.mime] ?? String(im.mime).replace("image/", "").toUpperCase(), fmtSize(im.size)].join(" · ");
 
@@ -3211,7 +3169,7 @@ function tabSnapshot(S) {
       // The sandbox its agent runs with (a window started again re-attaches to it).
       sandboxStarted: S.proc != null ? S.sandboxStarted : undefined,
       nodeOf: S.nodeOf ?? undefined,
-      plugin: S.plugin ? { key: S.plugin.key, state: S.plugin.state ?? null, title: S.plugin.title || undefined } : undefined,
+      plugin: S.plugin ? { key: S.plugin.key, state: S.plugin.state ?? null, title: S.plugin.title || undefined, follows: S.plugin.follows || undefined } : undefined,
       // Its processes in the daemon: a window that starts again re-attaches.
       live: daemon.instance && (S.proc != null || S.shell != null) ? {
         instance: daemon.instance, proc: S.nodeOf ? null : S.proc, shell: S.shell, dseq: S.dseq ?? 0,

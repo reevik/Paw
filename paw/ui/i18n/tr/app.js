@@ -596,12 +596,12 @@ I18N.add("tr", {
   // /open
   "a file, folder or URL": "bir dosya, klasör veya URL",
   "opened {path} in its app": "{path} kendi uygulamasında açıldı",
-  "opened {url} in your browser": "{url} tarayıcınızda açıldı",
   "isn't there any more": "artık yok",
   "Click to show it on the right, in {viewer}": "Sağda, {viewer} içinde göstermek için tıklayın",
   "Click to open it in your image app": "Görsel uygulamanızda açmak için tıklayın",
   "Copy to the clipboard": "Panoya kopyala",
   "Run it in this tab": "Bu sekmede çalıştır",
-  "show an image or a folder, edit a text file, or open a file in its app": "bir görseli veya klasörü göster, bir metin dosyasını düzenle ya da bir dosyayı kendi uygulamasında aç",
   "an image: shown on the right with the File Browser plugin, else a preview here; a folder: its files on the right with the plugin, else your file manager (nothing given: this tab's folder); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app": "bir görsel: Dosya Tarayıcı eklentisiyle sağda, yoksa burada bir önizleme; bir klasör: eklentiyle dosyaları sağda, yoksa dosya yöneticiniz (bir şey verilmezse: bu sekmenin klasörü); bir metin dosyası: düzenleyiciniz ($VISUAL, $EDITOR veya vi); diğer her şey kendi uygulamasında açılır",
+  "/open shows this tab's folder and takes no path: cd to the folder first, or open a file from the File Browser.": "/open bu sekmenin klasörünü gösterir ve yol almaz: önce cd ile klasöre geçin ya da dosyayı Dosya Tarayıcısı'ndan açın.",
+  "show this tab's folder in the File Browser, beside it": "bu sekmenin klasörünü yanında, Dosya Tarayıcısı'nda göster",
 });

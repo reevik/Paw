@@ -12,7 +12,7 @@ their own. This folder is the **official catalog**.
 | [Usage Meter](usage-meter) | Today's prompts and tokens in the status bar | commands, statusbar, events |
 | [Snippets](snippets) | Saved prompts, back in the prompt with `/snip <name>` | commands, prompt |
 | [Plan Graph 3D](task-graph-3d) | A plan as a glowing 3D graph on its board (“3D” next to “Graph”) | views |
-| [File Browser](file-browser) | Folders as icons and thumbnails, like Finder, and images from disk or the web, in a tab or a pane beside one (Paw's `/open`) | tabs, images, files |
+| [File Browser](file-browser) | Your tab's folder as icons and thumbnails, like Finder, in a pane beside it (Paw's `/open`), following it as you cd; images in a tab of their own | tabs, images, files, files-write |
 
 ### Why images go through Paw
 
@@ -82,7 +82,7 @@ and Paw refuses anything else.
 | `views` | draw on a plan's board, next to its graph (the view sees that plan) |
 | `tabs` | open tabs of its own (or panes beside a tab, in a split) and draw in them; it hears what's typed in them and the files dropped on them |
 | `images` | open image files from disk and images from the web (Paw reads them and hands over only images) |
-| `files` | list what's in a folder (names, sizes, dates; not the files' contents), see a file's details (Get Info), show it in Finder, put paths on the clipboard, and open a file the way `/open` does: text in the terminal's editor, an image in an image tab, anything else in its app |
+| `files` | list what's in a folder (names, sizes, dates; not the files' contents), see a file's details (Get Info), show it in Finder, put paths on the clipboard, and open a file: text in the terminal's editor, an image in an image tab, anything else in its app |
 | `files-write` | copy, move, rename and make files and folders, and move them to the Trash (never overwriting anything or deleting outright) |
 
 A catalog entry asking for a permission the Paw reading it doesn't know is
@@ -147,14 +147,19 @@ paw.view("graph3d", { label: "3D" }, (ctx) => {
 // paw.openTab opens one. Its handler gets a canvas like a view's, under a
 // head with the tab's title, a status and the plugin's buttons; the prompt
 // stays below it.
-// files: the kinds of file it shows (MIME types). Paw's /open of such a file
-// shows it on the right, in a split pane with a tab like this: one already
-// on screen gets the "open" event below, one off screen moves into the pane,
-// else a new one starts with state { source } (a path or URL).
-// folders: true (needs "files"): /open of a folder does the same with
-// { folder } (its path), and so does /open with nothing (the tab's folder);
-// /open with several image URLs gives such a tab { list }.
-// prompt: false: the tab has no prompt line (what it shows comes from /open,
+// files: the kinds of file it shows (MIME types). Such a file opened with
+// paw.files.open (or an image clicked in a transcript) shows on the right,
+// in a split pane with a tab like this: one already on screen gets the
+// "open" event below, one off screen moves into the pane, else a new one
+// starts with state { source } (a path or URL).
+// folders: true (needs "files"): the tab is the view of one tab's folder:
+// the tab it was opened from (Paw's /open opens it beside that tab). It gets
+// "open" { folder } when it starts, whenever that tab's folder changes (cd),
+// and again when a command or the agent's turn there ends (what's in the
+// folder may have changed). It doesn't go to other folders itself:
+// ctx.cd(path) changes the folder of the tab it shows, as typing cd there
+// does, and the "open" that follows shows it.
+// prompt: false: the tab has no prompt line (what it shows comes from Paw,
 // clicks and drops; its canvas takes the keys). menu: false keeps it out of
 // the new-tab menu.
 paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["image/*"] }, (ctx) => {
@@ -174,7 +179,8 @@ paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["
   ctx.on("input", ({ text, paths }) => {});    // Enter in the tab's prompt (paths: attached files)
   ctx.on("drop", ({ paths, x, y }) => {});     // files dropped on the tab (x, y: where on the canvas)
   ctx.on("dropover", ({ x, y }) => {});        // files dragged over it (x null: dragged away or dropped)
-  ctx.on("open", ({ source, mime, folder, list }) => {}); // show this (from /open, with `files` or `folders`)
+  ctx.on("open", ({ source, mime, folder }) => {}); // show this (with `files` or `folders`)
+  await ctx.cd("/Users/me/Pictures");          // a folder view: cd in the tab it shows
   ctx.on("key", ({ key, code, shift, alt, mod }) => {}); // keys while the canvas has focus (a click gives it);
   // mod: ⌘ (Ctrl on Linux) with an arrow, [ ], C, X, V, A, I or ⌫ (key in lowercase), which
   // reach the tab, as do the Edit menu's Copy, Cut and Paste; other ⌘ keys stay the window's
@@ -210,7 +216,7 @@ const folder = await paw.images.folder("~/Pictures", { tab });
 const dir = await paw.files.list("~/Pictures", { tab, hidden: false });
 // { path, name, parent, truncated, entries: [{ name, path, kind ("folder" |
 //   "file"), size, modified (ms), image (by its extension), hidden, link }] }
-// A file (or an image's URL) opened as /open opens it, from the plugin's tab:
+// A file (or an image's URL) opened from the plugin's tab:
 // a text file in the terminal's editor, in a tab of its own (it closes when
 // the editor exits); an image in the plugin tab that shows images (`files`),
 // beside this one; anything else, a folder too, in its app. Resolves to

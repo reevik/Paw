@@ -2533,10 +2533,13 @@ function expandToken(S, a) {
 // Finder (or anything else) dropping files: they go into the prompt of the
 // pane under the pointer, as badges at its caret. Paw gets the drop from the
 // window (tauri://drag-*), with the paths, not from the page.
-/** The pane under a drop's position (physical pixels), else the focused one. */
+/** A drop's position in the page. Tauri calls it physical pixels, but on
+ *  macOS and Linux wry gives the window's points (CSS pixels): no scaling. */
+const dropXY = (pos) => (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y) ? { x: pos.x, y: pos.y } : null);
+/** The pane under a drop's position, else the focused one. */
 function paneAtDrop(pos) {
-  const k = window.devicePixelRatio || 1;
-  const el = pos ? document.elementFromPoint(pos.x / k, pos.y / k) : null;
+  const at = dropXY(pos);
+  const el = at ? document.elementFromPoint(at.x, at.y) : null;
   const id = el?.closest?.("[data-pane]")?.dataset.pane;
   return (id != null && panes.get(Number(id))) || focusedPane;
 }
@@ -4649,6 +4652,14 @@ function refresh(S) {
   inPane(S, renderHeader);
 }
 
+/** The pane's keys go to its prompt; a plugin tab without one: to its canvas
+ *  (the hidden prompt would take them, and nothing would show). */
+function focusPrompt(S) {
+  const canvas = S?.plugin && pluginTabView(S)?.prompt === false ? S.view?.el?.querySelector("canvas") : null;
+  if (canvas) canvas.focus();
+  else $("input").focus();
+}
+
 function select(sid) {
   closeAc();
   // Already visible in another pane: just focus that pane.
@@ -4670,7 +4681,7 @@ function select(sid) {
     $("input").value = S.draft ?? "";
     renderAttachments();
     autosize();
-    $("input").focus();
+    focusPrompt(S);
   } else {
     renderWelcome();
     renderTaskView();
@@ -6106,7 +6117,15 @@ function createPane() {
   panes.set(P.id, P);
   root.dataset.pane = P.id;
   // Clicking or tabbing into a pane focuses it.
-  root.addEventListener("mousedown", () => { if (focusedPane !== P) focusPane(P, false); }, true);
+  root.addEventListener("mousedown", (e) => {
+    if (focusedPane !== P) focusPane(P, false);
+    // A plugin tab without a prompt: a click anywhere in it (its title, its
+    // status) gives its canvas the keys, not just a click on the canvas.
+    const S = P.sid != null ? sessions.get(P.sid) : null;
+    if (S?.plugin && pluginTabView(S)?.prompt === false && !e.target.closest?.("input, textarea, select, canvas")) {
+      setTimeout(() => S.view?.el?.querySelector("canvas")?.focus(), 0);
+    }
+  }, true);
   root.addEventListener("focusin", () => { if (focusedPane !== P) focusPane(P, false); });
   bindPane(P);
   const { theme, extended } = PawThemes.activeTheme(settings);
@@ -6125,9 +6144,7 @@ function focusPane(P, focusInput = true) {
   if (S) S.unread = 0;
   if (focusInput) {
     if (S?.raw && S.term) S.term.term.focus();
-    // A plugin tab without a prompt: its canvas takes the keys.
-    else if (S?.plugin && pluginTabView(S)?.prompt === false && S.view?.el) S.view.el.querySelector("canvas")?.focus();
-    else $("input").focus();
+    else focusPrompt(S);
   }
   renderTabs();
   renderSidebar();

@@ -907,7 +907,12 @@ function renderPluginHead(S) {
     (S.view ? (p.actions ?? []).map((a) => `<button type="button" class="tk-btn${a.primary ? " primary" : ""}${a.on ? " on" : ""}" data-pt-act="${esc(a.id)}"${a.title ? ` title="${esc(a.title)}"` : ""}${a.disabled ? " disabled" : ""}>${esc(a.label)}</button>`).join("") : "");
   if (head.innerHTML === html) return;
   head.innerHTML = html;
-  for (const b of head.querySelectorAll("[data-pt-act]")) b.onclick = () => pluginTabSend(S, "action", { id: b.dataset.ptAct });
+  for (const b of head.querySelectorAll("[data-pt-act]")) {
+    // The button doesn't keep the focus (it may be drawn again, and gone):
+    // the tab's keys stay with its canvas.
+    b.onmousedown = (e) => e.preventDefault();
+    b.onclick = () => { pluginTabSend(S, "action", { id: b.dataset.ptAct }); if (pluginTabView(S)?.prompt === false) S.view?.el?.querySelector("canvas")?.focus(); };
+  }
 }
 
 /** Tell a plugin tab's view something; false when it has none open. */
@@ -924,7 +929,7 @@ function pluginTabInput(S, text, atts = []) {
   if (!pluginTabSend(S, "input", { text, paths })) sys(S, tx("✗ {plugin} isn't running, so nothing here can take this.", { plugin: pluginTabName(S) }));
 }
 
-/** Files dropped on a plugin tab; `pos`: where (the window's physical pixels). */
+/** Files dropped on a plugin tab; `pos`: where (as Tauri gives it: see dropXY). */
 function pluginTabDrop(S, paths, pos) {
   if (!pluginTabSend(S, "drop", { paths, ...pluginDropPoint(S, pos) })) sys(S, tx("✗ {plugin} isn't running, so nothing here can take this.", { plugin: pluginTabName(S) }));
 }
@@ -937,12 +942,12 @@ function pluginTabDragOver(S, pos) {
   pluginTabSend(S, "dropover", pos ? at : { x: null, y: null });
 }
 
-/** A drop's position (physical pixels in the window) on the tab's canvas. */
+/** A drop's position (see dropXY in app.js) on the tab's canvas. */
 function pluginDropPoint(S, pos) {
-  const c = S.view?.el?.querySelector("canvas");
-  if (!c || !pos) return {};
-  const k = window.devicePixelRatio || 1, r = c.getBoundingClientRect();
-  return { x: pos.x / k - r.left, y: pos.y / k - r.top };
+  const c = S.view?.el?.querySelector("canvas"), at = dropXY(pos);
+  if (!c || !at) return {};
+  const r = c.getBoundingClientRect();
+  return { x: at.x - r.left, y: at.y - r.top };
 }
 
 // ---------- popups over a plugin's tab (paw.ui) ----------

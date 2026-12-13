@@ -1046,7 +1046,7 @@ function helpHtml(S) {
     row("/clear", tx("clear the screen ({key})", { key: kl("clear") })),
     row("/session", tx("open this tab's folder: its conversation, files, scripts and command log")),
     row("/plugins", tx("the plugins installed and their commands (Settings › Plugins adds more)")),
-    row("/open <file | URL>", tx("an image: a preview here (click it to see it bigger); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app")),
+    row("/open [file | folder | URL]", tx("an image: shown on the right with the File Browser plugin, else a preview here; a folder: its files on the right with the plugin, else your file manager (nothing given: this tab's folder); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app")),
     ...(pluginHost.commands.size ? ["", head(tx("Plugins")), ...pluginHelpRows(row)] : []),
     "", head(tx("Shell")),
     row("/cd <dir>", tx("change folder; the agent follows with a new conversation")),
@@ -1248,8 +1248,8 @@ async function slashCommand(S, line) {
     }
     case "/open":
       echo();
-      if (!arg.trim()) sys(S, tx("/open needs a file, folder or URL: /open <file | URL>"));
-      else await openCommand(S, arg.trim());
+      // Nothing given: this tab's folder.
+      await openCommand(S, arg.trim() || ".");
       return true;
     case "/session": {
       echo();
@@ -1841,7 +1841,7 @@ function slashSpecs(S) {
     { cmd: "/session", desc: tx("open this tab's folder: conversation, files, scripts") },
     { cmd: "/plugins", desc: tx("the plugins installed and their commands") },
     { cmd: "/cd", usage: "<dir>", desc: tx("change folder (the agent follows)"), dirs: true },
-    { cmd: "/open", usage: "<file | URL>", desc: tx("preview an image, edit a text file, or open a file in its app"), files: true },
+    { cmd: "/open", usage: "[file | folder | URL]", desc: tx("show an image or a folder, edit a text file, or open a file in its app"), files: true },
     ...[...pluginHost.commands.entries()].map(([n, c]) => ({ cmd: `/${n}`, usage: c.usage, desc: c.description || tx("from {name}", { name: pluginHost.plugins.get(c.id)?.manifest.name ?? c.id }),
       args: () => (c.usage ? { free: c.usage } : {}) })),
   ];
@@ -2600,10 +2600,21 @@ async function previewOf(mime, bytes) {
 }
 
 async function openCommand(S, source) {
+  // Several web addresses: the images plugin shows them together; without
+  // one, a preview of each.
+  const urls = source.split(/\s+/);
+  if (urls.length > 1 && urls.every((u) => /^https?:\/\//i.test(u))) {
+    const v = pluginTabForFile("image/*");
+    if (!v) { for (const u of urls) await openCommand(S, u); return; }
+    return showInPlugin(S, v, { list: urls }, tx("{n} images", { n: urls.length }));
+  }
   let p;
   try { p = await invoke("open_probe", { source, cwd: S.cwd }); } catch (e) { sys(S, `✗ ${e}`); return; }
   // Text: the editor, in this tab's terminal.
   if (p.kind === "text") return editInTerminal(S, p.path);
+  // A folder: the plugin that browses folders, on the right; else the file manager.
+  const browser = p.kind === "folder" ? pluginTabForFolder() : null;
+  if (browser) return showInPlugin(S, browser, { folder: p.path }, p.path.split("/").filter(Boolean).pop() || p.path);
   if (p.kind === "file" || p.kind === "folder") {
     try {
       await invoke("open_path", { path: p.path, cwd: null });
@@ -2625,8 +2636,12 @@ async function openCommand(S, source) {
     return;
   }
   const i = got.info;
-  pushLine(S, { stream: "image", ts: Date.now(), preview: shown.src,
-    image: { source: i.path ?? i.url, name: i.name, mime: i.mime, size: i.size, width: shown.width, height: shown.height } });
+  const image = { source: i.path ?? i.url, name: i.name, mime: i.mime, size: i.size, width: shown.width, height: shown.height };
+  // With a plugin that shows images, it shows it right away (on the right)
+  // and the tab keeps a small picture of it.
+  const viewer = pluginTabForFile(i.mime);
+  pushLine(S, { stream: "image", ts: Date.now(), preview: shown.src, image, ...(viewer ? { small: true } : {}) });
+  if (viewer) await showImage(S, image);
 }
 
 const IMAGE_TYPE = { "image/svg+xml": "SVG", "image/x-icon": "ICO", "image/jpeg": "JPEG", "image/webp": "WebP" };
@@ -2649,7 +2664,7 @@ function imageLineEl(S, l) {
   const el = div("tl image-line");
   const b = document.createElement("button");
   b.type = "button";
-  b.className = "img-preview";
+  b.className = l.small ? "img-preview small" : "img-preview";
   b.innerHTML = `<span class="img-frame"><img alt="${esc(im.name)}" draggable="false"></span>` +
     `<span class="img-cap"><span class="img-name">${esc(im.name)}</span> <span class="dim">${esc(imageFacts(im))}</span></span>`;
   const img = b.querySelector("img");
@@ -2674,18 +2689,28 @@ async function showImage(S, im) {
     try { await invoke("open_image_externally", { source: im.source, cwd: null }); } catch (e) { sys(S, `✗ ${e}`); }
     return;
   }
+  return showInPlugin(S, v, { source: im.source, mime: im.mime }, im.name);
+}
+
+/** Something /open hands to a plugin's tab (`what`: { source, mime } an
+ *  image, { folder } a folder, { list } web images), shown on the right: a
+ *  pane showing a tab of that kind shows it instead; a tab of it not on
+ *  screen moves into a new pane. The keys stay with the tab /open was typed in. */
+async function showInPlugin(S, v, what, title) {
+  const { mime, ...state } = what;
+  const same = (T) => JSON.stringify(T.plugin.state ?? null) === JSON.stringify(state);
   const from = focusedPane;
   const tabs = [...sessions.values()].filter((T) => T.plugin?.key === v.key);
-  const same = tabs.find((T) => T.plugin.state?.source === im.source);
-  const target = (same && paneOf(same)) ? same : tabs.find((T) => paneOf(T)) ?? same ?? tabs[0] ?? null;
+  const seen = tabs.find((T) => same(T) && paneOf(T));
+  const target = seen ?? tabs.find((T) => paneOf(T)) ?? tabs.find(same) ?? tabs[0] ?? null;
   if (target) {
-    if (target.plugin.state?.source !== im.source) {
-      // Its view takes the file; one not open yet starts with it.
-      if (!pluginTabSend(target, "open", { source: im.source, mime: im.mime })) Object.assign(target.plugin, { state: { source: im.source }, title: im.name });
+    if (!same(target)) {
+      // Its view takes it; one not open yet starts with it.
+      if (!pluginTabSend(target, "open", what)) Object.assign(target.plugin, { state, title });
     }
     if (!paneOf(target)) await splitPane("row", () => select(target.sid));
   } else {
-    await openPluginTab(v.key, { state: { source: im.source }, title: im.name, split: "right" });
+    await openPluginTab(v.key, { state, title, split: "right" });
   }
   if (from && panes.has(from.id) && focusedPane !== from) focusPane(from);
 }
@@ -3059,7 +3084,7 @@ function persistableLine(l) {
   if (l.offer) { out.offer = l.offer; if (l.cwd) out.cwd = l.cwd; }
   if (l.attachments) out.attachments = l.attachments.map((a) => (isPasted(a) ? { kind: "text", name: a.name, path: a.file ?? a.path, size: a.size, lines: a.lines, text: String(a.text).slice(0, 600) } : { name: a.name, path: a.path, size: a.size }));
   if (l.shared) out.shared = l.shared;
-  if (l.image) out.image = l.image; // /open's preview: made again from the file
+  if (l.image) { out.image = l.image; if (l.small) out.small = true; } // /open's preview: made again from the file
   if (l.skills) out.skills = l.skills;
   if (l.stream === "approval") Object.assign(out, { id: l.id, kind: l.kind, items: l.items, state: l.state === "pending" && l.kind === "paw" ? "expired" : l.state,
     target: l.target, canAllow: l.canAllow, agentName: l.agentName, tool: l.tool });

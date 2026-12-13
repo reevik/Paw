@@ -366,5 +366,6 @@ I18N.add("tr", {
   // Plugins' own tabs and images
   "open tabs of its own and draw in them": "kendi sekmelerini açmak ve içlerinde çizim yapmak",
   "open image files from your disk and images from the web": "diskinizdeki görsel dosyalarını ve web'deki görselleri açmak",
+  "list the files in your folders and open them in their apps": "klasörlerinizdeki dosyaları listelemek ve onları kendi uygulamalarında açmak",
   "Needs a newer Paw": "Daha yeni bir Paw gerekir",
 });

@@ -593,15 +593,14 @@ I18N.add("tr", {
   // Plugins' own tabs and images
   "{command} isn't for this tab: it shows {plugin}, with no agent or shell.": "{command} bu sekme için değil: Bu sekme {plugin} gösteriyor, ajanı veya kabuğu yok.",
   // /open
-  "/open needs a file, folder or URL: /open <file | URL>": "/open bir dosya, klasör veya URL ister: /open <dosya | URL>",
   "a file, folder or URL": "bir dosya, klasör veya URL",
   "opened {path} in its app": "{path} kendi uygulamasında açıldı",
   "opened {url} in your browser": "{url} tarayıcınızda açıldı",
   "isn't there any more": "artık yok",
   "Click to show it on the right, in {viewer}": "Sağda, {viewer} içinde göstermek için tıklayın",
   "Click to open it in your image app": "Görsel uygulamanızda açmak için tıklayın",
-  "an image: a preview here (click it to see it bigger); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app": "bir görsel: burada önizlemesi (büyük görmek için tıklayın); bir metin dosyası: düzenleyiciniz ($VISUAL, $EDITOR ya da vi); diğer her şey kendi uygulamasında açılır",
-  "preview an image, edit a text file, or open a file in its app": "bir görseli önizle, bir metin dosyasını düzenle ya da bir dosyayı kendi uygulamasında aç",
   "Copy to the clipboard": "Panoya kopyala",
   "Run it in this tab": "Bu sekmede çalıştır",
+  "show an image or a folder, edit a text file, or open a file in its app": "bir görseli veya klasörü göster, bir metin dosyasını düzenle ya da bir dosyayı kendi uygulamasında aç",
+  "an image: shown on the right with the File Browser plugin, else a preview here; a folder: its files on the right with the plugin, else your file manager (nothing given: this tab's folder); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app": "bir görsel: Dosya Tarayıcı eklentisiyle sağda, yoksa burada bir önizleme; bir klasör: eklentiyle dosyaları sağda, yoksa dosya yöneticiniz (bir şey verilmezse: bu sekmenin klasörü); bir metin dosyası: düzenleyiciniz ($VISUAL, $EDITOR veya vi); diğer her şey kendi uygulamasında açılır",
 });

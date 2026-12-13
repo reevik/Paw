@@ -403,6 +403,94 @@ pub fn folder(source: &str, cwd: Option<&str>) -> Result<Folder, String> {
 }
 
 // ---------------------------------------------------------------------------
+// A folder's files, for a file browser (a plugin's "files" permission)
+// ---------------------------------------------------------------------------
+
+/// How many entries a listing gives at most.
+pub const LIST_LIMIT: usize = 10_000;
+
+#[derive(Serialize, Debug)]
+pub struct Entry {
+    pub name: String,
+    pub path: String,
+    /// "folder" or "file" (a link counts as what it points at).
+    pub kind: &'static str,
+    pub size: u64,
+    /// Last changed, in ms since 1970 (0 when unknown).
+    pub modified: u64,
+    /// An image, by its extension (its bytes are checked when it's loaded).
+    pub image: bool,
+    pub hidden: bool,
+    pub link: bool,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Listing {
+    /// The folder's canonical path.
+    pub path: String,
+    pub name: String,
+    /// The folder it's in (None at /).
+    pub parent: Option<String>,
+    /// Folders first, then files, by name the way people count.
+    pub entries: Vec<Entry>,
+    /// More than LIST_LIMIT entries: the first ones by name.
+    pub truncated: bool,
+}
+
+/// Everything in a folder (hidden files only when asked). Refused unless it's a folder.
+pub fn list(source: &str, cwd: Option<&str>, hidden: bool) -> Result<Listing, String> {
+    let dir = resolve_path(source, cwd);
+    if !dir.is_dir() {
+        return Err(format!("{} isn't a folder", dir.display()));
+    }
+    let dir = dir.canonicalize().unwrap_or(dir);
+    let read = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut entries: Vec<Entry> = read
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let is_hidden = name.starts_with('.');
+            if is_hidden && !hidden {
+                return None;
+            }
+            let p = e.path();
+            let link = e.file_type().is_ok_and(|t| t.is_symlink());
+            // Links followed; one that leads nowhere is a file of no size.
+            let meta = std::fs::metadata(&p).ok();
+            let folder = meta.as_ref().is_some_and(|m| m.is_dir());
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            let image = !folder && p.extension().and_then(|x| x.to_str()).is_some_and(|x| IMAGE_EXTS.contains(&x.to_ascii_lowercase().as_str()));
+            Some(Entry {
+                path: p.display().to_string(),
+                kind: if folder { "folder" } else { "file" },
+                size: if folder { 0 } else { meta.as_ref().map_or(0, |m| m.len()) },
+                modified,
+                image,
+                hidden: is_hidden,
+                link,
+                name,
+            })
+        })
+        .collect();
+    entries.sort_by(|a, b| (a.kind != "folder").cmp(&(b.kind != "folder")).then_with(|| natural_cmp(&a.name.to_lowercase(), &b.name.to_lowercase())));
+    let truncated = entries.len() > LIST_LIMIT;
+    entries.truncate(LIST_LIMIT);
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
+    let parent = dir.parent().map(|p| p.display().to_string());
+    Ok(Listing { path: dir.display().to_string(), name, parent, entries, truncated })
+}
+
+/// A folder's files and folders (a path, `~/…` or relative to `cwd`).
+#[tauri::command]
+pub async fn files_list(path: String, cwd: Option<String>, hidden: Option<bool>) -> Result<Listing, String> {
+    tauri::async_runtime::spawn_blocking(move || list(&path, cwd.as_deref(), hidden.unwrap_or(false))).await.map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------------------
 // Commands (for a plugin, the window checks its "images" permission first)
 // ---------------------------------------------------------------------------
 
@@ -677,6 +765,41 @@ mod tests {
         assert!(f.name.starts_with("paw-images-folder"), "{}", f.name);
         assert!(folder("img2.png", Some(&d.display().to_string())).unwrap_err().contains("isn't a folder"));
         assert!(folder("nowhere", Some(&d.display().to_string())).is_err());
+    }
+
+    #[test]
+    fn lists_everything_in_a_folder() {
+        let d = tmp("listing");
+        for n in ["b10.txt", "b2.txt", "Photo.JPG", ".env"] {
+            std::fs::write(d.join(n), "x").unwrap();
+        }
+        std::fs::create_dir(d.join("zeta")).unwrap();
+        std::fs::create_dir(d.join("Alpha")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.join("zeta"), d.join("to-zeta")).unwrap();
+            std::os::unix::fs::symlink(d.join("gone"), d.join("broken")).unwrap();
+        }
+        let cwd = d.display().to_string();
+        let l = list(".", Some(&cwd), false).unwrap();
+        let names: Vec<&str> = l.entries.iter().map(|e| e.name.as_str()).collect();
+        #[cfg(unix)]
+        assert_eq!(names, ["Alpha", "to-zeta", "zeta", "b2.txt", "b10.txt", "broken", "Photo.JPG"]);
+        let photo = l.entries.iter().find(|e| e.name == "Photo.JPG").unwrap();
+        assert!(photo.image && photo.kind == "file" && photo.size == 1 && photo.modified > 0 && !photo.hidden);
+        assert!(l.entries.iter().all(|e| e.kind == "file" || !e.image));
+        #[cfg(unix)]
+        {
+            let link = l.entries.iter().find(|e| e.name == "to-zeta").unwrap();
+            assert!(link.link && link.kind == "folder");
+            assert_eq!(l.entries.iter().find(|e| e.name == "broken").unwrap().kind, "file");
+        }
+        assert_eq!(l.parent.as_deref(), d.canonicalize().unwrap().parent().map(|p| p.display().to_string()).as_deref());
+        assert!(!l.truncated);
+        let all = list(".", Some(&cwd), true).unwrap();
+        assert!(all.entries.iter().any(|e| e.name == ".env" && e.hidden));
+        assert!(list("b2.txt", Some(&cwd), false).unwrap_err().contains("isn't a folder"));
+        assert_eq!(list("/", None, false).unwrap().parent, None);
     }
 
     #[test]

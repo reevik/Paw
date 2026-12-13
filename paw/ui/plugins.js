@@ -165,13 +165,15 @@ const PLUGIN_BOOTSTRAP = String.raw`
      *  ctx.on("input" | "drop" | "open" | "action" | "key" | "zoom" | "pointer" | "wheel" |
      *  "gesture" | "resize" | "visible" | "close", fn). opts: { label,
      *  placeholder, menu (offered in the new-tab menu; true by default),
-     *  files (the kinds of file it shows, as MIME types: "image/*"; a click on
-     *  /open's preview of one shows it on the right in a tab like this: one on
-     *  screen hears "open" { source, mime }, a new one starts with state { source }) }. */
+     *  files (the kinds of file it shows, as MIME types: "image/*": /open of
+     *  one shows it on the right in a tab like this: one on screen hears
+     *  "open" { source, mime }, a new one starts with state { source }),
+     *  folders (true: /open of a folder shows it the same way, with "open"
+     *  { folder } or state { folder }; needs "files") }. */
     tab(name, opts, handler) {
       if (typeof opts === "function") { handler = opts; opts = {}; }
       tabViews.set(name, handler);
-      post({ type: "tabview", name, label: (opts && opts.label) || name, placeholder: (opts && opts.placeholder) || "", menu: !(opts && opts.menu === false), files: (opts && opts.files) || [] });
+      post({ type: "tabview", name, label: (opts && opts.label) || name, placeholder: (opts && opts.placeholder) || "", menu: !(opts && opts.menu === false), files: (opts && opts.files) || [], folders: !!(opts && opts.folders) });
     },
     /** Open one of its tabs (needs "tabs"); resolves to the tab's id.
      *  opts: { state, title, split: "right" | "down", background }. */
@@ -200,6 +202,19 @@ const PLUGIN_BOOTSTRAP = String.raw`
        *  is the tab's folder): { path, name, images: [{ path, name, size }] },
        *  by name (img2 before img10). Refused unless it's a folder. */
       folder(path, opts) { return call({ type: "image-folder", path: String(path), tab: tabId(opts && opts.tab) }); },
+    }),
+    /** Folders and files (needs "files"). */
+    files: Object.freeze({
+      /** What's in a folder (a path, ~, or relative to the tab's folder; "."
+       *  is the tab's folder): { path, name, parent, truncated, entries: [{ name,
+       *  path, kind ("folder" | "file"), size, modified (ms), image, hidden, link }] },
+       *  folders first, by name (b2 before b10). opts.hidden: dot files too. */
+      list(path, opts) { return call({ type: "files-list", path: String(path), tab: tabId(opts && opts.tab), hidden: !!(opts && opts.hidden) }); },
+      /** Open a file outside the plugin, as /open would: a text file in the
+       *  terminal's editor (in a tab of its own), anything else (a folder too)
+       *  in the desktop's app for it. Resolves to what it was: "text", "image",
+       *  "file" or "folder". */
+      open(path, opts) { return call({ type: "files-open", path: String(path), tab: tabId(opts && opts.tab) }); },
     }),
     /** The plugin's own storage, kept between launches. */
     storage: Object.freeze({
@@ -367,7 +382,9 @@ async function pluginMessage(entry, m) {
       const name = String(m.name ?? "").slice(0, 40);
       if (!name) return;
       const files = (Array.isArray(m.files) ? m.files : []).map(String).filter((f) => /^[a-z]+\/([a-z0-9.+-]+|\*)$/.test(f)).slice(0, 20);
-      pluginHost.tabViews.set(`${id}/${name}`, { id, name, label: String(m.label ?? name).slice(0, 32), placeholder: String(m.placeholder ?? "").slice(0, 120), menu: m.menu !== false, files });
+      // Folders: only with "files", which lists them.
+      const folders = !!m.folders && entry.perms.has("files");
+      pluginHost.tabViews.set(`${id}/${name}`, { id, name, label: String(m.label ?? name).slice(0, 32), placeholder: String(m.placeholder ?? "").slice(0, 120), menu: m.menu !== false, files, folders });
       // Its tabs (restored, or open while it restarted) can show it now.
       for (const P of panes.values()) withPane(P, renderTaskView);
       return;
@@ -425,6 +442,24 @@ async function pluginMessage(entry, m) {
       if (!need("images")) return;
       const S = tabByPluginId(m.tab);
       try { reply(entry, m.req, await invoke("image_folder", { path: String(m.path ?? ""), cwd: S?.cwd ?? null })); } catch (e) { reply(entry, m.req, null, String(e)); }
+      return;
+    }
+    case "files-list": {
+      if (!need("files")) return;
+      const S = tabByPluginId(m.tab);
+      try { reply(entry, m.req, await invoke("files_list", { path: String(m.path ?? ""), cwd: S?.cwd ?? null, hidden: !!m.hidden })); } catch (e) { reply(entry, m.req, null, String(e)); }
+      return;
+    }
+    case "files-open": {
+      if (!need("files")) return;
+      const S = tabByPluginId(m.tab);
+      try {
+        const p = await invoke("open_probe", { source: String(m.path ?? ""), cwd: S?.cwd ?? null });
+        if (p.kind === "url") throw new Error("Not a file");
+        if (p.kind === "text" && S) editInTerminal(S, p.path);
+        else await invoke("open_path", { path: p.path, cwd: null });
+        reply(entry, m.req, p.kind);
+      } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
       return;
     }
     case "image-nearby": {
@@ -632,9 +667,12 @@ function pluginViewElement(S, key, kind) {
     canvas.tabIndex = 0;
     canvas.addEventListener("pointerdown", () => canvas.focus());
     canvas.addEventListener("keydown", (e) => {
-      if (e.metaKey || e.ctrlKey || e.isComposing) return;
-      if (/^(Arrow|Page|Home$|End$| $)/.test(e.key)) e.preventDefault();
-      send("key", { key: e.key, code: e.code, shift: e.shiftKey, alt: e.altKey });
+      // ⌘ (Ctrl off macOS) with an arrow or [ ]: no window shortcut, the view's
+      // (a file browser's up, back and forward).
+      const mod = (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && /^(Arrow(Up|Down|Left|Right)|\[|\])$/.test(e.key);
+      if (((e.metaKey || e.ctrlKey) && !mod) || e.isComposing) return;
+      if (mod || /^(Arrow|Page|Home$|End$| $)/.test(e.key)) e.preventDefault();
+      send("key", { key: e.key, code: e.code, shift: e.shiftKey, alt: e.altKey, mod });
     });
   }
   return el;
@@ -735,6 +773,14 @@ function pluginTabForFile(mime) {
   for (const [key, v] of pluginHost.tabViews) {
     if (!pluginHost.plugins.get(v.id)?.worker) continue;
     if (v.files.some((f) => f === mime || (f.endsWith("/*") && String(mime).startsWith(f.slice(0, -1))))) return { key, ...v };
+  }
+  return null;
+}
+
+/** The plugin tab that shows folders (its `folders`), if one is running. */
+function pluginTabForFolder() {
+  for (const [key, v] of pluginHost.tabViews) {
+    if (v.folders && pluginHost.plugins.get(v.id)?.worker) return { key, ...v };
   }
   return null;
 }

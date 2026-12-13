@@ -1476,6 +1476,7 @@ const PERMISSION_TEXT = {
   views: tx("draw on a plan's board, next to its graph"),
   tabs: tx("open tabs of its own and draw in them"),
   images: tx("open image files from your disk and images from the web"),
+  files: tx("list the files in your folders and open them in their apps"),
 };
 const plState = { catalog: null, installed: [], error: "", loading: false, busy: new Set(), appVersion: "" };
 const older = (a, b) => {

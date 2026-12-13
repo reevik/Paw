@@ -98,6 +98,7 @@ I18N.add("de", {
   // Plugins' own tabs and images
   "open tabs of its own and draw in them": "eigene Tabs öffnen und darin zeichnen",
   "open image files from your disk and images from the web": "Bilddateien von deiner Festplatte und Bilder aus dem Web öffnen",
+  "list the files in your folders and open them in their apps": "die Dateien in deinen Ordnern auflisten und sie in ihren Apps öffnen",
   "The image couldn't be shown: {error}": "Das Bild konnte nicht angezeigt werden: {error}",
   "it can't be decoded": "es lässt sich nicht dekodieren",
   "Type for {plugin}… (/help for commands)": "Eingabe für {plugin}… (/help für Befehle)",

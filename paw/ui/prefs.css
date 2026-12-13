@@ -387,3 +387,5 @@ button.key-set:hover { background: var(--hover); }
 .keys-foot { display: flex; justify-content: flex-end; margin-top: 16px; }
 #sb-share-msg.error { color: var(--red); }
 .sb-share { gap: 8px; }
+/* A plugin for a newer Paw: why, and where to get one. */
+.pl-update-paw { font-size: 12px; white-space: nowrap; }

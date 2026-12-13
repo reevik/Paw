@@ -260,7 +260,6 @@ I18N.add("tr", {
   "website": "web sitesi",
   "Update to v{version}": "v{version} sürümüne güncelle",
   "Show Files": "Dosyaları Göster",
-  "Needs Paw {version}": "Paw {version} gerekir",
   "Installing…": "Yükleniyor…",
   "Install": "Yükle",
   "On": "Açık",
@@ -367,5 +366,10 @@ I18N.add("tr", {
   "open tabs of its own and draw in them": "kendi sekmelerini açmak ve içlerinde çizim yapmak",
   "open image files from your disk and images from the web": "diskinizdeki görsel dosyalarını ve web'deki görselleri açmak",
   "list the files in your folders and open them in their apps": "klasörlerinizdeki dosyaları listelemek ve onları kendi uygulamalarında açmak",
+  "Update Paw": "Paw'ı güncelle",
+  "This is Paw {version}. Update Paw to install it.": "Bu Paw {version}. Kurmak için Paw'ı güncelleyin.",
+  "Needs Paw {version} or newer": "Paw {version} veya daha yenisi gerekir",
+  "v{version} needs Paw {paw} or newer": "v{version} Paw {paw} veya daha yenisini gerektirir",
+  "v{version} needs a newer Paw": "v{version} daha yeni bir Paw gerektirir",
   "Needs a newer Paw": "Daha yeni bir Paw gerekir",
 });

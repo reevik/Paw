@@ -22,6 +22,9 @@ pub const OFFICIAL_SOURCE: &str = "https://raw.githubusercontent.com/reevik/Paw/
 /// What a plugin may do; Settings shows these before installing.
 pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views", "tabs", "images", "files"];
 
+/// This Paw's version, which a plugin's `min_paw` is compared with.
+pub const PAW_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Largest plugin file Paw downloads.
 const FILE_LIMIT: usize = 2 * 1024 * 1024;
 /// Largest stored data per plugin.
@@ -37,7 +40,8 @@ pub struct Manifest {
     pub author: String,
     pub license: String,
     pub homepage: String,
-    /// The lowest Paw version it works with ("0.5.0").
+    /// The lowest Paw version it works with ("0.5.0"). A newer one than
+    /// this Paw: listed, not installable, until Paw is updated.
     pub min_paw: String,
     pub permissions: Vec<String>,
     /// The catalog folder that holds it (catalog entries only).
@@ -49,8 +53,8 @@ pub struct Manifest {
     /// Every file to download, `main` included (plugin.json only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
-    /// A catalog entry asking for permissions this Paw doesn't know: it's
-    /// for a newer Paw (listed, not installable). Set when reading a catalog.
+    /// A catalog entry for a newer Paw (its `min_paw`, or permissions this
+    /// Paw doesn't know): listed, not installable. Set when reading a catalog.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unsupported: bool,
 }
@@ -101,8 +105,15 @@ fn check(m: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
+/// Why this Paw can't run `m`: its `min_paw` is newer than this Paw.
+fn needs_newer_paw(m: &Manifest) -> Option<String> {
+    let min = m.min_paw.trim();
+    (!min.is_empty() && older(PAW_VERSION, min)).then(|| {
+        format!("{} {} needs Paw {min} or newer, and this is Paw {PAW_VERSION}. Update Paw to install it.", m.name, m.version)
+    })
+}
+
 /// `a` is older than `b` ("0.4.0" < "0.10.0"). Settings compares the same way (prefs.js).
-#[cfg(test)]
 pub fn older(a: &str, b: &str) -> bool {
     let parse = |v: &str| v.trim_start_matches('v').split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     let (a, b) = (parse(a), parse(b));
@@ -148,11 +159,11 @@ async fn read(source: &str, rel: &str) -> Result<Vec<u8>, String> {
 pub async fn catalog_from(source: &str) -> Result<Catalog, String> {
     let bytes = read(source, "index.json").await?;
     let mut catalog: Catalog = serde_json::from_slice(&bytes).map_err(|e| format!("The catalog's index.json isn't valid: {e}"))?;
-    // A plugin for a newer Paw (a permission added since) is listed as one;
-    // the rest of the catalog stays usable.
+    // A plugin for a newer Paw (its min_paw, or a permission added since) is
+    // listed as one; the rest of the catalog stays usable.
     for m in &mut catalog.plugins {
         check_shape(m)?;
-        m.unsupported = m.permissions.iter().any(|p| !PERMISSIONS.contains(&p.as_str()));
+        m.unsupported = needs_newer_paw(m).is_some() || m.permissions.iter().any(|p| !PERMISSIONS.contains(&p.as_str()));
     }
     Ok(catalog)
 }
@@ -164,6 +175,9 @@ pub async fn catalog_from(source: &str) -> Result<Catalog, String> {
 pub async fn install_from(source: &str, id: &str, dir: &Path, approved: &[String]) -> Result<Manifest, String> {
     let catalog = catalog_from(source).await?;
     let entry = catalog.plugins.iter().find(|m| m.id == id).ok_or_else(|| format!("The catalog has no plugin “{id}”"))?;
+    if let Some(e) = needs_newer_paw(entry) {
+        return Err(e);
+    }
     check(entry).map_err(|e| if entry.unsupported { format!("{e}: it needs a newer Paw") } else { e })?;
     let folder = if entry.path.is_empty() { id.to_string() } else { entry.path.clone() };
     if folder.split('/').any(|p| p.is_empty() || p == ".." || p == ".") {
@@ -171,6 +185,9 @@ pub async fn install_from(source: &str, id: &str, dir: &Path, approved: &[String
     }
     let manifest_bytes = read(source, &format!("{folder}/plugin.json")).await?;
     let mut m: Manifest = serde_json::from_slice(&manifest_bytes).map_err(|e| format!("{id}: plugin.json isn't valid: {e}"))?;
+    if let Some(e) = needs_newer_paw(&m) {
+        return Err(e);
+    }
     check(&m)?;
     if m.id != id {
         return Err(format!("{id}: its plugin.json says it's “{}”", m.id));
@@ -455,6 +472,26 @@ mod tests {
         assert!(!valid_id("../x") && !valid_id("A") && valid_id("pomodoro"));
     }
 
+    #[tokio::test]
+    async fn refuses_plugins_for_a_newer_paw() {
+        let (src, home) = (tmp("minpaw"), tmp("minpawhome"));
+        write(&src.join("index.json"), r#"{"plugins":[{"id":"old","name":"Old","version":"1","min_paw":"0.1.0","path":"old"},{"id":"new","name":"New","version":"2","min_paw":"99.0.0","path":"new"}]}"#);
+        write(&src.join("old/plugin.json"), r#"{"id":"old","name":"Old","version":"1","min_paw":"0.1.0"}"#);
+        write(&src.join("old/main.js"), "");
+        write(&src.join("new/plugin.json"), r#"{"id":"new","name":"New","version":"2","min_paw":"99.0.0"}"#);
+        write(&src.join("new/main.js"), "");
+        let c = catalog_from(src.to_str().unwrap()).await.unwrap();
+        assert_eq!(c.plugins.iter().map(|m| m.unsupported).collect::<Vec<_>>(), [false, true], "listed, marked as for a newer Paw");
+        let err = install_from(src.to_str().unwrap(), "new", &home, &[]).await.unwrap_err();
+        assert!(err.contains("needs Paw 99.0.0 or newer") && err.contains(PAW_VERSION) && err.contains("Update Paw"), "{err}");
+        assert!(!home.join("new").exists());
+        assert!(install_from(src.to_str().unwrap(), "old", &home, &[]).await.is_ok());
+        // The catalog says any Paw, the plugin itself says otherwise: refused all the same.
+        write(&src.join("index.json"), r#"{"plugins":[{"id":"new","name":"New","version":"2","path":"new"}]}"#);
+        assert!(install_from(src.to_str().unwrap(), "new", &home, &[]).await.unwrap_err().contains("needs Paw 99.0.0"));
+        assert!(!home.join("new").exists());
+    }
+
     /// The official catalog in the repository (plugins/) stays installable.
     #[tokio::test]
     async fn official_catalog_is_valid() {
@@ -466,9 +503,11 @@ mod tests {
         for m in &c.plugins {
             assert!(!m.unsupported, "{}: asks for a permission Paw doesn't know", m.id);
             assert!(!m.author.is_empty() && !m.description.is_empty(), "{}: author and description", m.id);
+            assert!(!m.min_paw.is_empty(), "{}: says which Paw it needs (min_paw)", m.id);
             let got = install_from(src, &m.id, &home, &m.permissions).await.unwrap_or_else(|e| panic!("{}: {e}", m.id));
             assert_eq!(got.version, m.version, "{}: index.json and plugin.json agree", m.id);
             assert_eq!(got.permissions, m.permissions, "{}: same permissions in both", m.id);
+            assert_eq!(got.min_paw, m.min_paw, "{}: same min_paw in both", m.id);
         }
         assert_eq!(installed_in(&home, true).len(), c.plugins.len());
     }

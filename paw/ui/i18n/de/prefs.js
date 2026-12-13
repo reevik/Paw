@@ -260,7 +260,6 @@ I18N.add("de", {
   "website": "Website",
   "Update to v{version}": "Auf v{version} aktualisieren",
   "Show Files": "Dateien zeigen",
-  "Needs Paw {version}": "Braucht Paw {version}",
   "Installing…": "Wird installiert…",
   "Install": "Installieren",
   "On": "An",
@@ -367,5 +366,10 @@ I18N.add("de", {
   "open tabs of its own and draw in them": "eigene Tabs öffnen und darin zeichnen",
   "open image files from your disk and images from the web": "Bilddateien von deiner Festplatte und Bilder aus dem Web öffnen",
   "list the files in your folders and open them in their apps": "die Dateien in deinen Ordnern auflisten und sie in ihren Apps öffnen",
+  "Update Paw": "Paw aktualisieren",
+  "This is Paw {version}. Update Paw to install it.": "Das ist Paw {version}. Aktualisiere Paw, um es zu installieren.",
+  "Needs Paw {version} or newer": "Braucht Paw {version} oder neuer",
+  "v{version} needs Paw {paw} or newer": "v{version} braucht Paw {paw} oder neuer",
+  "v{version} needs a newer Paw": "v{version} braucht ein neueres Paw",
   "Needs a newer Paw": "Braucht ein neueres Paw",
 });

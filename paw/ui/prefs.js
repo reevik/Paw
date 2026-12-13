@@ -1507,16 +1507,32 @@ function permsHtml(perms) {
   return (perms ?? []).map((p) => `<span class="pl-perm" title="${esc(PERMISSION_TEXT[p] ?? p)}">${esc(p)}</span>`).join("");
 }
 
-function pluginCard(m, { installed, enabled, update, needs }) {
+/** The Paw a catalog entry needs, when it's newer than this one: its
+ *  min_paw, or "newer" (it asks for a permission this Paw doesn't know). */
+function needsPaw(m) {
+  if (m?.min_paw && plState.appVersion && older(plState.appVersion, m.min_paw)) return m.min_paw;
+  return m?.unsupported ? "newer" : null;
+}
+
+/** "Needs Paw 1.3.0 or newer · Update Paw" (the latest release on GitHub). */
+function needsPawHtml(needs, version) {
+  const what = needs === "newer"
+    ? (version ? tx("v{version} needs a newer Paw", { version }) : tx("Needs a newer Paw"))
+    : (version ? tx("v{version} needs Paw {paw} or newer", { version, paw: needs }) : tx("Needs Paw {version} or newer", { version: needs }));
+  return `<span class="hint pl-needs" title="${esc(tx("This is Paw {version}. Update Paw to install it.", { version: plState.appVersion || "?" }))}">${esc(what)}</span>
+    <a href="#" class="pl-update-paw" data-url="https://github.com/reevik/Paw/releases/latest">${esc(tx("Update Paw"))}</a>`;
+}
+
+function pluginCard(m, { installed, enabled, update, updateNeeds, needs }) {
   const busy = plState.busy.has(m.id);
   const meta = [m.version && `v${m.version}`, m.author && tx("by {author}", { author: m.author }), m.license].filter(Boolean).map(esc).join(" · ");
   const link = m.homepage ? ` · <a href="#" data-url="${esc(m.homepage)}">${esc(tx("website"))}</a>` : "";
   const actions = installed
-    ? `${update ? `<button type="button" class="btn-primary small" data-pl-update="${esc(m.id)}" ${busy ? "disabled" : ""}>${esc(tx("Update to v{version}", { version: update }))}</button>` : ""}
+    ? `${update && updateNeeds ? needsPawHtml(updateNeeds, update) : update ? `<button type="button" class="btn-primary small" data-pl-update="${esc(m.id)}" ${busy ? "disabled" : ""}>${esc(tx("Update to v{version}", { version: update }))}</button>` : ""}
        <button type="button" class="btn-ghost small" data-pl-folder="${esc(m.id)}">${esc(tx("Show Files"))}</button>
        <button type="button" class="btn-ghost small danger" data-pl-remove="${esc(m.id)}" ${busy ? "disabled" : ""}>${esc(tx("Remove"))}</button>`
     : needs
-      ? `<span class="hint">${esc(needs === "newer" ? tx("Needs a newer Paw") : tx("Needs Paw {version}", { version: needs }))}</span>`
+      ? needsPawHtml(needs)
       : `<button type="button" class="btn-primary small" data-pl-install="${esc(m.id)}" ${busy ? "disabled" : ""}>${esc(busy ? tx("Installing…") : tx("Install"))}</button>`;
   return `<div class="pl-card${installed && !enabled ? " off" : ""}">
     <div class="pl-top">
@@ -1536,7 +1552,8 @@ function renderPlugins() {
   $("pl-installed").innerHTML = inst.length
     ? inst.map((p) => {
       const newer = cat.get(p.manifest.id);
-      return pluginCard(p.manifest, { installed: true, enabled: p.enabled, update: newer && older(p.manifest.version, newer.version) ? newer.version : null });
+      const update = newer && older(p.manifest.version, newer.version) ? newer.version : null;
+      return pluginCard(p.manifest, { installed: true, enabled: p.enabled, update, updateNeeds: update ? needsPaw(newer) : null });
     }).join("")
     : `<div class="pl-empty">${esc(tx("No plugins installed yet."))}</div>`;
   const ids = new Set(inst.map((p) => p.manifest.id));
@@ -1546,14 +1563,14 @@ function renderPlugins() {
     : plState.error
       ? `<div class="pl-empty err">${esc(plState.error)}</div>`
       : avail.length
-        ? avail.map((m) => pluginCard(m, { installed: false, needs: m.unsupported ? "newer" : m.min_paw && plState.appVersion && older(plState.appVersion, m.min_paw) ? m.min_paw : null })).join("")
+        ? avail.map((m) => pluginCard(m, { installed: false, needs: needsPaw(m) })).join("")
         : `<div class="pl-empty">${esc(cat.size ? tx("Every plugin in the catalog is installed.") : tx("The catalog has no plugins."))}</div>`;
 }
 
 /** Installs plugin `id` from the catalog; `update` when it replaces an installed version. */
 async function installPlugin(id, update = false) {
   const m = plState.catalog?.plugins.find((x) => x.id === id);
-  if (!m) return;
+  if (!m || needsPaw(m)) return; // for a newer Paw: Paw refuses it too
   // An update marks what the installed version couldn't do yet.
   const had = plState.installed?.find((p) => p.manifest.id === id)?.manifest.permissions;
   const perms = m.permissions ?? [];
@@ -1617,7 +1634,7 @@ $("pl-source").addEventListener("input", (e) => {
   plSourceTimer = setTimeout(loadPluginLists, 800);
 });
 $("pl-reload").onclick = () => loadPluginLists();
-invoke("about_info").then((i) => { plState.appVersion = i.version; }).catch(() => {});
+invoke("about_info").then((i) => { plState.appVersion = i.version; renderPlugins(); }).catch(() => {});
 
 // ---------- keys (keys.js lists the actions) ----------
 // Click a shortcut, press the new keys: taken ones are turned down with what

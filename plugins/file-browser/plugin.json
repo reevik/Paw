@@ -6,6 +6,7 @@
   "author": "Erhan Bağdemir",
   "license": "MIT",
   "homepage": "https://github.com/reevik/Paw/tree/main/plugins/file-browser",
+  "min_paw": "1.3.0",
   "permissions": [
     "tabs",
     "images",

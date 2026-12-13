@@ -43,7 +43,7 @@ content. An SVG is only ever decoded as an image, where its scripts don't run.
       "author": "Your Name",
       "license": "MIT",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/pomodoro",
-      "min_paw": "0.5.0",
+      "min_paw": "0.8.0",
       "permissions": ["commands", "statusbar"],
       "path": "pomodoro"
     }
@@ -53,7 +53,12 @@ content. An SVG is only ever decoded as an image, where its scripts don't run.
 
 - `id`: lowercase letters, digits and dashes; also the folder's name in `~/.paw/plugins`.
 - `version`: raise it to ship an update. Settings offers **Update** when the catalog's version is newer.
-- `min_paw` (optional): the oldest Paw it works with.
+- `min_paw`: the oldest Paw it works with: the release that brought the
+  newest permission, `paw` call or tab option it uses. A Paw older than that
+  lists it as needing Paw `min_paw` or newer, with a link to update Paw, and
+  won't install it (an update to it is held back the same way). Every plugin
+  in the official catalog has one, the same in `index.json` and `plugin.json`;
+  other catalogs may leave it out (any Paw).
 - `path`: the plugin's folder in the catalog.
 
 Each plugin folder has a `plugin.json` with the same fields (and the same `id`)
@@ -80,7 +85,7 @@ and Paw refuses anything else.
 | `files` | list what's in a folder (names, sizes, dates; not the files' contents) and open a file the way `/open` does: text in the terminal's editor, an image in an image tab, anything else in its app |
 
 A catalog entry asking for a permission the Paw reading it doesn't know is
-listed as needing a newer Paw. Paw 1.2.1 and older can't read such a catalog at
+listed as needing a newer Paw too, even without `min_paw`. Paw 1.2.1 and older can't read such a catalog at
 all (the official one is read from `main` on GitHub), so a plugin using a new
 permission is pushed there only once a Paw that knows it is released.
 

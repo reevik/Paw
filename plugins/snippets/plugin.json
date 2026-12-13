@@ -6,6 +6,7 @@
   "author": "Erhan Bağdemir",
   "license": "MIT",
   "homepage": "https://github.com/reevik/Paw/tree/main/plugins/snippets",
+  "min_paw": "0.8.0",
   "permissions": ["commands", "prompt"],
   "main": "main.js",
   "files": ["main.js"]

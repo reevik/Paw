@@ -137,6 +137,27 @@ your click or key in its tab.
 - Functions are few and coarse: get the content, get the selection, replace or
   edit the content. Not one per button.
 
+### Names
+
+Every plugin's tools go through the one `paw` server, so each name carries the
+plugin's id: the File Browser's `shown` reaches agents as
+**`file-browser__shown`** (Claude Code shows it as `mcp__paw__file-browser__shown`).
+
+- **No clashes between plugins.** A plugin id is unique: Paw installs a plugin
+  into a folder named after its id (`valid_id` in `plugins.rs`: lowercase
+  letters, digits and `-`), so two plugins with the same id can't both be
+  installed. Two plugins may both have a `shown`; their full names differ.
+- **Names within a plugin** are unique, lowercase letters, digits and `_`
+  (`^[a-z][a-z0-9_]*$`); Paw refuses a manifest with two tools of one name.
+- **Length.** Many models allow at most 64 characters in a tool name, and
+  agents add their own prefix (`mcp__paw__`, 10 characters). So `<id>__<name>`
+  may be at most 54 characters; Paw refuses a manifest whose tools don't fit.
+- **Descriptions name the plugin** ("What the File Browser shows: …"), so the
+  agent can tell tools of different plugins apart by what they say too.
+- **Two tabs of one plugin** in an agent's tab group (two File Browsers, say)
+  share the tool names. A call goes to the one you used last; its result says
+  which tab answered.
+
 ### In the plugin
 
 ```js

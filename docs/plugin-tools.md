@@ -95,7 +95,7 @@ What becomes of today's permissions:
 | `images` | opens images from disk and the web | unchanged: Paw reads them and hands over only images |
 | `files` | lists folders, opens files | listing unchanged; opening a file is a proposal |
 | `files-write` | copies, moves, renames, trashes | proposals, carried out on your gesture in its tab |
-| `prompt` | puts text in the prompt, or sends it | putting text in: a proposal; sending to the agent: needs your confirmation |
+| `prompt` | puts text in the prompt, or sends it to the agent (`{ send: true }`) | putting text in: a proposal; **sending is removed**: a plugin never talks to an agent, you press Enter |
 | `shell` | runs commands in the tab's shell | needs your confirmation every time |
 | `network` | `fetch` and friends | unchanged, but a review focus: it's the one way out |
 
@@ -286,11 +286,13 @@ dialog says the plugin isn't from the official catalog.
    |---|---|---|
    | Paw Agent | built in: its own tool list | — |
    | Claude Code | `--mcp-config <file>` | on this Mac (`claude --help`) |
-   | Copilot CLI | `--additional-mcp-config <json>`; the skill needs `--allow-all-mcp-server-instructions`, since it leaves servers' instructions out otherwise | on this Mac (`copilot --help`) |
    | opencode | `OPENCODE_CONFIG_CONTENT` (config as JSON in an environment variable) | on this Mac (in its binary); merging with your own config to be tried |
    | Codex | `-c mcp_servers.paw.command=…` (Codex's config overrides) | not installed here: to verify |
    | Gemini CLI, Qwen Code | no start option known; a settings file Paw points it to by environment variable, if it has one | not installed here: to verify |
    | Cursor Agent | not known yet | not installed here: to verify |
+   | Goose | `--with-extension <command>` | not installed here: to verify |
+   | Aider | no MCP support | a real gap: no plugin tools unless Aider gains MCP |
+   | Copilot CLI (not a built-in agent; only if you add it) | `--additional-mcp-config <json>`; the skill needs `--allow-all-mcp-server-instructions`, since it leaves servers' instructions out otherwise | on this Mac (`copilot --help`) |
 
    An agent with no way to take a server at start is a gap to close before the
    feature counts as done, not a reason to leave that agent out. Where an agent
@@ -307,7 +309,12 @@ dialog says the plugin isn't from the official catalog.
    first.
 4. **`shell` and `prompt` need nothing migrated.** No official plugin uses
    `shell`. Snippets uses `prompt`, but only to put a saved text in your prompt
-   after you typed `/snip`, which counts as you acting, so it keeps working.
+   (never `send`) after you typed `/snip`, which counts as you acting, so it
+   keeps working.
+5. **A plugin never talks to an agent.** The agent asks the plugin (its tools);
+   the plugin proposes actions to Paw (gesture rules). `paw.prompt`'s `send`
+   option goes: a plugin can put text in your prompt, and you decide whether to
+   send it.
 
 ## Building it
 

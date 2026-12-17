@@ -1,12 +1,12 @@
 {
   "id": "file-browser",
   "name": "File Browser",
-  "version": "1.1.1",
-  "description": "The folder your tab is in, as Finder shows it, in a pane beside it: open it with /open, and it follows the tab as you cd (double-click a folder to cd there, ⌘↑ for cd ..). Select one or several, right-click for a menu, copy, cut and paste, drag onto a folder to move (⌥ to copy), duplicate, rename in place, new folder, Get Info, move to the Trash. Images open beside it in an Image tab with zoom and pan.",
+  "version": "2.0.0",
+  "description": "The folder your tab is in, as Finder shows it, in a pane beside it: open it with /open, and it follows the tab as you cd (double-click a folder to cd there, ⌘↑ for cd ..). Select one or several, right-click for a menu, copy, cut and paste, drag onto a folder to move (⌥ to copy), duplicate, rename in place, new folder, Get Info, move to the Trash. Images open beside it in an Image tab with zoom and pan. Paw Agent in the tab beside it can see what it shows and select files in it.",
   "author": "Erhan Bağdemir",
   "license": "MIT",
   "homepage": "https://github.com/reevik/Paw/tree/main/plugins/file-browser",
-  "min_paw": "1.4.0",
+  "min_paw": "1.5.0",
   "permissions": [
     "tabs",
     "images",
@@ -15,6 +15,47 @@
   ],
   "main": "main.js",
   "files": [
-    "main.js"
+    "main.js",
+    "SKILL.md"
+  ],
+  "skill": "SKILL.md",
+  "tools": [
+    {
+      "name": "shown",
+      "description": "What the File Browser shows: its folder, the items in it (name, full path, kind, size, modified; folders first, in the order shown) and the full paths of the items the user selected.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "At most this many items (default 500, at most 2000)."
+          }
+        }
+      }
+    },
+    {
+      "name": "select",
+      "description": "Select items in the File Browser, so the user sees which files you mean. Names in its folder or full paths; add: true keeps what is selected already. The user can undo it with Cmd+Z.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "File or folder names in the folder shown, or full paths."
+          },
+          "add": {
+            "type": "boolean",
+            "description": "Add to the selection instead of replacing it."
+          }
+        },
+        "required": [
+          "names"
+        ]
+      },
+      "changes": true
+    }
   ]
 }

@@ -1524,7 +1524,7 @@ function needsPawHtml(needs, version) {
     <a href="#" class="pl-update-paw" data-url="https://github.com/reevik/Paw/releases/latest">${esc(tx("Update Paw"))}</a>`;
 }
 
-function pluginCard(m, { installed, enabled, update, updateNeeds, needs, gone }) {
+function pluginCard(m, { installed, enabled, update, updateNeeds, needs, gone, tools = false }) {
   const busy = plState.busy.has(m.id);
   const meta = [m.version && `v${m.version}`, m.author && tx("by {author}", { author: m.author }), m.license].filter(Boolean).map(esc).join(" · ");
   const link = m.homepage ? ` · <a href="#" data-url="${esc(m.homepage)}">${esc(tx("website"))}</a>` : "";
@@ -1542,7 +1542,8 @@ function pluginCard(m, { installed, enabled, update, updateNeeds, needs, gone })
       ${installed ? `<label class="switch" title="${esc(enabled ? tx("On") : tx("Off"))}"><input type="checkbox" data-pl-toggle="${esc(m.id)}" ${enabled ? "checked" : ""} /><span></span></label>` : ""}
     </div>
     ${m.description ? `<div class="pl-desc">${esc(m.description)}</div>` : ""}
-    <div class="pl-bottom"><div class="pl-perms">${permsHtml(m.permissions)}</div><div class="pl-actions">${actions}</div></div>
+    <div class="pl-bottom"><div class="pl-perms">${permsHtml(m.permissions)}${tools
+      ? `<span class="pl-perm pl-tools" title="${esc(tx("Paw Agent may use its tools in tabs beside the plugin's: {tools}", { tools: m.tools.map((t) => t.name).join(", ") }))}">${esc(tx("tools for Paw Agent"))}</span>` : ""}</div><div class="pl-actions">${actions}</div></div>
   </div>`;
 }
 
@@ -1558,7 +1559,7 @@ function renderPlugins() {
     ? inst.map((p) => {
       const newer = cat.get(p.manifest.id);
       const update = newer && older(p.manifest.version, newer.version) ? newer.version : null;
-      return pluginCard(p.manifest, { installed: true, enabled: p.enabled, update, updateNeeds: update ? needsPaw(newer) : null, gone: known && !newer });
+      return pluginCard(p.manifest, { installed: true, enabled: p.enabled, update, updateNeeds: update ? needsPaw(newer) : null, gone: known && !newer, tools: p.tools_allowed && !!p.manifest.tools?.length });
     }).join("")
     : `<div class="pl-empty">${esc(tx("No plugins installed yet."))}</div>`;
   const ids = new Set(inst.map((p) => p.manifest.id));
@@ -1584,7 +1585,20 @@ async function installPlugin(id, update = false) {
   const head = update
     ? (m.author ? tx("Update “{name}” {version} by {author}?", vars) : tx("Update “{name}” {version}?", vars))
     : (m.author ? tx("Install “{name}” {version} by {author}?", vars) : tx("Install “{name}” {version}?", vars));
-  if (!confirm(`${head}\n\n${tx("It will be able to:")}\n${can}\n\n${tx("Plugins run in a sandbox and can only do what's listed.")}`)) return;
+  // Tools for Paw Agent, and what it's told about them (its skill).
+  let preview = null;
+  try { preview = await invoke("plugin_preview", { source: plSource(), id }); } catch (e) {
+    return alert(tx("Couldn't install {name}: {error}", { name: m.name, error: e }));
+  }
+  let tools = "";
+  if (preview.tools.length) {
+    tools = preview.official
+      ? `\n\n${tx("Paw Agent may use its tools in tabs beside the plugin's:")}\n${preview.tools.map((t) => `• ${t.name}: ${t.description}${t.changes ? `  ${tx("(changes what it shows; asked like an edit)")}` : ""}`).join("\n")}` +
+        (preview.skill.trim() ? `\n\n${tx("What it tells Paw Agent about them:")}\n${preview.skill.trim().slice(0, 1200)}${preview.skill.trim().length > 1200 ? "…" : ""}` : "") +
+        `\n\n${tx("What Paw Agent reads from it goes to your AI provider, like everything Paw Agent reads.")}`
+      : `\n\n${tx("It has tools for Paw Agent, but only plugins from Paw's own catalog (they're reviewed) or a folder on this Mac may give Paw Agent tools: it installs without them.")}`;
+  }
+  if (!confirm(`${head}\n\n${tx("It will be able to:")}\n${can}${tools}\n\n${tx("Plugins run in a sandbox and can only do what's listed.")}`)) return;
   plState.busy.add(id);
   renderPlugins();
   try {

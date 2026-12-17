@@ -80,6 +80,8 @@ I18N.add("de", {
   "read your plans and follow their progress": "deine Pläne lesen und ihren Fortschritt verfolgen",
   "draw on a plan's board, next to its graph": "auf dem Board eines Plans zeichnen, neben seinem Graphen",
   "The plugin was stopped": "Das Plugin wurde gestoppt",
+  "{agent} changed what this tab shows. This note goes once you use the tab.": "{agent} hat geändert, was dieser Tab zeigt. Der Hinweis verschwindet, sobald du den Tab benutzt.",
+  "changed by {agent}": "geändert von {agent}",
   "/{name} didn't answer within 60 s": "/{name} hat nicht innerhalb von 60 s geantwortet",
   "No plugins installed. Settings › Plugins lists the ones available.": "Keine Plugins installiert. Unter Einstellungen › Plugins findest du die verfügbaren.",
   "off": "aus",

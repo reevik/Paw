@@ -65,6 +65,49 @@ Each plugin folder has a `plugin.json` with the same fields (and the same `id`)
 plus `main` (the script, `main.js` by default) and `files` (every file to
 download; names only, no folders).
 
+### Tools for Paw Agent
+
+A plugin with tabs may offer Paw Agent **tools** (Paw 1.5.0 and newer): the
+Paw Agent in a tab beside the plugin's tab (one it follows, or one on screen
+with it) can call them, to read what the plugin shows or to change it. Its
+**skill**, a short Markdown file, tells Paw Agent when and how. Both go in
+`plugin.json`:
+
+```json
+{
+  "min_paw": "1.5.0",
+  "skill": "SKILL.md",
+  "tools": [
+    { "name": "shown", "description": "What the File Browser shows: its folder, its items and which are selected.",
+      "input": { "type": "object", "properties": {} } },
+    { "name": "select", "description": "Select items in the File Browser, so the user sees which ones you mean.",
+      "input": { "type": "object", "properties": { "names": { "type": "array", "items": { "type": "string" } } }, "required": ["names"] },
+      "changes": true }
+  ]
+}
+```
+
+- Paw Agent sees a tool as `<id>__<name>` (`file-browser__shown`): at most 64
+  characters; names are lowercase letters, digits and single `_`. At most 16
+  tools.
+- `input` is a JSON Schema object; `description` (up to 1024 characters) says
+  what the tool does, naming the plugin.
+- `changes: true` marks a tool that changes what the plugin shows: Paw Agent
+  asks first, as for an edit, under the tab's approval level (`plan` refuses
+  it). The tab shows that Paw Agent changed it, and the change should be
+  undoable there (the File Browser: ⌘Z). Tools without it only read, and run
+  without asking.
+- The skill (at most 4 KB) is added to Paw Agent's instructions while the
+  tools are offered. It's only about the plugin's own tools. Settings shows
+  the tools and the skill before installing.
+- Only plugins from the official catalog (reviewed) and from a folder on your
+  Mac (while writing one) give Paw Agent tools; from another catalog on the
+  web, a plugin installs without them.
+- What a tool returns reaches Paw Agent marked as the plugin's content, never
+  as instructions. Keep it to what the agent needs; at most 64 KB.
+
+The design: [docs/plugin-tools.md](../docs/plugin-tools.md).
+
 ## Permissions
 
 A plugin declares what it needs. Settings shows the list before installing,
@@ -171,10 +214,10 @@ paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["
   ctx.setState({ source: "/path/photo.png" }); // JSON, up to 64 KB
   ctx.setPlaceholder("Path or URL…");
   ctx.setCursor("grab");
-  // What the tab shows, in words, for the agent in a tab beside it (up to 4 KB;
-  // "" for nothing). Paw adds it to the user's next message while this tab is
-  // on screen, if it changed since their last one, and shows that it did.
-  ctx.setContext("The File Browser shows the folder /Users/me/Pictures.\nSelected in it: /Users/me/Pictures/cat.png");
+  // One of plugin.json's tools, answered by this tab for Paw Agent beside it:
+  // return text, or an object (sent as JSON); throw to give it an error.
+  ctx.tool("shown", ({ limit }) => ({ folder: "/Users/me/Pictures", selected: ["/Users/me/Pictures/cat.png"] }));
+  // (ctx.setContext does nothing since Paw 1.5.0: Paw Agent asks with tools.)
   ctx.on("action", ({ id }) => {});            // a button was clicked
   ctx.on("input", ({ text, paths }) => {});    // Enter in the tab's prompt (paths: attached files)
   ctx.on("drop", ({ paths, x, y }) => {});     // files dropped on the tab (x, y: where on the canvas)
@@ -182,7 +225,7 @@ paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["
   ctx.on("open", ({ source, mime, folder }) => {}); // show this (with `files` or `folders`)
   await ctx.cd("/Users/me/Pictures");          // a folder view: cd in the tab it shows
   ctx.on("key", ({ key, code, shift, alt, mod }) => {}); // keys while the canvas has focus (a click gives it);
-  // mod: ⌘ (Ctrl on Linux) with an arrow, [ ], C, X, V, A, I or ⌫ (key in lowercase), which
+  // mod: ⌘ (Ctrl on Linux) with an arrow, [ ], C, X, V, A, I, Z or ⌫ (key in lowercase), which
   // reach the tab, as do the Edit menu's Copy, Cut and Paste; other ⌘ keys stay the window's
   ctx.on("zoom", ({ dir }) => {});             // ⌘+ (1), ⌘− (−1), ⌘0 (0) in the tab
   ctx.on("gesture", ({ type, scale, x, y }) => {}); // a trackpad pinch: start, change, end

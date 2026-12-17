@@ -1259,6 +1259,7 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .pane.plugin-tab [data-id="eof"] { display: none !important; }
 .pt-head { flex-wrap: nowrap; overflow: hidden; }
 .pt-head .tk-btn { padding: 0 10px; }
+.pt-head .pt-agent { color: var(--t-accent); white-space: nowrap; }
 .pt-body { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 8px; }
 .pt-body > .tk-viewhost { flex: 1; min-height: 120px; }
 .pt-body > .tk-empty { margin: auto; text-align: center; max-width: 46ch; color: var(--t-dim); }

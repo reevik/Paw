@@ -31,6 +31,7 @@ const pluginHost = {
   views: new Map(),     // "plugin/name" → { id, name, label }
   tabViews: new Map(),  // "plugin/name" → { id, name, label, placeholder, menu }
   open: new Map(),      // view instance → { S, key, el, ro }
+  toolCalls: new Map(), // call → { T, spec, answer, timer }: Paw Agent's calls of plugin tools
   seq: 1,
 };
 
@@ -85,7 +86,7 @@ const PLUGIN_BOOTSTRAP = String.raw`
       for (const fn of listeners.get(m.event) || []) { try { await fn(m.data); } catch (err) { console.error(err); } }
     } else if (m.type === "view-open") {
       const handler = (m.kind === "tab" ? tabViews : views).get(m.name);
-      const on = new Map();
+      const on = new Map(), tools = new Map();
       const ctx = {
         canvas: m.canvas, width: m.width, height: m.height, dpr: m.dpr, theme: m.theme,
         on(event, fn) { if (!on.has(event)) on.set(event, []); on.get(event).push(fn); },
@@ -99,9 +100,11 @@ const PLUGIN_BOOTSTRAP = String.raw`
         setActions(list) { set({ actions: (list || []).map((a) => ({ id: String(a.id), label: String(a.label ?? a.id), title: String(a.title ?? ""), primary: !!a.primary, disabled: !!a.disabled, on: !!a.on })) }); },
         setPlaceholder(text) { set({ placeholder: String(text ?? "") }); },
         setCursor(cursor) { set({ cursor: String(cursor ?? "") }); },
-        // What the tab shows, in words, for the agent beside it ("" for nothing):
-        // sent with the user's next message while the tab is on screen, if it changed.
-        setContext(text) { set({ context: String(text ?? "") }); },
+        // One of the plugin's tools (plugin.json's tools), answered by this tab:
+        // handler(args) returns what Paw Agent gets (text, or JSON for an object).
+        tool(name, fn) { tools.set(String(name), fn); },
+        // Gone: Paw Agent asks a tab what it shows with the plugin's tools.
+        setContext() {},
         // A folder view (paw.tab's folders): change the folder of the tab it
         // shows, as typing cd there does. Paw then sends "open" { folder }.
         cd(path) { return call({ type: "tab-cd", tab: m.tab, path: String(path) }); },
@@ -110,8 +113,16 @@ const PLUGIN_BOOTSTRAP = String.raw`
         task: m.task,
         select(step) { post({ type: "view-select", vid: m.vid, step: step == null ? null : String(step) }); },
       });
-      openViews.set(m.vid, { ctx, on });
+      openViews.set(m.vid, { ctx, on, tools });
       try { if (handler) await handler(ctx); } catch (err) { console.error(err); }
+    } else if (m.type === "tool-call") {
+      // Paw Agent calls one of the plugin's tools (plugin.json's tools) in this tab.
+      const fn = openViews.get(m.vid)?.tools.get(m.name);
+      try {
+        if (!fn) throw new Error("this tab doesn't answer " + m.name + " (ctx.tool adds it)");
+        const out = await fn(m.args ?? {});
+        post({ type: "tool-done", call: m.call, value: out == null ? "" : typeof out === "string" ? out : JSON.stringify(out) });
+      } catch (err) { post({ type: "tool-done", call: m.call, error: String(err && err.message || err) }); }
     } else if (m.type === "view-event") {
       const v = openViews.get(m.vid);
       if (!v) return;
@@ -167,7 +178,8 @@ const PLUGIN_BOOTSTRAP = String.raw`
     },
     /** A kind of tab of the plugin's own (needs "tabs"): handler(ctx) is called
      *  for each one opened, with a canvas like a view's and ctx.tab, ctx.state,
-     *  setState, setTitle, setStatus, setActions, setPlaceholder, setCursor, setContext, cd;
+     *  setState, setTitle, setStatus, setActions, setPlaceholder, setCursor, cd,
+     *  tool (answers one of plugin.json's tools for Paw Agent beside it);
      *  ctx.on("input" | "drop" | "dropover" | "open" | "action" | "key" | "zoom" | "pointer" | "wheel" |
      *  "gesture" | "resize" | "visible" | "close", fn). opts: { label,
      *  placeholder, menu (offered in the new-tab menu; true by default),
@@ -288,6 +300,8 @@ function stopPlugins() {
   pluginHost.tabViews.clear();
   for (const p of pluginHost.plugins.values()) p.worker?.terminate();
   for (const c of pluginHost.calls.values()) { clearTimeout(c.timer); c.reject(new Error(tx("The plugin was stopped"))); }
+  for (const k of pluginHost.toolCalls.values()) { clearTimeout(k.timer); k.answer(false, "the plugin was stopped"); }
+  pluginHost.toolCalls.clear();
   pluginHost.plugins.clear();
   pluginHost.commands.clear();
   pluginHost.status.clear();
@@ -301,7 +315,7 @@ function loadPlugins() {
   pluginHost.loading = (async () => {
     let list = [];
     try { list = await invoke("plugins_installed", { withCode: true }); } catch { return; }
-    for (const p of list) if (p.enabled && p.code) startPlugin(p.manifest, p.code);
+    for (const p of list) if (p.enabled && p.code) startPlugin(p.manifest, p.code, p);
     renderPluginStatus();
   })().finally(() => {
     pluginHost.loading = null;
@@ -311,13 +325,15 @@ function loadPlugins() {
   return pluginHost.loading;
 }
 
-function startPlugin(m, code) {
+function startPlugin(m, code, installed = {}) {
   const perms = new Set(m.permissions ?? []);
   const cfg = JSON.stringify({ id: m.id, version: m.version, permissions: [...perms], language: I18N.lang });
   // "ready" once its script has run: its commands are registered by then.
   const src = `self.__pawConfig = ${cfg};\n${PLUGIN_BOOTSTRAP}\n;\n${code}\n;postMessage({ type: "ready" });\n//# sourceURL=paw-plugin-${m.id}.js`;
   const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
-  const entry = { manifest: m, perms, worker: null, error: null };
+  // Tools for Paw Agent and their skill: plugins from the official catalog only (reviewed).
+  const entry = { manifest: m, perms, worker: null, error: null,
+    tools: installed.tools_allowed ? (m.tools ?? []) : [], skill: installed.tools_allowed ? installed.skill ?? "" : "" };
   entry.ready = new Promise((resolve) => { entry.markReady = resolve; });
   try {
     entry.worker = new Worker(url);
@@ -460,7 +476,6 @@ async function pluginMessage(entry, m) {
       if ("status" in m) p.status = String(m.status).slice(0, 200);
       if ("placeholder" in m) { p.placeholder = String(m.placeholder).slice(0, 120); inPane(S, renderHeader); }
       if ("actions" in m) p.actions = (m.actions ?? []).slice(0, 12);
-      if ("context" in m) p.context = String(m.context ?? "").slice(0, 4000);
       if ("cursor" in m) { const c = v.el.querySelector("canvas"); if (c) c.style.cursor = /^[a-z-]{0,20}$/.test(m.cursor) ? m.cursor : ""; }
       if ("status" in m || "actions" in m || "title" in m) inPane(S, () => renderPluginHead(S));
       return;
@@ -585,6 +600,17 @@ async function pluginMessage(entry, m) {
       if (m.value === undefined || m.value === null) delete data[m.key];
       else data[m.key] = m.value;
       try { await invoke("plugin_storage_set", { id, data }); reply(entry, m.req, true); } catch (e) { reply(entry, m.req, null, String(e)); }
+      return;
+    }
+    case "tool-done": {
+      const k = pluginHost.toolCalls.get(m.call);
+      if (!k || k.T.view?.pid !== id) return;
+      pluginHost.toolCalls.delete(m.call);
+      clearTimeout(k.timer);
+      if (m.error != null) return k.answer(false, m.error);
+      k.answer(true, String(m.value ?? ""));
+      // A change Paw Agent made: said in the tab's head until the user acts there.
+      if (k.spec.changes) { k.T.plugin.changedBy = k.agent; inPane(k.T, () => renderPluginHead(k.T)); }
       return;
     }
     case "done": {
@@ -745,6 +771,15 @@ function pluginViewElement(S, key, kind) {
   };
   // Hover moves: at most one a frame, always the latest (the last one must arrive).
   let hover = null;
+  // The user acts here: this is the tab of its plugin Paw Agent's calls go to,
+  // and a change Paw Agent made is no longer news.
+  const used = () => {
+    if (!S.plugin) return;
+    S.plugin.usedAt = Date.now();
+    if (S.plugin.changedBy) { S.plugin.changedBy = null; inPane(S, () => renderPluginHead(S)); }
+  };
+  canvas.addEventListener("pointerdown", used);
+  canvas.addEventListener("keydown", used);
   for (const type of ["pointerdown", "pointermove", "pointerup", "pointerleave", "dblclick"]) {
     canvas.addEventListener(type, (e) => {
       if (type === "pointerdown") canvas.setPointerCapture?.(e.pointerId);
@@ -770,10 +805,10 @@ function pluginViewElement(S, key, kind) {
     // A right-click (or ⌃-click): the view's own menu, if it has one.
     canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); canvas.focus(); send("pointer", { type: "contextmenu", ...pt(e) }); });
     canvas.addEventListener("keydown", (e) => {
-      // ⌘ (Ctrl off macOS) with an arrow, [ ], C X V A I or ⌫: the view's,
+      // ⌘ (Ctrl off macOS) with an arrow, [ ], C X V A I Z or ⌫: the view's,
       // not the window's (a file browser's up, back and forward, copy, cut,
-      // paste, select all, get info, move to the Trash).
-      const mod = (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && /^(Arrow(Up|Down|Left|Right)|\[|\]|[cxvai]|Backspace|Delete)$/i.test(e.key);
+      // paste, select all, get info, undo, move to the Trash).
+      const mod = (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && /^(Arrow(Up|Down|Left|Right)|\[|\]|[cxvaiz]|Backspace|Delete)$/i.test(e.key);
       if (((e.metaKey || e.ctrlKey) && !mod) || e.isComposing) return;
       if (mod || /^(Arrow|Page|Home$|End$| $)/.test(e.key)) e.preventDefault();
       send("key", { key: mod && e.key.length === 1 ? e.key.toLowerCase() : e.key, code: e.code, shift: e.shiftKey, alt: e.altKey, mod });
@@ -969,6 +1004,73 @@ function pluginTabForFolder() {
   return null;
 }
 
+// ---------- plugin tools: Paw Agent asks the plugin tabs beside it ----------
+// A plugin from the official catalog may offer Paw Agent tools (plugin.json's
+// tools; docs/plugin-tools.md). A tab's Paw Agent gets the tools of the
+// plugin tabs beside it: those following it (its File Browser) and those on
+// screen in another pane while it is. The daemon sends each call here
+// (paw:plugin_call); the plugin's tab answers it (ctx.tool).
+
+/** The plugin tabs beside S that can answer tools, by plugin: most recently used first. */
+function pluginTabsBeside(S) {
+  const out = new Map();
+  if (!S || S.plugin) return out;
+  const shown = !!paneOf(S);
+  for (const T of sessions.values()) {
+    const entry = T.plugin && T.view && pluginHost.plugins.get(T.view.pid);
+    if (!entry?.worker || !entry.tools.length) continue;
+    if (T.plugin.follows !== S.pawId && !(shown && paneOf(T))) continue;
+    if (!out.has(entry.manifest.id)) out.set(entry.manifest.id, []);
+    out.get(entry.manifest.id).push(T);
+  }
+  for (const list of out.values()) list.sort((a, b) => (b.plugin.usedAt ?? 0) - (a.plugin.usedAt ?? 0));
+  return out;
+}
+
+/** The plugin tools for S's next turn, and what each plugin says about them. */
+function pluginToolsFor(S) {
+  const tools = [], skills = [];
+  for (const id of pluginTabsBeside(S).keys()) {
+    const entry = pluginHost.plugins.get(id);
+    const plugin = entry.manifest.name || id;
+    for (const t of entry.tools) tools.push({ name: `${id}__${t.name}`, plugin, description: t.description, input: t.input ?? null, changes: !!t.changes });
+    if (entry.skill) skills.push({ plugin, text: entry.skill });
+  }
+  return { tools, skills };
+}
+
+/** Tell S's Paw Agent which plugin tools it has this turn. */
+async function sendPluginTools(S) {
+  if (S.proc == null) return;
+  const { tools, skills } = pluginToolsFor(S);
+  // Nothing beside it, now or before: nothing to say.
+  if (!tools.length && !S.pluginTools) return;
+  S.pluginTools = tools.length > 0;
+  await invoke("paw_agent_plugins", { id: S.proc, tools, skills }).catch((e) => console.warn("plugin tools:", e));
+}
+
+/** Paw Agent calls a plugin tool: pass it to the plugin's tab beside the tab. */
+function pluginToolCall(c) {
+  const S = sessions.get(procToSid.get(c?.id));
+  if (!S || S.proc !== c.id) return;
+  // An old call (a window that came back): Paw Agent has given up on it.
+  if (!c.ts || Date.now() - c.ts > 25000) return;
+  // What Paw Agent gets back is for it to read (English, like its tools' answers).
+  const answer = (ok, text) => invoke("paw_agent_plugin_result", { id: c.id, request: c.request, ok, text: String(text).slice(0, 64 * 1024) }).catch(() => {});
+  const [pid, name] = String(c.tool ?? "").split("__");
+  const T = pluginTabsBeside(S).get(pid)?.[0];
+  const entry = T && pluginHost.plugins.get(pid);
+  const spec = entry?.tools.find((t) => t.name === name);
+  if (!spec) return answer(false, "its tab isn't open beside this one any more");
+  const call = pluginHost.seq++;
+  const timer = setTimeout(() => {
+    if (!pluginHost.toolCalls.delete(call)) return;
+    answer(false, "it didn't answer in time");
+  }, 20000);
+  pluginHost.toolCalls.set(call, { T, spec, answer, timer, agent: S.agent?.name || "Paw Agent" });
+  entry.worker.postMessage({ type: "tool-call", vid: T.view.vid, call, name, args: c.args && typeof c.args === "object" ? c.args : {} });
+}
+
 /** A plugin tab in its pane: the head, and the plugin's canvas under it. */
 function renderPluginTab(S, host) {
   host.classList.remove("hidden");
@@ -997,7 +1099,9 @@ function renderPluginHead(S) {
   if (!head || !S.plugin) return;
   const p = S.plugin;
   const html = `<span class="tk-title">${esc(tabLabel(S))}</span>` +
-    (p.status ? `<span class="tk-state pt-status" title="${esc(p.status)}">${esc(p.status)}</span>` : "") + `<span class="grow"></span>` +
+    (p.status ? `<span class="tk-state pt-status" title="${esc(p.status)}">${esc(p.status)}</span>` : "") +
+    (p.changedBy ? `<span class="tk-state pt-agent" title="${esc(tx("{agent} changed what this tab shows. This note goes once you use the tab.", { agent: p.changedBy }))}">${esc(tx("changed by {agent}", { agent: p.changedBy }))}</span>` : "") +
+    `<span class="grow"></span>` +
     (S.view ? (p.actions ?? []).map((a) => `<button type="button" class="tk-btn${a.primary ? " primary" : ""}${a.on ? " on" : ""}" data-pt-act="${esc(a.id)}"${a.title ? ` title="${esc(a.title)}"` : ""}${a.disabled ? " disabled" : ""}>${esc(a.label)}</button>`).join("") : "");
   if (head.innerHTML === html) return;
   head.innerHTML = html;

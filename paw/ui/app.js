@@ -25,7 +25,7 @@ const tauriListen = window.__TAURI__.event.listen;
 const DAEMON_COMMANDS = new Set([
   "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
   "shell_open", "shell_run", "shell_write", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
-  "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level",
+  "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level", "paw_agent_plugins", "paw_agent_plugin_result",
   "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
@@ -638,6 +638,9 @@ document.addEventListener("click", async (e) => {
   renderHeader();
 });
 
+// Paw Agent calls a tool of a plugin tab beside its tab (plugins.js).
+listen("paw:plugin_call", ({ payload: c }) => pluginToolCall(c));
+
 listen("paw:approval", ({ payload: r }) => {
   const S = sessions.get(procToSid.get(r.id));
   if (!S || S.proc !== r.id) return;
@@ -901,8 +904,7 @@ async function sendToAgent(S, text, atts = [], opts = {}) {
   const echoed = [...atts, ...pasted];
   const skillNote = await syncExternalSkills(S);
   const ctx = takeShellContext(S);
-  const views = takeViewContext(S);
-  const full = [skillNote.text, views.text, ctx.text, opts.wrap ? opts.wrap(body) : body].filter(Boolean).join("\n\n");
+  const full = [skillNote.text, ctx.text, opts.wrap ? opts.wrap(body) : body].filter(Boolean).join("\n\n");
   S.lastAnswer = "";
   // This prompt's tokens and time (working line, done line, /stats).
   S.turnUsage = null;
@@ -921,7 +923,7 @@ async function sendToAgent(S, text, atts = [], opts = {}) {
       S.turns = [];
       sys(S, tx("folder changed to {folder} · new conversation", { folder: tildify(S.cwd) }));
     }
-    pushLine(S, { stream: "stdin", text, attachments: echoed, shared: ctx.count, views: views.names, skills: skillNote.count, ts: Date.now(), turn: newTurn(S) });
+    pushLine(S, { stream: "stdin", text, attachments: echoed, shared: ctx.count, skills: skillNote.count, ts: Date.now(), turn: newTurn(S) });
     const prompt = S.agent.continuity === "replay" ? withReplay(S, full) : full;
     if (S.agent.continuity === "replay") (S.turns ??= []).push({ user: body, assistant: "", open: true });
     S.lastPrompt = withPaths(full, atts);
@@ -947,12 +949,14 @@ async function sendToAgent(S, text, atts = [], opts = {}) {
   }
   // Echo the prompt (with its attachments) ourselves; the backend's copy of
   // the stdin line would carry the raw JSON / image data.
-  pushLine(S, { stream: "stdin", text, attachments: echoed, shared: ctx.count, views: views.names, skills: skillNote.count, ts: Date.now(), turn: newTurn(S) });
+  pushLine(S, { stream: "stdin", text, attachments: echoed, shared: ctx.count, skills: skillNote.count, ts: Date.now(), turn: newTurn(S) });
   if (isPaw(S.agent)) {
     S.busy = true;
     S.busySince = Date.now();
     refresh(S);
     try {
+      // The plugin tabs beside it, whose tools it may call this turn.
+      await sendPluginTools(S);
       // Attached files go as paths; the agent reads them (images too).
       await invoke("paw_agent_send", { id: S.proc, text: withPaths(full, atts) });
     } catch (e) {
@@ -3046,32 +3050,6 @@ function shareOffer(S, l) {
 }
 
 /** The shell context block for the next message (and forget it). */
-/** What the plugin tabs on screen beside this one show (ctx.setContext), for
- *  the agent: each one only when it changed since this tab's last message. */
-const VIEW_CTX_BUDGET = 8000;
-function takeViewContext(S) {
-  // A new agent process (a new conversation, perhaps): everything again.
-  if (S.sentViews?.proc !== S.proc) S.sentViews = { proc: S.proc, map: new Map() };
-  const sent = S.sentViews.map;
-  const blocks = [], names = [];
-  let budget = VIEW_CTX_BUDGET;
-  for (const P of panes.values()) {
-    const T = P.sid != null ? sessions.get(P.sid) : null;
-    if (!T || T === S || !T.plugin?.context || !T.view) continue;
-    const key = `${T.sid}`, text = T.plugin.context;
-    if (sent.get(key) === text) continue;
-    const name = tabLabel(T);
-    const block = `<tab name="${name.replace(/"/g, "'")}">\n${text}\n</tab>`;
-    if (block.length > budget) continue;
-    budget -= block.length;
-    sent.set(key, text);
-    blocks.push(block);
-    names.push(name);
-  }
-  if (!blocks.length) return { text: "", names };
-  return { text: `For context, here is what my tabs beside this one show right now:\n${blocks.join("\n")}`, names };
-}
-
 function takeShellContext(S) {
   // Small output shared on its own, then what was added with the link, in the order run.
   const entries = [...(S.shellAuto ?? []), ...(S.shellContext ?? [])];

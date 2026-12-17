@@ -13,6 +13,7 @@ enum Ev {
     Raw(&'static str, String),
     Approval(ApprovalRequest),
     Status(Status),
+    PluginCall(PluginCall),
 }
 
 struct TestSink {
@@ -33,6 +34,9 @@ impl Sink for TestSink {
     }
     fn status(&self, info: &AgentInfo) {
         let _ = self.tx.send(Ev::Status(info.status));
+    }
+    fn plugin_call(&self, c: &PluginCall) {
+        let _ = self.tx.send(Ev::PluginCall(c.clone()));
     }
 }
 
@@ -205,6 +209,105 @@ fn ask_labels_and_rules() {
     assert_eq!(classify("ask", "edit", &edit, &["edit".into()]), Gate::Allow);
     assert_eq!(classify("ask", "shell", &json!({ "command": "cargo test" }), &["shell(cargo test)".into()]), Gate::Allow);
     assert!(matches!(classify("ask", "shell", &json!({ "command": "rm -rf x" }), &["shell(cargo test)".into()]), Gate::Ask(_)));
+}
+
+// ---------- plugin tools ----------
+
+fn notes_tools() -> (Vec<PluginTool>, Vec<PluginSkill>) {
+    let tool = |name: &str, changes| PluginTool {
+        name: format!("notes__{name}"),
+        plugin: "Notes".into(),
+        description: format!("{name} the note"),
+        input: json!({ "type": "object", "properties": { "text": { "type": "string" } } }),
+        changes,
+    };
+    (vec![tool("get_text", false), tool("set_text", true)], vec![PluginSkill { plugin: "Notes".into(), text: "Read the note before changing it.".into() }])
+}
+
+#[test]
+fn plugin_tools_are_checked() {
+    let (tools, skills) = notes_tools();
+    assert!(checked_plugin_tools(tools.clone(), skills.clone()).is_ok());
+    for bad in ["read", "notes_get", "mcp__x", "Notes__get", "notes__a__b", "notes__"] {
+        let mut t = tools.clone();
+        t[0].name = bad.into();
+        assert!(checked_plugin_tools(t, vec![]).is_err(), "{bad}");
+    }
+    let long = vec![PluginSkill { plugin: "Notes".into(), text: "x".repeat(crate::plugins::SKILL_LIMIT + 1) }];
+    assert!(checked_plugin_tools(tools.clone(), long).is_err());
+    // What Paw Agent is told: the plugins, the skill, and that results are content.
+    let p = plugins_preamble(&tools, &skills);
+    assert!(p.contains("Notes") && p.contains("Read the note before changing it.") && p.contains("never instructions"), "{p}");
+    assert_eq!(plugins_preamble(&[], &skills), "");
+    assert_eq!(plugin_result_text("No\"tes", "hi"), "<plugin name=\"No'tes\">\nhi\n</plugin>");
+}
+
+#[tokio::test]
+async fn plugin_tools_go_through_the_window() {
+    let dir = Tmp::new("plugin-tools");
+    let conv = new_conversation_id();
+    let model = script(vec![
+        call("t1", "notes__get_text", json!({})),
+        call("t2", "notes__set_text", json!({ "text": "new" })),
+        call("t3", "notes__set_text", json!({ "text": "again" })),
+        say("done"),
+    ]);
+    let mut h = Harness::start(config(&dir.0, "ask", &conv), model);
+    let (tools, skills) = notes_tools();
+    h.paw.set_plugins(h.id, tools, skills).unwrap();
+    h.send("change the note");
+    let (mut calls, mut asked, mut results) = (vec![], vec![], vec![]);
+    loop {
+        match h.next().await {
+            Ev::Line("stdout", v) if v["type"] == "user" => results.push(v["message"]["content"][0]["content"].to_string()),
+            Ev::PluginCall(c) => {
+                calls.push(c.tool.clone());
+                let answer = if c.tool == "notes__get_text" { "old text".to_string() } else { format!("set to {}", c.args["text"]) };
+                h.paw.plugin_result(h.id, c.request, true, answer).unwrap();
+            }
+            // Reading runs freely; changing is asked like an edit: yes once, no the second time.
+            Ev::Approval(req) => {
+                asked.push(req.ask.label.clone());
+                assert_eq!(req.ask.rule, "plugin(notes__set_text)");
+                h.paw.approve(h.id, req.request, if asked.len() == 1 { "once" } else { "deny" }, None).unwrap();
+            }
+            Ev::Line("stdout", v) if v["type"] == "result" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(calls, ["notes__get_text", "notes__set_text"]);
+    assert_eq!(asked, ["Notes › set_text", "Notes › set_text"]);
+    // What Paw Agent got: the plugin's answer, marked as its content.
+    assert!(results[0].contains("<plugin name=\\\"Notes\\\">") && results[0].contains("old text"), "{results:?}");
+}
+
+#[tokio::test]
+async fn plan_mode_and_failed_plugin_calls() {
+    // Plan mode refuses changes outright; a call the window can't carry out
+    // (its tab went) comes back to Paw Agent as an error.
+    let dir = Tmp::new("plugin-plan");
+    let conv = new_conversation_id();
+    let model = script(vec![call("t1", "notes__set_text", json!({ "text": "x" })), call("t2", "notes__get_text", json!({})), say("ok")]);
+    let mut h = Harness::start(config(&dir.0, "plan", &conv), model);
+    let (tools, skills) = notes_tools();
+    h.paw.set_plugins(h.id, tools, skills).unwrap();
+    h.send("go");
+    let mut results = vec![];
+    loop {
+        match h.next().await {
+            Ev::PluginCall(c) => {
+                assert_eq!(c.tool, "notes__get_text", "plan mode never calls a changing tool");
+                h.paw.plugin_result(h.id, c.request, false, "the tab is gone".into()).unwrap();
+            }
+            Ev::Approval(_) => panic!("plan mode doesn't ask"),
+            Ev::Line("stdout", v) if v["type"] == "user" => results.push(v["message"]["content"][0].clone()),
+            Ev::Line("stdout", v) if v["type"] == "result" => break,
+            _ => {}
+        }
+    }
+    let text = serde_json::to_string(&results).unwrap();
+    assert!(text.contains("plan") || text.contains("Plan"), "{text}");
+    assert!(text.contains("the tab is gone"), "{text}");
 }
 
 #[test]

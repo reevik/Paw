@@ -29,6 +29,25 @@ pub const PAW_VERSION: &str = env!("CARGO_PKG_VERSION");
 const FILE_LIMIT: usize = 2 * 1024 * 1024;
 /// Largest stored data per plugin.
 const STORAGE_LIMIT: usize = 1024 * 1024;
+/// Largest skill (what Paw Agent is told about a plugin's tools).
+pub const SKILL_LIMIT: usize = 4096;
+/// Most tools one plugin may declare.
+const TOOLS_MAX: usize = 16;
+/// A tool's full name (`<plugin id>__<tool>`) at most: many models take no longer.
+const TOOL_NAME_MAX: usize = 64;
+
+/// A function a plugin offers Paw Agent (docs/plugin-tools.md): Paw Agent
+/// calls it as the tool `<plugin id>__<name>`, and the plugin's tab answers.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// Its parameters, a JSON Schema object (none: no parameters).
+    pub input: Value,
+    /// It changes what the plugin shows (false: it only reads).
+    pub changes: bool,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
@@ -53,6 +72,15 @@ pub struct Manifest {
     /// Every file to download, `main` included (plugin.json only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Functions Paw Agent may call (plugins from the official catalog only).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolSpec>,
+    /// Its skill: a Markdown file telling Paw Agent when and how to use its tools.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub skill: String,
+    /// The catalog it was installed from (Paw writes it at install).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
     /// A catalog entry for a newer Paw (its `min_paw`, or permissions this
     /// Paw doesn't know): listed, not installable. Set when reading a catalog.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -73,6 +101,19 @@ pub struct Installed {
     /// The script, for the window to run (enabled plugins only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// Its tools may go to Paw Agent: it came from the official catalog (which
+    /// is reviewed) or a folder on this Mac (a plugin being written). One
+    /// from another URL runs without them.
+    pub tools_allowed: bool,
+    /// Its skill's text, with the code (tools allowed only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill: Option<String>,
+}
+
+/// Plugins from this catalog may give Paw Agent tools: the official one
+/// (reviewed), or a folder on this Mac (a plugin being written there).
+pub fn tools_allowed_from(source: &str) -> bool {
+    source == OFFICIAL_SOURCE || (!source.is_empty() && !is_url(source))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -102,7 +143,57 @@ fn check(m: &Manifest) -> Result<(), String> {
     if let Some(p) = m.permissions.iter().find(|p| !PERMISSIONS.contains(&p.as_str())) {
         return Err(format!("{}: unknown permission “{p}”", m.id));
     }
+    check_tools(m)
+}
+
+/// Its tools and skill: names Paw Agent can call, unique, short enough.
+fn check_tools(m: &Manifest) -> Result<(), String> {
+    let id = &m.id;
+    if !m.skill.is_empty() && (!valid_file(&m.skill) || !m.skill.ends_with(".md")) {
+        return Err(format!("{id}: its skill “{}” isn't a Markdown file in its folder", m.skill));
+    }
+    if m.tools.is_empty() {
+        return Ok(());
+    }
+    // Paw Agent's MCP tools are called mcp__<server>__<tool>.
+    if id == "mcp" {
+        return Err("A plugin with tools can't be called “mcp”".into());
+    }
+    if m.tools.len() > TOOLS_MAX {
+        return Err(format!("{id}: at most {TOOLS_MAX} tools"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for t in &m.tools {
+        let n = &t.name;
+        let ok = n.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            && !n.contains("__");
+        if !ok {
+            return Err(format!("{id}: “{n}” isn't a valid tool name (lowercase letters, digits and single underscores)"));
+        }
+        if id.len() + 2 + n.len() > TOOL_NAME_MAX {
+            return Err(format!("{id}: the tool name {id}__{n} is longer than {TOOL_NAME_MAX} characters"));
+        }
+        if !seen.insert(n) {
+            return Err(format!("{id}: two tools are called “{n}”"));
+        }
+        if t.description.trim().is_empty() || t.description.len() > 1024 {
+            return Err(format!("{id}: the tool “{n}” needs a description (up to 1024 characters)"));
+        }
+        if !(t.input.is_null() || (t.input.is_object() && t.input.get("type").and_then(Value::as_str) == Some("object"))) {
+            return Err(format!("{id}: the tool “{n}” takes its input as a JSON Schema object (\"type\": \"object\")"));
+        }
+    }
     Ok(())
+}
+
+/// A plugin's skill file, if it isn't too big.
+fn read_skill(path: &Path, id: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{id}: its skill can't be read: {e}"))?;
+    if text.len() > SKILL_LIMIT {
+        return Err(format!("{id}: its skill is longer than {} KB", SKILL_LIMIT / 1024));
+    }
+    Ok(text)
 }
 
 /// Why this Paw can't run `m`: its `min_paw` is newer than this Paw.
@@ -204,6 +295,10 @@ the catalog may be out of date or tampered with."
     if !m.files.contains(&m.main) {
         m.files.push(m.main.clone());
     }
+    if !m.skill.is_empty() && !m.files.contains(&m.skill) {
+        m.files.push(m.skill.clone());
+    }
+    m.source = source.to_string();
     if let Some(bad) = m.files.iter().find(|f| !valid_file(f)) {
         return Err(format!("{id}: “{bad}” isn't an allowed file name"));
     }
@@ -216,6 +311,9 @@ the catalog may be out of date or tampered with."
         for f in &m.files {
             let bytes = read(source, &format!("{folder}/{f}")).await?;
             std::fs::write(staging.join(f), bytes).map_err(|e| e.to_string())?;
+        }
+        if !m.skill.is_empty() {
+            read_skill(&staging.join(&m.skill), id)?;
         }
         // Keep what the plugin stored.
         if target.join("data.json").is_file() {
@@ -264,7 +362,9 @@ pub fn installed_in(dir: &Path, with_code: bool) -> Vec<Installed> {
         }
         let enabled = on.get(&id).copied().unwrap_or(true);
         let code = (with_code && enabled).then(|| std::fs::read_to_string(e.path().join(if m.main.is_empty() { "main.js" } else { &m.main })).ok()).flatten();
-        out.push(Installed { manifest: m, enabled, code });
+        let tools_allowed = tools_allowed_from(&m.source);
+        let skill = (code.is_some() && tools_allowed && !m.skill.is_empty()).then(|| read_skill(&e.path().join(&m.skill), &id).ok()).flatten();
+        out.push(Installed { manifest: m, enabled, code, tools_allowed, skill });
     }
     out.sort_by(|a, b| a.manifest.name.to_lowercase().cmp(&b.manifest.name.to_lowercase()));
     out
@@ -315,6 +415,42 @@ pub async fn plugin_install(app: AppHandle, source: Option<String>, id: String, 
     let m = install_from(&source_or_official(source), &id, &plugins_dir()?, &permissions).await?;
     changed(&app);
     Ok(m)
+}
+
+/// What installing a plugin would bring besides its permissions: its tools
+/// and its skill (Settings shows them before installing).
+#[derive(Serialize, Debug, Default)]
+pub struct Preview {
+    pub tools: Vec<ToolSpec>,
+    pub skill: String,
+    /// From the official catalog or a folder: only then do its tools reach Paw Agent.
+    pub official: bool,
+}
+
+pub async fn preview_from(source: &str, id: &str) -> Result<Preview, String> {
+    let catalog = catalog_from(source).await?;
+    let entry = catalog.plugins.iter().find(|m| m.id == id).ok_or_else(|| format!("The catalog has no plugin “{id}”"))?;
+    let folder = if entry.path.is_empty() { id.to_string() } else { entry.path.clone() };
+    if folder.split('/').any(|p| p.is_empty() || p == ".." || p == ".") {
+        return Err(format!("{id}: its path isn't valid"));
+    }
+    let m: Manifest = serde_json::from_slice(&read(source, &format!("{folder}/plugin.json")).await?).map_err(|e| format!("{id}: plugin.json isn't valid: {e}"))?;
+    check(&m)?;
+    let skill = if m.skill.is_empty() {
+        String::new()
+    } else {
+        let bytes = read(source, &format!("{folder}/{}", m.skill)).await?;
+        if bytes.len() > SKILL_LIMIT {
+            return Err(format!("{id}: its skill is longer than {} KB", SKILL_LIMIT / 1024));
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    Ok(Preview { tools: m.tools, skill, official: tools_allowed_from(source) })
+}
+
+#[tauri::command]
+pub async fn plugin_preview(source: Option<String>, id: String) -> Result<Preview, String> {
+    preview_from(&source_or_official(source), &id).await
 }
 
 #[tauri::command]
@@ -521,6 +657,54 @@ mod tests {
             assert_eq!(got.min_paw, m.min_paw, "{}: same min_paw in both", m.id);
         }
         assert_eq!(installed_in(&home, true).len(), installable);
+    }
+
+    #[tokio::test]
+    async fn tools_and_a_skill_come_along() {
+        let (src, home) = (tmp("tools-src"), tmp("tools-home"));
+        write(&src.join("index.json"), r#"{"version":1,"plugins":[{"id":"notes","name":"Notes","version":"1.0.0","permissions":[],"path":"notes"}]}"#);
+        let manifest = |tools: &str, skill: &str| format!(r#"{{"id":"notes","name":"Notes","version":"1.0.0","permissions":[],"skill":"{skill}","tools":{tools}}}"#);
+        let good = r#"[{"name":"get_text","description":"The note's text.","input":{"type":"object","properties":{}}},{"name":"set_text","description":"Replace it.","changes":true}]"#;
+        write(&src.join("notes/plugin.json"), &manifest(good, "SKILL.md"));
+        write(&src.join("notes/main.js"), "");
+        write(&src.join("notes/SKILL.md"), "Use get_text to read the note.");
+        let s = src.to_str().unwrap();
+
+        // Settings sees them before installing; the skill is downloaded with the rest.
+        let p = preview_from(s, "notes").await.unwrap();
+        assert_eq!((p.tools.len(), p.skill.as_str(), p.official), (2, "Use get_text to read the note.", true));
+        let m = install_from(s, "notes", &home, &[]).await.unwrap();
+        assert!(home.join("notes/SKILL.md").is_file());
+        assert_eq!(m.source, s);
+        // From a folder on this Mac (a plugin being written): tools and the skill's text.
+        let got = installed_in(&home, true);
+        assert!(got[0].tools_allowed);
+        assert_eq!(got[0].skill.as_deref(), Some("Use get_text to read the note."));
+        // From another catalog on the web (as Paw writes it at install): installed, but its tools don't reach Paw Agent.
+        let mut own: Manifest = serde_json::from_str(&std::fs::read_to_string(home.join("notes/plugin.json")).unwrap()).unwrap();
+        own.source = "https://example.com/plugins/".into();
+        write(&home.join("notes/plugin.json"), &serde_json::to_string(&own).unwrap());
+        let got = installed_in(&home, true);
+        assert!(!got[0].tools_allowed && got[0].skill.is_none());
+        assert!(tools_allowed_from(OFFICIAL_SOURCE) && !tools_allowed_from(""));
+
+        // Turned down: bad names, two of one name, a name too long with the id, no description, input that isn't an object schema.
+        for (tools, why) in [
+            (r#"[{"name":"Get","description":"x"}]"#, "isn't a valid tool name"),
+            (r#"[{"name":"a__b","description":"x"}]"#, "isn't a valid tool name"),
+            (r#"[{"name":"a","description":"x"},{"name":"a","description":"y"}]"#, "two tools"),
+            (&format!(r#"[{{"name":"{}","description":"x"}}]"#, "n".repeat(60)), "longer than 64"),
+            (r#"[{"name":"a","description":" "}]"#, "needs a description"),
+            (r#"[{"name":"a","description":"x","input":{"type":"string"}}]"#, "JSON Schema object"),
+        ] {
+            write(&src.join("notes/plugin.json"), &manifest(tools, ""));
+            let e = install_from(s, "notes", &home, &[]).await.unwrap_err();
+            assert!(e.contains(why), "{tools}: {e}");
+        }
+        // A skill that's too long.
+        write(&src.join("notes/plugin.json"), &manifest(good, "SKILL.md"));
+        write(&src.join("notes/SKILL.md"), &"x".repeat(SKILL_LIMIT + 1));
+        assert!(install_from(s, "notes", &home, &[]).await.unwrap_err().contains("longer than 4 KB"));
     }
 
     #[test]

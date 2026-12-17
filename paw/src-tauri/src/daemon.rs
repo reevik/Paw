@@ -27,7 +27,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 /// Events the daemon's modules emit; all go to the windows (and the log).
 pub const EVENTS: &[&str] = &[
-    "agent:output", "agent:status", "paw:delta", "paw:approval", "paw:sandbox",
+    "agent:output", "agent:status", "paw:delta", "paw:approval", "paw:sandbox", "paw:plugin_call",
     "shell:output", "shell:raw", "shell:names", "shell:data", "shell:ready", "shell:done", "shell:exit",
 ];
 
@@ -36,6 +36,7 @@ pub const COMMANDS: &[&str] = &[
     "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
     "shell_open", "shell_run", "shell_write", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
     "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level",
+    "paw_agent_plugins", "paw_agent_plugin_result",
     "tray_update", "daemon_attach",
     "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
     "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
@@ -540,6 +541,8 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
         "paw_agent_close" => ok(paw_agent::paw_agent_close(app.state(), arg(&a, "id")?).await?),
         "paw_agent_sandbox" => ok(paw_agent::paw_agent_sandbox(app.state(), arg(&a, "id")?, arg(&a, "program")?).await?),
         "paw_agent_level" => ok(paw_agent::paw_agent_level(app.state(), arg(&a, "id")?, arg(&a, "level")?).await?),
+        "paw_agent_plugins" => ok(paw_agent::paw_agent_plugins(app.state(), arg(&a, "id")?, arg(&a, "tools")?, arg(&a, "skills")?).await?),
+        "paw_agent_plugin_result" => ok(paw_agent::paw_agent_plugin_result(app.state(), arg(&a, "id")?, arg(&a, "request")?, arg(&a, "ok")?, arg(&a, "text")?).await?),
         "paw_agent_approve" => ok(paw_agent::paw_agent_approve(app.state(), arg(&a, "id")?, arg(&a, "request")?, arg(&a, "decision")?, arg(&a, "rule")?).await?),
         // Factories (factories::runner): they run here, in the background.
         "factory_list" => {

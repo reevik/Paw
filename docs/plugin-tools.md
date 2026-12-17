@@ -112,7 +112,7 @@ your click or key in its tab.
 {
   "id": "file-browser",
   "version": "2.0.0",
-  "min_paw": "1.6.0",
+  "min_paw": "1.5.0",
   "permissions": ["tabs", "images", "files", "files-write"],
   "skill": "SKILL.md",
   "tools": [
@@ -161,18 +161,24 @@ plugin's id: the File Browser's `shown` reaches Paw Agent as
 - **Descriptions name the plugin** ("What the File Browser shows: …"), so the
   agent can tell tools of different plugins apart by what they say too.
 - **Two tabs of one plugin** in an agent's tab group (two File Browsers, say)
-  share the tool names. A call goes to the one you used last; its result says
-  which tab answered.
+  share the tool names. A call goes to the one you used last (clicked or typed
+  in).
 
 ### In the plugin
 
+Each tab answers for itself (`ctx.tool`, in the handler of `paw.tab`), since
+what a tool reads or changes is what that tab shows:
+
 ```js
-paw.tool("shown", async () => ({ folder, items, selected }));
-paw.tool("select", async ({ names }) => { selectByName(names); return { selected: names }; });
+paw.tab("files", { folders: true }, (ctx) => {
+  ctx.tool("shown", () => ({ folder, items, selected }));
+  ctx.tool("select", ({ names }) => { selectByName(names); return { selected: names }; });
+});
 ```
 
-The same call exists in a page plugin. A tool's result is JSON, at most 64 KB;
-Paw cuts it off beyond that and says so.
+A handler returns text, or an object Paw sends as JSON; one that throws gives
+Paw Agent the error. A result is at most 64 KB; Paw cuts it off beyond that.
+The same call will exist in a page plugin.
 
 ### How Paw Agent reaches them
 
@@ -182,28 +188,30 @@ Paw Agent runs in Paw's daemon; plugins run in the window. A call goes:
 Paw Agent (daemon) ──daemon socket──> window ──> plugin ──> back the same way
 ```
 
-- The window tells the daemon which plugin tools each tab has, and again when
-  plugin panes open or close; Paw Agent's tool list for that tab follows.
+- Before each prompt the window tells the daemon which plugin tools the tab
+  has now (`paw_agent_plugins`); Paw Agent builds its tool list every turn, so
+  it follows.
 - Paw Agent calls a plugin tool like any other tool. The daemon sends the call
   to the window over the socket they already share (`~/.paw/daemon.sock`, which
   only you can open), the window hands it to the plugin, and the result comes
   back as the tool's result.
-- With the window closed, the tool answers that Paw's window isn't open.
+- With the window closed, nobody answers: after 30 seconds the call fails,
+  saying Paw's window may be closed.
 - No MCP server is needed while Paw Agent is the only agent. If CLI agents come
   back, the same tools can be offered to them as one MCP server; that is a
   separate step, not part of this design.
 
 ### Which tools Paw Agent sees
 
-Only those of plugin tabs **in its own tab group**: a plugin pane beside its
-tab, or a plugin tab that follows it (`plugin.follows`, as the File Browser
-does today). Paw knows each tab's group, so no other scoping is needed.
+Only those of plugin tabs **in its own tab group**: a plugin tab that follows
+it (`plugin.follows`, as the File Browser does), and a plugin tab on screen in
+another pane while its tab is. Paw knows each tab's group, so no other scoping
+is needed.
 
 ## Skills
 
-A plugin's `SKILL.md` tells the agent when to use it, typical workflows, and
-pitfalls, in the usual skill format (front matter with `name` and
-`description`).
+A plugin's skill (a Markdown file, named by the manifest's `skill`) tells the
+agent when to use its tools, typical workflows, and pitfalls.
 
 - **Paw delivers it, it isn't installed.** Paw's skill catalog installs skills
   into `~/.claude/skills` and `~/.agents/skills`, but a plugin's skill there
@@ -235,8 +243,8 @@ pitfalls, in the usual skill format (front matter with `name` and
 ### And `setContext`
 
 With tools, Paw Agent asks for what a plugin shows when it needs it, so the
-automatic context (`ctx.setContext`, `takeViewContext`) goes once plugin tools
-exist.
+automatic context went with them: `ctx.setContext` does nothing since Paw
+1.5.0 (it stays, so older plugins don't break).
 
 ## Review and the catalog
 
@@ -256,9 +264,11 @@ The review covers:
   or file access gets a close look, since it's the only way data can leave.
 - **A page plugin's CSP** and files: nothing loaded from elsewhere.
 
-**Other catalogs** (Settings › Plugins › source) aren't reviewed. Their plugins
-install as today, but **without agent tools and skills**, and the install
-dialog says the plugin isn't from the official catalog.
+**Other catalogs** on the web (Settings › Plugins › source) aren't reviewed.
+Their plugins install as today, but **without agent tools and skills**, and
+the install dialog says so. A catalog in a **folder on your Mac** is the
+exception: that's where a plugin is written and tried, so its tools work.
+Paw notes in each installed plugin's `plugin.json` where it came from.
 
 ## Threats and answers
 
@@ -303,7 +313,7 @@ dialog says the plugin isn't from the official catalog.
 
 ## Building it
 
-1. **Agent tools for worker plugins**: `paw.tool`, the `tools` and `skill`
+1. **Agent tools for worker plugins** (done, Paw 1.5.0): `ctx.tool`, the `tools` and `skill`
    manifest fields, the tools in Paw Agent's tool list (daemon ↔ window),
    scoping to the tab group, the skill in Paw Agent's instructions, results
    marked as plugin data, undo. The File Browser becomes the first plugin with

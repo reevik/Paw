@@ -80,6 +80,8 @@ I18N.add("tr", {
   "read your plans and follow their progress": "planlarınızı okumak ve ilerlemelerini izlemek",
   "draw on a plan's board, next to its graph": "bir planın panosunda, grafiğinin yanında çizim yapmak",
   "The plugin was stopped": "Eklenti durduruldu",
+  "{agent} changed what this tab shows. This note goes once you use the tab.": "{agent} bu sekmenin gösterdiğini değiştirdi. Sekmeyi kullandığında bu not kaybolur.",
+  "changed by {agent}": "{agent} değiştirdi",
   "/{name} didn't answer within 60 s": "/{name} 60 sn içinde yanıt vermedi",
   "No plugins installed. Settings › Plugins lists the ones available.": "Yüklü eklenti yok. Kullanılabilenler Ayarlar › Eklentiler'de listelenir.",
   "off": "kapalı",

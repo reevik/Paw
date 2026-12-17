@@ -6,8 +6,10 @@ plugin API. Nothing here exists yet except where it says "today".
 ## In short
 
 - A plugin **shows and holds content**. It never starts anything itself.
-- An agent **reads and changes** that content through **functions the plugin
+- **Paw Agent** reads and changes that content through **functions the plugin
   declares**, and a **skill** that comes with the plugin tells it when and how.
+  (Every tab runs Paw Agent, Paw's own agent built on Rig: the CLI agents are
+  switched off, `CLI_AGENTS = false` in `app.js`.)
 - **Paw sits in between.** It passes every call, checks it, scopes it to the
   right tab, and shows you every change.
 - Plugins in the official catalog are **reviewed**, every version.
@@ -130,18 +132,18 @@ your click or key in its tab.
 }
 ```
 
-- `input` is a JSON Schema, as in MCP.
-- `changes: false` marks a function that only reads. Paw tells agents
-  (MCP's `readOnlyHint`); Paw Agent runs such tools without asking, as it
-  already does for MCP tools marked read-only (`McpSetup.read_only`).
+- `input` is a JSON Schema, as for any tool a model calls.
+- `changes: false` marks a function that only reads. Paw Agent runs such tools
+  without asking, as it already does for MCP tools marked read-only
+  (`McpSetup.read_only`).
 - Functions are few and coarse: get the content, get the selection, replace or
   edit the content. Not one per button.
 
 ### Names
 
-Every plugin's tools go through the one `paw` server, so each name carries the
-plugin's id: the File Browser's `shown` reaches agents as
-**`file-browser__shown`** (Claude Code shows it as `mcp__paw__file-browser__shown`).
+All plugins' tools sit in Paw Agent's one tool list, so each name carries the
+plugin's id: the File Browser's `shown` reaches Paw Agent as
+**`file-browser__shown`**.
 
 - **No clashes between plugins.** A plugin id is unique: Paw installs a plugin
   into a folder named after its id (`valid_id` in `plugins.rs`: lowercase
@@ -149,9 +151,13 @@ plugin's id: the File Browser's `shown` reaches agents as
   installed. Two plugins may both have a `shown`; their full names differ.
 - **Names within a plugin** are unique, lowercase letters, digits and `_`
   (`^[a-z][a-z0-9_]*$`); Paw refuses a manifest with two tools of one name.
-- **Length.** Many models allow at most 64 characters in a tool name, and
-  agents add their own prefix (`mcp__paw__`, 10 characters). So `<id>__<name>`
-  may be at most 54 characters; Paw refuses a manifest whose tools don't fit.
+- **Length.** Many models allow at most 64 characters in a tool name. So
+  `<id>__<name>` may be at most 64 characters; Paw refuses a manifest whose
+  tools don't fit.
+- **No clash with Paw Agent's own tools** (`read`, `search`, `list`, `write`,
+  `edit`, `delete`, `move`, `shell`, and MCP tools as `mcp__server__tool`): a
+  plugin's tool always has `__` after its id, and Paw refuses the plugin id
+  `mcp`.
 - **Descriptions name the plugin** ("What the File Browser shows: …"), so the
   agent can tell tools of different plugins apart by what they say too.
 - **Two tabs of one plugin** in an agent's tab group (two File Browsers, say)
@@ -168,33 +174,30 @@ paw.tool("select", async ({ names }) => { selectByName(names); return { selected
 The same call exists in a page plugin. A tool's result is JSON, at most 64 KB;
 Paw cuts it off beyond that and says so.
 
-### How agents reach them
+### How Paw Agent reaches them
 
-Paw runs agents of several kinds. All of them take tools over MCP, so Paw
-offers the open plugins' tools as **one MCP server, `paw`**:
+Paw Agent runs in Paw's daemon; plugins run in the window. A call goes:
 
 ```text
-agent ──MCP (stdio)──> paw --mcp ──daemon socket──> daemon ──> window ──> plugin
+Paw Agent (daemon) ──daemon socket──> window ──> plugin ──> back the same way
 ```
 
-- `paw --mcp` is a small mode of Paw's own binary (like `--daemon`). It speaks
-  MCP on stdin and stdout and forwards calls over the daemon's socket
-  (`~/.paw/daemon.sock`, which only you can open).
-- The daemon passes the call to the window, where plugins run. With the window
-  closed, the tools answer that Paw's window isn't open.
-- **Registered per launch, not in your config files.** The `paw` server must
-  not appear in Claude Code or Codex when you use them outside Paw, where its
-  tools don't exist. So Paw passes it when it starts an agent.
-- **Every agent gets it.** How, per agent (see [Every agent](#every-agent)).
-- **Paw Agent** gets the tools directly, without MCP.
+- The window tells the daemon which plugin tools each tab has, and again when
+  plugin panes open or close; Paw Agent's tool list for that tab follows.
+- Paw Agent calls a plugin tool like any other tool. The daemon sends the call
+  to the window over the socket they already share (`~/.paw/daemon.sock`, which
+  only you can open), the window hands it to the plugin, and the result comes
+  back as the tool's result.
+- With the window closed, the tool answers that Paw's window isn't open.
+- No MCP server is needed while Paw Agent is the only agent. If CLI agents come
+  back, the same tools can be offered to them as one MCP server; that is a
+  separate step, not part of this design.
 
-### Which tools an agent sees
+### Which tools Paw Agent sees
 
 Only those of plugin tabs **in its own tab group**: a plugin pane beside its
 tab, or a plugin tab that follows it (`plugin.follows`, as the File Browser
-does today). Paw starts the agent with `PAW_TAB=<its tab id>`; `paw --mcp`
-reads it and asks the daemon for that tab's tools. The tool list changes as
-plugin panes open and close (MCP's `tools/list_changed`).
+does today). Paw knows each tab's group, so no other scoping is needed.
 
 ## Skills
 
@@ -204,9 +207,8 @@ pitfalls, in the usual skill format (front matter with `name` and
 
 - **Paw delivers it, it isn't installed.** Paw's skill catalog installs skills
   into `~/.claude/skills` and `~/.agents/skills`, but a plugin's skill there
-  would also show up outside Paw. Instead it goes out as the `paw` MCP server's
-  instructions, and to Paw Agent with its tools, only while the plugin's tools
-  are offered.
+  would also show up outside Paw. Instead Paw adds it to Paw Agent's
+  instructions for that tab, only while the plugin's tools are offered.
 - **Short, and about its own tools only.** At most 4 KB. It never tells the
   agent to run commands, read files or use other tools: review turns that down.
 - **Shown at install**, next to the permissions, so you see what the agent will
@@ -225,17 +227,16 @@ pitfalls, in the usual skill format (front matter with `name` and
   undo; a plugin with `changes: true` tools must support undo, and review checks
   it.
 - **Approval.** Read-only tools run without asking. Changing tools follow the
-  agent's approval level: Paw Agent asks as for an edit; other agents use their
-  own prompts.
+  tab's approval level (ask, edits, auto…): Paw Agent asks as for an edit.
 - **Your content goes to the model provider.** Whatever an agent reads from a
   plugin goes to the AI provider, like anything else it reads. The install
   dialog says so for plugins with tools.
 
 ### And `setContext`
 
-With tools, an agent asks for what a plugin shows when it needs it. The
-automatic context (`ctx.setContext`, `takeViewContext`) stays only for agents
-without plugin tools, and goes when every agent Paw runs has them.
+With tools, Paw Agent asks for what a plugin shows when it needs it, so the
+automatic context (`ctx.setContext`, `takeViewContext`) goes once plugin tools
+exist.
 
 ## Review and the catalog
 
@@ -277,27 +278,9 @@ dialog says the plugin isn't from the official catalog.
 
 ## Decisions
 
-1. **Every agent gets plugin tools.** Paw passes the `paw` server to each agent
-   it starts, in the way that agent offers:
-
-   <a id="every-agent"></a>
-
-   | Agent | How Paw passes the `paw` server at start | Checked |
-   |---|---|---|
-   | Paw Agent | built in: its own tool list | — |
-   | Claude Code | `--mcp-config <file>` | on this Mac (`claude --help`) |
-   | opencode | `OPENCODE_CONFIG_CONTENT` (config as JSON in an environment variable) | on this Mac (in its binary); merging with your own config to be tried |
-   | Codex | `-c mcp_servers.paw.command=…` (Codex's config overrides) | not installed here: to verify |
-   | Gemini CLI, Qwen Code | no start option known; a settings file Paw points it to by environment variable, if it has one | not installed here: to verify |
-   | Cursor Agent | not known yet | not installed here: to verify |
-   | Goose | `--with-extension <command>` | not installed here: to verify |
-   | Aider | no MCP support | a real gap: no plugin tools unless Aider gains MCP |
-   | Copilot CLI (not a built-in agent; only if you add it) | `--additional-mcp-config <json>`; the skill needs `--allow-all-mcp-server-instructions`, since it leaves servers' instructions out otherwise | on this Mac (`copilot --help`) |
-
-   An agent with no way to take a server at start is a gap to close before the
-   feature counts as done, not a reason to leave that agent out. Where an agent
-   can't take server instructions, Paw puts the skill at the start of the
-   agent's first message instead.
+1. **Paw Agent is the only agent.** The CLI agents are switched off, so plugin
+   tools go to Paw Agent directly, without MCP. Offering them to CLI agents
+   (as one MCP server) is a separate step if those ever come back.
 2. **Tools work while Paw's window is open.** Plugins run in the window, not in
    the background like factory runs. With the window closed, a tool call
    answers that Paw's window isn't open.
@@ -319,15 +302,13 @@ dialog says the plugin isn't from the official catalog.
 ## Building it
 
 1. **Agent tools for worker plugins**: `paw.tool`, the `tools` and `skill`
-   manifest fields, the `paw --mcp` server, per-launch registration for Claude
-   Code, Paw Agent's tools, `PAW_TAB` scoping, results marked as plugin data,
-   undo. The File Browser becomes the first plugin with tools (`shown`,
-   `select`).
+   manifest fields, the tools in Paw Agent's tool list (daemon ↔ window),
+   scoping to the tab group, the skill in Paw Agent's instructions, results
+   marked as plugin data, undo. The File Browser becomes the first plugin with
+   tools (`shown`, `select`).
 2. **Passive plugins**: actions as proposals; gesture and confirmation rules;
    the File Browser moves to them.
 3. **Page plugins**: the sandboxed iframe, Paw serving its files with the CSP,
    the bridge test, the install dialog.
-4. **More agents**: per-launch MCP for each agent that supports it.
-
 Each step is a Paw release with its own `min_paw`, so an older Paw marks plugins
 that need a newer one as unsupported, as it does today.

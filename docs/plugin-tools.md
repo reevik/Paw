@@ -98,7 +98,7 @@ What becomes of today's permissions:
 | `files` | lists folders, opens files | listing unchanged; opening a file is a proposal |
 | `files-write` | copies, moves, renames, trashes | proposals, carried out on your gesture in its tab |
 | `prompt` | puts text in the prompt, or sends it to the agent (`{ send: true }`) | putting text in: a proposal; **sending is removed**: a plugin never talks to an agent, you press Enter |
-| `shell` | runs commands in the tab's shell | needs your confirmation every time |
+| `shell` | runs commands in the tab's shell (`paw.run`) | **removed**: a plugin never runs commands, not even with your confirmation |
 | `network` | `fetch` and friends | unchanged, but a review focus: it's the one way out |
 
 The File Browser keeps working: every copy, move, rename, trash and `cd` follows
@@ -284,20 +284,22 @@ dialog says the plugin isn't from the official catalog.
 2. **Tools work while Paw's window is open.** Plugins run in the window, not in
    the background like factory runs. With the window closed, a tool call
    answers that Paw's window isn't open.
-3. **Gesture rules** (proposed, to confirm): what counts as you acting in a
+3. **Gesture rules**: what counts as you acting in a
    plugin's tab is a click, a key press (not ⇧, ⌃, ⌥ or ⌘ alone), a drop, or a
    command you typed for it, but not moving the mouse or scrolling. A proposal
    is carried out if it arrives within 5 seconds of that, in the same tab
    (browsers use about the same). Anything later, or from another tab, asks you
    first.
-4. **`shell` and `prompt` need nothing migrated.** No official plugin uses
-   `shell`. Snippets uses `prompt`, but only to put a saved text in your prompt
-   (never `send`) after you typed `/snip`, which counts as you acting, so it
-   keeps working.
+4. **No shell for plugins.** The `shell` permission and `paw.run` go: a plugin
+   can't run commands, with or without your confirmation. Commands are run by
+   you or by Paw Agent, under its approval level and sandbox. No official
+   plugin uses `shell`, so nothing breaks; a plugin that asks for it is refused
+   at install.
 5. **A plugin never talks to an agent.** The agent asks the plugin (its tools);
    the plugin proposes actions to Paw (gesture rules). `paw.prompt`'s `send`
    option goes: a plugin can put text in your prompt, and you decide whether to
-   send it.
+   send it. Snippets keeps working: it only puts a saved text in your prompt
+   (never `send`), after you typed `/snip`, which counts as you acting.
 
 ## Building it
 

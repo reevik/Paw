@@ -184,9 +184,8 @@ agent ──MCP (stdio)──> paw --mcp ──daemon socket──> daemon ─�
   closed, the tools answer that Paw's window isn't open.
 - **Registered per launch, not in your config files.** The `paw` server must
   not appear in Claude Code or Codex when you use them outside Paw, where its
-  tools don't exist. So Paw passes it when it starts an agent, where the agent
-  allows that (Claude Code: `--mcp-config <file>`; the others to be checked
-  one by one). An agent that can't take it per launch doesn't get plugin tools.
+  tools don't exist. So Paw passes it when it starts an agent.
+- **Every agent gets it.** How, per agent (see [Every agent](#every-agent)).
 - **Paw Agent** gets the tools directly, without MCP.
 
 ### Which tools an agent sees
@@ -276,19 +275,39 @@ dialog says the plugin isn't from the official catalog.
 | A library in a plugin gets compromised | review of every version; the sandbox limits what it can do |
 | A plugin from an unreviewed catalog | installs without tools or skills, with a warning |
 
-## Decisions still open
+## Decisions
 
-1. **Which agents take an MCP server per launch.** Claude Code does
-   (`--mcp-config`). Codex, Gemini, Cursor, opencode and Copilot CLI need
-   checking; any that can't go without plugin tools.
-2. **Whether the window must be open.** Plugins run in the window. Running
-   tools without it would mean running plugins in the daemon, which is a
-   different design.
-3. **Gesture rules in detail.** Which keys count as a gesture, and for how long
-   after one a proposal is accepted (browsers use about 5 seconds).
-4. **Migrating `shell` and `prompt`.** No official plugin uses `shell`. Snippets
-   uses `prompt`, but only from `/snip`, a command you typed, which counts as a
-   gesture, so it keeps working under the new rules.
+1. **Every agent gets plugin tools.** Paw passes the `paw` server to each agent
+   it starts, in the way that agent offers:
+
+   <a id="every-agent"></a>
+
+   | Agent | How Paw passes the `paw` server at start | Checked |
+   |---|---|---|
+   | Paw Agent | built in: its own tool list | — |
+   | Claude Code | `--mcp-config <file>` | on this Mac (`claude --help`) |
+   | Copilot CLI | `--additional-mcp-config <json>`; the skill needs `--allow-all-mcp-server-instructions`, since it leaves servers' instructions out otherwise | on this Mac (`copilot --help`) |
+   | opencode | `OPENCODE_CONFIG_CONTENT` (config as JSON in an environment variable) | on this Mac (in its binary); merging with your own config to be tried |
+   | Codex | `-c mcp_servers.paw.command=…` (Codex's config overrides) | not installed here: to verify |
+   | Gemini CLI, Qwen Code | no start option known; a settings file Paw points it to by environment variable, if it has one | not installed here: to verify |
+   | Cursor Agent | not known yet | not installed here: to verify |
+
+   An agent with no way to take a server at start is a gap to close before the
+   feature counts as done, not a reason to leave that agent out. Where an agent
+   can't take server instructions, Paw puts the skill at the start of the
+   agent's first message instead.
+2. **Tools work while Paw's window is open.** Plugins run in the window, not in
+   the background like factory runs. With the window closed, a tool call
+   answers that Paw's window isn't open.
+3. **Gesture rules** (proposed, to confirm): what counts as you acting in a
+   plugin's tab is a click, a key press (not ⇧, ⌃, ⌥ or ⌘ alone), a drop, or a
+   command you typed for it, but not moving the mouse or scrolling. A proposal
+   is carried out if it arrives within 5 seconds of that, in the same tab
+   (browsers use about the same). Anything later, or from another tab, asks you
+   first.
+4. **`shell` and `prompt` need nothing migrated.** No official plugin uses
+   `shell`. Snippets uses `prompt`, but only to put a saved text in your prompt
+   after you typed `/snip`, which counts as you acting, so it keeps working.
 
 ## Building it
 

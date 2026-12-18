@@ -135,6 +135,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; }
 .tab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 0 0 0.5px var(--hair); }
 .tab .label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tab .unsaved { flex: none; margin-left: 4px; font-size: 9px; color: var(--t-dim); }
 .tab .dot, .tab .close { flex-shrink: 0; }
 .tab .close {
   width: 18px; height: 18px; border: 0; background: transparent; border-radius: 5px;
@@ -1262,6 +1263,9 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .pt-head .pt-agent { color: var(--t-accent); white-space: nowrap; }
 .pt-body { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 8px; }
 .pt-body > .tk-viewhost { flex: 1; min-height: 120px; }
+/* A page plugin's frame: its own page, with an edge that shows where Paw ends. */
+.pt-page { display: flex; border-radius: 6px; box-shadow: 0 0 0 0.5px var(--t-border); overflow: hidden; }
+.pt-page > iframe { flex: 1; border: 0; width: 100%; height: 100%; background: transparent; color-scheme: normal; }
 .pt-body > .tk-empty { margin: auto; text-align: center; max-width: 46ch; color: var(--t-dim); }
 .tk-btn.on { background: color-mix(in srgb, var(--t-accent) 18%, transparent); color: var(--t-fg); }
 .tk-btn:disabled { opacity: .45; }

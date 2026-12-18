@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter};
 pub const OFFICIAL_SOURCE: &str = "https://raw.githubusercontent.com/reevik/Paw/main/plugins/";
 
 /// What a plugin may do; Settings shows these before installing.
-pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views", "tabs", "images", "files", "files-write"];
+pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views", "tabs", "images", "files", "files-write", "text"];
 
 /// This Paw's version, which a plugin's `min_paw` is compared with.
 pub const PAW_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -35,6 +35,28 @@ pub const SKILL_LIMIT: usize = 4096;
 const TOOLS_MAX: usize = 16;
 /// A tool's full name (`<plugin id>__<tool>`) at most: many models take no longer.
 const TOOL_NAME_MAX: usize = 64;
+
+/// A page plugin's tab (docs/plugin-tools.md, "Two kinds of plugin"): the
+/// kind of tab its page is shown in.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct PageTab {
+    /// As paw.tab's name: lowercase letters, digits and dashes.
+    pub name: String,
+    pub label: String,
+    /// The kinds of file it shows (MIME types such as "text/*"): /open of one
+    /// opens it in a tab like this.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Offered in the new-tab menu.
+    pub menu: bool,
+}
+
+impl Default for PageTab {
+    fn default() -> Self {
+        PageTab { name: String::new(), label: String::new(), files: vec![], menu: true }
+    }
+}
 
 /// A function a plugin offers Paw Agent (docs/plugin-tools.md): Paw Agent
 /// calls it as the tool `<plugin id>__<name>`, and the plugin's tab answers.
@@ -72,6 +94,12 @@ pub struct Manifest {
     /// Every file to download, `main` included (plugin.json only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// "page": a web page shown in its tab, in a sandboxed frame (its `main`
+    /// is the page, `tab` says what kind of tab); else a web worker.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab: Option<PageTab>,
     /// Functions Paw Agent may call (plugins from the official catalog only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolSpec>,
@@ -143,7 +171,40 @@ fn check(m: &Manifest) -> Result<(), String> {
     if let Some(p) = m.permissions.iter().find(|p| !PERMISSIONS.contains(&p.as_str())) {
         return Err(format!("{}: unknown permission “{p}”", m.id));
     }
+    check_page(m)?;
     check_tools(m)
+}
+
+pub fn is_page(m: &Manifest) -> bool {
+    m.kind == "page"
+}
+
+/// A MIME type or a family of them ("text/*").
+fn valid_mime(f: &str) -> bool {
+    let Some((a, b)) = f.split_once('/') else { return false };
+    !a.is_empty() && a.chars().all(|c| c.is_ascii_lowercase()) && !b.is_empty() && (b == "*" || b.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '+' | '-')))
+}
+
+/// A page plugin: its page and the kind of tab it's shown in.
+fn check_page(m: &Manifest) -> Result<(), String> {
+    let id = &m.id;
+    match m.kind.as_str() {
+        "" | "worker" => return Ok(()),
+        "page" => {}
+        k => return Err(format!("{id}: “{k}” isn't a kind of plugin (\"page\", or none for a worker)")),
+    }
+    if !m.main.is_empty() && !(valid_file(&m.main) && m.main.ends_with(".html")) {
+        return Err(format!("{id}: a page plugin's main is its page, an .html file in its folder"));
+    }
+    let Some(t) = &m.tab else { return Err(format!("{id}: a page plugin says what kind of tab it's shown in (\"tab\")")) };
+    let name_ok = !t.name.is_empty() && t.name.len() <= 40 && t.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !name_ok || t.label.trim().is_empty() {
+        return Err(format!("{id}: its tab needs a name (lowercase letters, digits and dashes) and a label"));
+    }
+    if let Some(f) = t.files.iter().find(|f| !valid_mime(f)) {
+        return Err(format!("{id}: “{f}” isn't a kind of file (a MIME type such as text/*)"));
+    }
+    Ok(())
 }
 
 /// Its tools and skill: names Paw Agent can call, unique, short enough.
@@ -290,7 +351,7 @@ the catalog may be out of date or tampered with."
         ));
     }
     if m.main.is_empty() {
-        m.main = "main.js".into();
+        m.main = if is_page(&m) { "index.html" } else { "main.js" }.into();
     }
     if !m.files.contains(&m.main) {
         m.files.push(m.main.clone());
@@ -361,7 +422,12 @@ pub fn installed_in(dir: &Path, with_code: bool) -> Vec<Installed> {
             continue;
         }
         let enabled = on.get(&id).copied().unwrap_or(true);
-        let code = (with_code && enabled).then(|| std::fs::read_to_string(e.path().join(if m.main.is_empty() { "main.js" } else { &m.main })).ok()).flatten();
+        // A page plugin's code is its page, which Paw serves to its tabs (page_response).
+        let code = if is_page(&m) {
+            (with_code && enabled).then(String::new)
+        } else {
+            (with_code && enabled).then(|| std::fs::read_to_string(e.path().join(if m.main.is_empty() { "main.js" } else { &m.main })).ok()).flatten()
+        };
         let tools_allowed = tools_allowed_from(&m.source);
         let skill = (code.is_some() && tools_allowed && !m.skill.is_empty()).then(|| read_skill(&e.path().join(&m.skill), &id).ok()).flatten();
         out.push(Installed { manifest: m, enabled, code, tools_allowed, skill });
@@ -425,6 +491,8 @@ pub struct Preview {
     pub skill: String,
     /// From the official catalog or a folder: only then do its tools reach Paw Agent.
     pub official: bool,
+    /// A page plugin: it shows a page of its own in its tabs.
+    pub page: bool,
 }
 
 pub async fn preview_from(source: &str, id: &str) -> Result<Preview, String> {
@@ -445,7 +513,7 @@ pub async fn preview_from(source: &str, id: &str) -> Result<Preview, String> {
         }
         String::from_utf8_lossy(&bytes).into_owned()
     };
-    Ok(Preview { tools: m.tools, skill, official: tools_allowed_from(source) })
+    Ok(Preview { page: is_page(&m), tools: m.tools, skill, official: tools_allowed_from(source) })
 }
 
 #[tauri::command]
@@ -513,6 +581,162 @@ pub fn plugins_folder(id: Option<String>) -> Result<String, String> {
     }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.display().to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Page plugins: Paw serves their files to their tabs' frames
+// ---------------------------------------------------------------------------
+//
+// A page plugin's tab is an iframe with sandbox="allow-scripts" and nothing
+// else (ui/plugins.js), loading pawplugin://<plugin id>/<its page>. Each
+// response carries a strict CSP: scripts, styles and fonts only from the
+// plugin's own files, no network at all, no frames, no forms.
+//
+// Tauri's bridge stays out of reach: Tauri injects its invoke key into the
+// main frame only, and refuses a call without it; the CSP stops any request
+// to Tauri's IPC address; and the page's first script checks that none of
+// Tauri's objects are visible and that the window can't be read (Paw closes
+// a page whose check fails). Tauri counts pawplugin:// as a local address, so
+// the invoke key is what stands between a page and Paw's commands: macOS and
+// Linux only (on Windows, Tauri injects its scripts into every frame).
+
+/// The URL scheme of page plugins' files.
+pub const PAGE_SCHEME: &str = "pawplugin";
+/// The script Paw puts first in every plugin page: the `paw` API.
+const PAGE_BOOTSTRAP: &str = "__paw.js";
+
+/// The plugin API's code, as workers get it (ui/plugins.js › PLUGIN_BOOTSTRAP).
+fn bootstrap_source() -> &'static str {
+    static SRC: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    SRC.get_or_init(|| {
+        let js: &'static str = include_str!("../../ui/plugins.js");
+        let start = "const PLUGIN_BOOTSTRAP = String.raw`";
+        let from = js.find(start).map(|i| i + start.len()).unwrap_or(0);
+        let to = js[from..].find("`;\n").map(|i| from + i).unwrap_or(from);
+        &js[from..to]
+    })
+}
+
+/// A page plugin's CSP: only its own files, nothing from the network.
+pub fn page_csp(id: &str) -> String {
+    let own = format!("{PAGE_SCHEME}://{id}");
+    format!(
+        "default-src 'none'; script-src {own}; style-src {own} 'unsafe-inline'; img-src {own} data: blob:; font-src {own} data:; \
+media-src {own} data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; \
+form-action 'none'; base-uri 'none'"
+    )
+}
+
+fn content_type(file: &str) -> &'static str {
+    match file.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "wasm" => "application/wasm",
+        _ => "text/plain; charset=utf-8",
+    }
+}
+
+/// The page's first script: its settings, the bridge check, then the API.
+fn page_bootstrap(m: &Manifest, language: &str) -> String {
+    let cfg = serde_json::json!({ "id": m.id, "version": m.version, "permissions": m.permissions, "language": language, "page": true });
+    format!(
+        r#"self.__pawConfig = {cfg};
+// Messages go to Paw's window, the page's parent (its origin can't be named: the page's own is opaque).
+const postMessage = (m, transfer) => parent.postMessage(m, "*", transfer || []);
+// The bridge check (docs/plugin-tools.md › The page sandbox).
+self.__pawBridge = (() => {{
+  const seen = ["__TAURI_INTERNALS__", "__TAURI__", "__TAURI_IPC__", "__TAURI_METADATA__", "__TAURI_INVOKE_KEY__", "isTauri", "ipc"]
+    .filter((k) => {{ try {{ return self[k] !== undefined; }} catch {{ return true; }} }});
+  let window_readable = false; try {{ window_readable = !!parent.document; }} catch {{}}
+  let top_readable = false; try {{ top_readable = !!top.location.href; }} catch {{}}
+  return {{ seen, window_readable, top_readable, origin: String(self.origin) }};
+}})();
+postMessage({{ type: "page-hello", bridge: self.__pawBridge }});
+{boot}
+;
+// ⌘ / Ctrl keys the page doesn't use (⌘W, ⌘T, ⌘1…): Paw's, as in any other tab.
+addEventListener("keydown", (e) => {{
+  if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.isComposing) return;
+  if (!e.shiftKey && !e.altKey && /^[acvxyz]$/i.test(e.key)) return; // editing keys stay the page's
+  postMessage({{ type: "page-key", key: e.key, code: e.code, meta: e.metaKey, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey }});
+}});
+addEventListener("pointerdown", () => postMessage({{ type: "page-focus" }}), true);
+addEventListener("focus", () => postMessage({{ type: "page-focus" }}));
+addEventListener("load", () => postMessage({{ type: "ready" }}));
+"#,
+        boot = bootstrap_source()
+    )
+}
+
+/// Put the API's script first in the page's head (before any of its own).
+fn with_bootstrap(html: &str, id: &str) -> String {
+    let tag = format!(r#"<script src="{PAGE_SCHEME}://{id}/{PAGE_BOOTSTRAP}"></script>"#);
+    let lower = html.to_ascii_lowercase();
+    let at = lower.find("<head").and_then(|i| lower[i..].find('>').map(|j| i + j + 1)).or_else(|| lower.find("<html").and_then(|i| lower[i..].find('>').map(|j| i + j + 1))).unwrap_or(0);
+    format!("{}{}{}", &html[..at], tag, &html[at..])
+}
+
+/// What Paw answers a page plugin's frame asking for `uri`
+/// (pawplugin://<id>/<file>?lang=…): status, headers and body.
+pub fn page_response(dir: &Path, uri: &str) -> (u16, Vec<(&'static str, String)>, Vec<u8>) {
+    let refuse = |status: u16, why: &str| (status, vec![("Content-Type", "text/plain; charset=utf-8".to_string())], why.as_bytes().to_vec());
+    let Some(rest) = uri.strip_prefix(&format!("{PAGE_SCHEME}://")) else { return refuse(400, "not a plugin page") };
+    let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (id, file) = rest.split_once('/').unwrap_or((rest, ""));
+    let file = file.trim_end_matches('/');
+    if !valid_id(id) {
+        return refuse(404, "no such plugin");
+    }
+    let Some(p) = installed_in(dir, false).into_iter().find(|p| p.manifest.id == id) else { return refuse(404, "no such plugin") };
+    let m = &p.manifest;
+    if !p.enabled || !is_page(m) {
+        return refuse(404, "not a page plugin that's on");
+    }
+    let main = if m.main.is_empty() { "index.html" } else { m.main.as_str() };
+    let file = if file.is_empty() { main } else { file };
+    let lang: String = query.split('&').find_map(|kv| kv.strip_prefix("lang=")).unwrap_or("en").chars().filter(|c| c.is_ascii_lowercase()).take(5).collect();
+    let mut headers = vec![
+        ("Content-Security-Policy", page_csp(id)),
+        ("X-Content-Type-Options", "nosniff".to_string()),
+        ("Cache-Control", "no-store".to_string()),
+        ("Content-Type", content_type(file).to_string()),
+    ];
+    if file == PAGE_BOOTSTRAP {
+        return (200, headers, page_bootstrap(m, &lang).into_bytes());
+    }
+    if !valid_file(file) || !(file == main || m.files.iter().any(|f| f == file)) {
+        return refuse(404, "not one of the plugin's files");
+    }
+    let Ok(bytes) = std::fs::read(dir.join(id).join(file)) else { return refuse(404, "missing") };
+    if file == main {
+        headers.retain(|(k, _)| *k != "Content-Type");
+        headers.push(("Content-Type", "text/html; charset=utf-8".to_string()));
+        return (200, headers, with_bootstrap(&String::from_utf8_lossy(&bytes), id).into_bytes());
+    }
+    (200, headers, bytes)
+}
+
+/// The protocol handler: pawplugin://<id>/<file>, from ~/.paw/plugins.
+pub fn serve_page<B>(request: &tauri::http::Request<B>) -> tauri::http::Response<Vec<u8>> {
+    let (status, headers, body) = match plugins_dir() {
+        Ok(dir) => page_response(&dir, &request.uri().to_string()),
+        Err(e) => (500, vec![("Content-Type", "text/plain".to_string())], e.into_bytes()),
+    };
+    let mut r = tauri::http::Response::builder().status(status);
+    for (k, v) in headers {
+        r = r.header(k, v);
+    }
+    r.body(body).unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
 }
 
 #[cfg(test)]
@@ -647,6 +871,10 @@ mod tests {
                 assert!(m.unsupported, "{}: needs Paw {}, so it's listed as for a newer Paw", m.id, m.min_paw);
                 let own: Manifest = serde_json::from_slice(&std::fs::read(Path::new(src).join(&m.path).join("plugin.json")).unwrap()).unwrap();
                 assert_eq!((&own.version, &own.permissions, &own.min_paw), (&m.version, &m.permissions, &m.min_paw), "{}: index.json and plugin.json agree", m.id);
+                check(&own).unwrap_or_else(|e| panic!("{e}"));
+                for f in own.files.iter().chain([&own.main, &own.skill]).filter(|f| !f.is_empty()) {
+                    assert!(Path::new(src).join(&m.path).join(f).is_file(), "{}: {f} is there", m.id);
+                }
                 continue;
             }
             assert!(!m.unsupported, "{}: installable", m.id);
@@ -705,6 +933,54 @@ mod tests {
         write(&src.join("notes/plugin.json"), &manifest(good, "SKILL.md"));
         write(&src.join("notes/SKILL.md"), &"x".repeat(SKILL_LIMIT + 1));
         assert!(install_from(s, "notes", &home, &[]).await.unwrap_err().contains("longer than 4 KB"));
+    }
+
+    #[tokio::test]
+    async fn page_plugins_are_served_with_their_csp() {
+        let (src, home) = (tmp("page-src"), tmp("page-home"));
+        write(&src.join("index.json"), r#"{"version":1,"plugins":[{"id":"ed","name":"Ed","version":"1.0.0","permissions":["text"],"path":"ed"}]}"#);
+        write(
+            &src.join("ed/plugin.json"),
+            r#"{"id":"ed","name":"Ed","version":"1.0.0","kind":"page","permissions":["text"],"tab":{"name":"editor","label":"Editor","files":["text/*"]},"files":["index.html","ed.js"]}"#,
+        );
+        write(&src.join("ed/index.html"), "<!doctype html><html><head><title>x</title></head><body><script src=\"ed.js\"></script></body></html>");
+        write(&src.join("ed/ed.js"), "paw.tab('editor', {}, () => {});");
+        write(&src.join("ed/secret.txt"), "not listed");
+        let m = install_from(src.to_str().unwrap(), "ed", &home, &["text".to_string()]).await.unwrap();
+        assert_eq!((m.main.as_str(), m.tab.as_ref().unwrap().files[0].as_str()), ("index.html", "text/*"));
+
+        // Its page: the API's script first, then its own; the CSP on every answer.
+        let (status, headers, body) = page_response(&home, "pawplugin://ed/index.html?lang=de");
+        let html = String::from_utf8(body).unwrap();
+        assert_eq!(status, 200);
+        assert!(html.contains(r#"<head><script src="pawplugin://ed/__paw.js"></script><title>"#), "{html}");
+        let csp = &headers.iter().find(|(k, _)| *k == "Content-Security-Policy").unwrap().1;
+        assert!(csp.contains("connect-src 'none'") && csp.contains("script-src pawplugin://ed;") && csp.contains("default-src 'none'"), "{csp}");
+        assert_eq!(page_response(&home, "pawplugin://ed/").0, 200, "the page by default");
+        // The API: its settings, the bridge check, and the same code workers run.
+        let (_, _, boot) = page_response(&home, "pawplugin://ed/__paw.js?lang=de");
+        let boot = String::from_utf8(boot).unwrap();
+        assert!(boot.contains(r#""language":"de""#) && boot.contains("__pawBridge") && boot.contains("self.paw = Object.freeze"), "{}", &boot[..300]);
+        assert!(page_response(&home, "pawplugin://ed/ed.js").2.starts_with(b"paw.tab"));
+        // Not: a file it doesn't list, a path out of its folder, another plugin, one that's off.
+        for uri in ["pawplugin://ed/secret.txt", "pawplugin://ed/../ed/index.html", "pawplugin://ed/plugin.json", "pawplugin://nope/index.html", "https://ed/index.html"] {
+            assert_ne!(page_response(&home, uri).0, 200, "{uri}");
+        }
+        set_enabled_in(&home, "ed", false).unwrap();
+        assert_eq!(page_response(&home, "pawplugin://ed/index.html").0, 404);
+
+        // A page plugin says what kind of tab it is shown in, with a valid name and kinds of file.
+        for (bad, why) in [
+            (r#""kind":"page""#, "what kind of tab"),
+            (r#""kind":"page","tab":{"name":"Ed","label":"E"}"#, "needs a name"),
+            (r#""kind":"page","tab":{"name":"ed","label":"E","files":["text"]}"#, "isn't a kind of file"),
+            (r#""kind":"page","main":"ed.js","tab":{"name":"ed","label":"E"}"#, "an .html file"),
+            (r#""kind":"applet""#, "isn't a kind of plugin"),
+        ] {
+            write(&src.join("ed/plugin.json"), &format!(r#"{{"id":"ed","name":"Ed","version":"1.0.0","permissions":[],{bad}}}"#));
+            let e = install_from(src.to_str().unwrap(), "ed", &home, &[]).await.unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
     }
 
     #[test]

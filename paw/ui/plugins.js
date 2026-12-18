@@ -50,6 +50,9 @@ const PERMISSION_TEXT = {
   views: tx("draw on a plan's board, next to its graph"),
   tabs: tx("open tabs of its own and draw in them"),
   images: tx("open image files from your disk and images from the web"),
+  files: tx("list the files in your folders and open them in their apps"),
+  "files-write": tx("copy, move, rename and make files and folders, and move them to the Trash"),
+  text: tx("open the text files you give it and save your changes to them"),
 };
 
 // Runs first in every plugin's worker. `cfg` is filled in per plugin.
@@ -59,8 +62,9 @@ const PLUGIN_BOOTSTRAP = String.raw`
   const cfg = self.__pawConfig;
   delete self.__pawConfig;
   const can = (p) => cfg.permissions.includes(p);
-  if (!can("network")) {
-    // Best effort: the ways a worker reaches the network, gone.
+  if (!can("network") && !cfg.page) {
+    // Best effort: the ways a worker reaches the network, gone. (A page's
+    // CSP allows none at all.)
     for (const k of ["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "importScripts", "WebTransport"]) {
       for (const o of [self, Object.getPrototypeOf(self), self.WorkerGlobalScope?.prototype]) { try { if (o) delete o[k]; } catch {} }
       try { Object.defineProperty(self, k, { value: undefined, writable: false, configurable: false }); } catch {}
@@ -72,6 +76,8 @@ const PLUGIN_BOOTSTRAP = String.raw`
   const call = (m) => new Promise((resolve, reject) => { const req = ++seq; pending.set(req, { resolve, reject }); post({ ...m, req }); });
   const tabId = (t) => (t && typeof t === "object" ? t.id : t ?? null);
   self.onmessage = async (e) => {
+    // A page plugin hears only Paw's window, its parent.
+    if (cfg.page && e.source !== parent) return;
     const m = e.data;
     if (m.type === "reply") {
       const p = pending.get(m.req); pending.delete(m.req);
@@ -103,6 +109,16 @@ const PLUGIN_BOOTSTRAP = String.raw`
         // One of the plugin's tools (plugin.json's tools), answered by this tab:
         // handler(args) returns what Paw Agent gets (text, or JSON for an object).
         tool(name, fn) { tools.set(String(name), fn); },
+        // The text file Paw opened in this tab (needs "text"): read resolves to
+        // { path, name, text, modified, size, readonly }; save to { modified, size }
+        // and is refused if the file changed on disk since it was read ({ force: true }
+        // saves anyway). ctx.file is its path (null: none).
+        file: m.file ?? null,
+        readText() { return call({ type: "text-read", vid: m.vid }); },
+        saveText(text, opts) { return call({ type: "text-save", vid: m.vid, text: String(text ?? ""), force: !!(opts && opts.force) }); },
+        statText() { return call({ type: "text-stat", vid: m.vid }); },
+        // Unsaved changes: the tab shows it, and closing it asks first.
+        setUnsaved(on) { set({ unsaved: !!on }); },
         // Gone: Paw Agent asks a tab what it shows with the plugin's tools.
         setContext() {},
         // A folder view (paw.tab's folders): change the folder of the tab it
@@ -113,11 +129,14 @@ const PLUGIN_BOOTSTRAP = String.raw`
         task: m.task,
         select(step) { post({ type: "view-select", vid: m.vid, step: step == null ? null : String(step) }); },
       });
+      if ("file" in m) ctx.file = m.file ?? null;
       openViews.set(m.vid, { ctx, on, tools });
       try { if (handler) await handler(ctx); } catch (err) { console.error(err); }
     } else if (m.type === "tool-call") {
       // Paw Agent calls one of the plugin's tools (plugin.json's tools) in this tab.
-      const fn = openViews.get(m.vid)?.tools.get(m.name);
+      const v = openViews.get(m.vid);
+      if (!v) return; // another tab's
+      const fn = v.tools.get(m.name);
       try {
         if (!fn) throw new Error("this tab doesn't answer " + m.name + " (ctx.tool adds it)");
         const out = await fn(m.args ?? {});
@@ -128,6 +147,7 @@ const PLUGIN_BOOTSTRAP = String.raw`
       if (!v) return;
       if (m.event === "resize") Object.assign(v.ctx, m.data);
       if (m.event === "task") v.ctx.task = m.data;
+      if (m.event === "file") v.ctx.file = m.data?.path ?? null;
       for (const fn of v.on.get(m.event) || []) { try { fn(m.data); } catch (err) { console.error(err); } }
       if (m.event === "close") openViews.delete(m.vid);
     }
@@ -315,7 +335,7 @@ function loadPlugins() {
   pluginHost.loading = (async () => {
     let list = [];
     try { list = await invoke("plugins_installed", { withCode: true }); } catch { return; }
-    for (const p of list) if (p.enabled && p.code) startPlugin(p.manifest, p.code, p);
+    for (const p of list) if (p.enabled && p.code != null) startPlugin(p.manifest, p.code, p);
     renderPluginStatus();
   })().finally(() => {
     pluginHost.loading = null;
@@ -326,6 +346,7 @@ function loadPlugins() {
 }
 
 function startPlugin(m, code, installed = {}) {
+  if (m.kind === "page") return startPagePlugin(m, installed);
   const perms = new Set(m.permissions ?? []);
   const cfg = JSON.stringify({ id: m.id, version: m.version, permissions: [...perms], language: I18N.lang });
   // "ready" once its script has run: its commands are registered by then.
@@ -355,6 +376,135 @@ function startPlugin(m, code, installed = {}) {
   };
   pluginHost.plugins.set(m.id, entry);
 }
+
+// ---------- page plugins: a web page in a sandboxed frame per tab ----------
+// (docs/plugin-tools.md, "Two kinds of plugin".) Paw serves the page's files
+// from pawplugin://<id>/ with a strict CSP (plugins.rs › page_response); the
+// frame has sandbox="allow-scripts" only, so its origin is opaque. Its first
+// script is the same plugin API as a worker's, talking to Paw by postMessage;
+// Paw knows a page's messages by the frame they come from, never by origin.
+
+/** A page plugin: no worker; each of its tabs is a frame. Its tab kind comes
+ *  from its manifest (`tab`), so /open can use it before any tab is open. */
+function startPagePlugin(m, installed = {}) {
+  const id = m.id, t = m.tab ?? {};
+  const entry = { manifest: m, perms: new Set(m.permissions ?? []), page: true, error: null,
+    tools: installed.tools_allowed ? (m.tools ?? []) : [], skill: installed.tools_allowed ? installed.skill ?? "" : "",
+    // To all its frames (events it subscribed to); a tab's own messages go to its frame (portOf).
+    worker: { postMessage(msg) { for (const o of pluginHost.open.values()) if (o.pid === id && o.checked) o.port.postMessage(msg); }, terminate() {} } };
+  entry.ready = Promise.resolve();
+  entry.markReady = () => {};
+  if (pluginHost.pagesUnsafe) {
+    entry.error = pluginHost.pagesUnsafe;
+    entry.worker = null;
+  }
+  pluginHost.plugins.set(id, entry);
+  const files = (t.files ?? []).map(String).filter((f) => /^[a-z]+\/([a-z0-9.+-]+|\*)$/.test(f)).slice(0, 20);
+  pluginHost.tabViews.set(`${id}/${t.name}`, { id, name: String(t.name), label: String(t.label ?? t.name).slice(0, 32), placeholder: "", menu: t.menu !== false, files, folders: false, prompt: false, page: true });
+  pluginLog(id, "started (a page plugin)");
+}
+
+/** Where a message for one view goes: its frame (a page), else the plugin's worker. */
+const portOf = (entry, vid) => pluginHost.open.get(vid)?.port ?? entry?.worker;
+
+/** A page plugin tab's frame: made once, handed the tab when its page is ready. */
+function pageViewElement(S, key, v, entry) {
+  const el = div("tk-viewhost pt-page");
+  const frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.setAttribute("allow", "");
+  frame.title = pluginTabName(S);
+  frame.src = `pawplugin://${v.id}/?lang=${encodeURIComponent(I18N.lang)}`;
+  el.appendChild(frame);
+  const vid = pluginHost.seq++;
+  S.view = { key, el, vid, pid: v.id };
+  const port = { postMessage: (msg, transfer) => frame.contentWindow?.postMessage(msg, "*", transfer ?? []) };
+  const o = { S, key, el, pid: v.id, frame, port, page: true, checked: false, name: v.name };
+  pluginHost.open.set(vid, o);
+  setTimeout(() => {
+    if (S.view?.vid !== vid) return;
+    const size = () => { const r = el.getBoundingClientRect(); return { width: Math.max(1, Math.round(r.width)), height: Math.max(1, Math.round(r.height)), dpr: devicePixelRatio || 1 }; };
+    o.size = size;
+    o.ro = new ResizeObserver(() => o.checked && port.postMessage({ type: "view-event", vid, event: "resize", data: size() }));
+    o.ro.observe(el);
+    o.io = new IntersectionObserver((es) => o.checked && port.postMessage({ type: "view-event", vid, event: "visible", data: es.some((e) => e.isIntersecting) }));
+    o.io.observe(el);
+  }, 0);
+  return el;
+}
+
+/** The bridge check failed in a page (Tauri's objects visible there, or Paw's
+ *  window readable): no page plugin runs in this window. */
+function pagesUnsafe(o, bridge) {
+  const why = `the page's sandbox check failed (${JSON.stringify(bridge).slice(0, 300)}), so page plugins are off`;
+  pluginHost.pagesUnsafe = why;
+  console.error(`plugin ${o.pid}: ${why}`);
+  pluginLog(o.pid, why);
+  for (const [, x] of [...pluginHost.open]) if (x.page) closeBoardView(x.S);
+  for (const p of pluginHost.plugins.values()) if (p.page) { p.error = why; p.worker = null; }
+  for (const P of panes.values()) withPane(P, renderTaskView);
+}
+
+const TAURI_GLOBALS = ["__TAURI_INTERNALS__", "__TAURI__", "__TAURI_IPC__", "__TAURI_METADATA__", "__TAURI_INVOKE_KEY__", "isTauri", "ipc"];
+
+/** A message from a page plugin's frame. */
+async function pageMessage(vid, o, m) {
+  if (!m || typeof m !== "object" || typeof m.type !== "string") return;
+  const entry = pluginHost.plugins.get(o.pid);
+  if (!entry || !entry.worker) return;
+  if (m.type === "page-hello") {
+    // Only the first, from Paw's own first script in the page (the page's own scripts come after it).
+    if (o.checked || o.helloSeen) return;
+    o.helloSeen = true;
+    const b = m.bridge ?? {};
+    const bad = !Array.isArray(b.seen) || b.seen.some((k) => TAURI_GLOBALS.includes(k)) || b.window_readable || b.top_readable || b.origin !== "null";
+    if (bad) return pagesUnsafe(o, b);
+    o.checked = true;
+    return;
+  }
+  // Nothing counts before the page passed its check (its first script makes it).
+  if (!o.checked) return;
+  const S = o.S;
+  switch (m.type) {
+    case "ready":
+      if (o.opened || S.view?.vid !== vid) return;
+      o.opened = true;
+      return o.port.postMessage({ type: "view-open", kind: "tab", vid, name: o.name, tab: S.pawId, state: S.plugin?.state ?? null, file: S.plugin?.file ?? null,
+        ...(o.size ? o.size() : {}), theme: boardTheme() });
+    case "page-key": {
+      // A ⌘ key the page didn't use: as if pressed in Paw's window.
+      const k = { key: String(m.key ?? ""), code: String(m.code ?? ""), metaKey: !!m.meta, ctrlKey: !!m.ctrl, shiftKey: !!m.shift, altKey: !!m.alt, bubbles: true, cancelable: true };
+      if (!k.metaKey && !k.ctrlKey) return;
+      document.dispatchEvent(new KeyboardEvent("keydown", k));
+      return;
+    }
+    case "page-focus": {
+      if (S.plugin) {
+        S.plugin.usedAt = Date.now();
+        if (S.plugin.changedBy) { S.plugin.changedBy = null; inPane(S, () => renderPluginHead(S)); }
+      }
+      const P = paneOf(S);
+      if (P && focusedPane !== P) focusPane(P, false);
+      return;
+    }
+    // A page plugin's tab kind is its manifest's; no commands or board views.
+    case "tabview": case "view": case "command": return;
+  }
+  // The rest as a worker's, answered to this frame, about this tab only.
+  o.entry ??= Object.create(entry, { worker: { value: o.port } });
+  return pluginMessage(o.entry, "vid" in m ? { ...m, vid } : m);
+}
+
+window.addEventListener("message", (e) => {
+  if (!e.source) return;
+  for (const [vid, o] of pluginHost.open) {
+    if (o.frame && o.frame.contentWindow === e.source) {
+      pageMessage(vid, o, e.data).catch((err) => console.error(`plugin ${o.pid}:`, err));
+      return;
+    }
+  }
+});
 
 const pluginLog = (id, message) => invoke("plugin_log", { id, message }).catch(() => {});
 const reply = (entry, req, value, error) => entry.worker?.postMessage({ type: "reply", req, value, error });
@@ -476,6 +626,7 @@ async function pluginMessage(entry, m) {
       if ("status" in m) p.status = String(m.status).slice(0, 200);
       if ("placeholder" in m) { p.placeholder = String(m.placeholder).slice(0, 120); inPane(S, renderHeader); }
       if ("actions" in m) p.actions = (m.actions ?? []).slice(0, 12);
+      if ("unsaved" in m && !!m.unsaved !== !!p.unsaved) { p.unsaved = !!m.unsaved; refresh(S); }
       if ("cursor" in m) { const c = v.el.querySelector("canvas"); if (c) c.style.cursor = /^[a-z-]{0,20}$/.test(m.cursor) ? m.cursor : ""; }
       if ("status" in m || "actions" in m || "title" in m) inPane(S, () => renderPluginHead(S));
       return;
@@ -520,12 +671,7 @@ async function pluginMessage(entry, m) {
       const S = tabByPluginId(m.tab);
       try {
         const p = await invoke("open_probe", { source: String(m.path ?? ""), cwd: S?.cwd ?? null });
-        const viewer = p.kind === "image" ? pluginTabForFile(p.mime) : p.kind === "url" ? pluginTabForFile("image/*") : null;
-        if (viewer && S) await showInPlugin(S, viewer, { source: p.path, ...(p.mime ? { mime: p.mime } : {}) }, p.path.replace(/[?#].*$/, "").split("/").filter(Boolean).pop() || p.path);
-        else if (p.kind === "url") await invoke("open_url", { url: p.path });
-        else if (p.kind === "image") await invoke("open_image_externally", { source: p.path, cwd: null });
-        else if (p.kind === "text" && S) editInTerminal(S, p.path);
-        else await invoke("open_path", { path: p.path, cwd: null });
+        await openProbed(S, p);
         reply(entry, m.req, p.kind);
       } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
       return;
@@ -555,6 +701,26 @@ async function pluginMessage(entry, m) {
       if (!call) return reply(entry, m.req, null, `Unknown file operation “${m.op}”`);
       try { reply(entry, m.req, await call()); } catch (e) { reply(entry, m.req, null, String(e)); }
       return;
+    }
+    case "text-read": case "text-save": case "text-stat": {
+      if (!need("text")) return;
+      const S = pluginHost.open.get(m.vid)?.S;
+      if (!S?.plugin || S.view?.pid !== id) return reply(entry, m.req, null, "No such tab");
+      // Only the file Paw opened in this tab (/open, the File Browser), never one the plugin names.
+      const path = S.plugin.file;
+      if (!path) return reply(entry, m.req, null, tx("This tab has no file open."));
+      try {
+        if (m.type === "text-stat") return reply(entry, m.req, await invoke("text_stat", { path }));
+        if (m.type === "text-read") {
+          const t = await invoke("text_read", { path });
+          S.plugin.stamp = { modified: t.modified, size: t.size };
+          return reply(entry, m.req, t);
+        }
+        const was = m.force ? {} : S.plugin.stamp ?? {};
+        const r = await invoke("text_save", { path, text: String(m.text ?? ""), modified: was.modified ?? null, size: was.size ?? null });
+        S.plugin.stamp = r;
+        return reply(entry, m.req, r);
+      } catch (e) { return reply(entry, m.req, null, String(e?.message ?? e)); }
     }
     case "files-info": {
       if (!need("files")) return;
@@ -724,7 +890,11 @@ function boardTheme() {
   const cs = getComputedStyle($("task-view") ?? document.body);
   const v = (n, d) => cs.getPropertyValue(n).trim() || d;
   return { fg: v("--t-fg", "#e4e4e7"), bg: v("--t-bg-solid", "#101014"), accent: v("--t-accent", "#7dcfff"), dim: v("--t-dim", "#8b8f98"),
-    dark: matchMedia("(prefers-color-scheme: dark)").matches };
+    dark: matchMedia("(prefers-color-scheme: dark)").matches,
+    // For pages (text and editors): the terminal's font and colors.
+    mono: v("--mono", "ui-monospace, monospace"), size: fontSize(), selection: v("--t-selection", "rgba(125,207,255,.3)"),
+    border: v("--t-border", "rgba(127,127,127,.2)"), green: v("--t-green", "#9ece6a"), red: v("--t-red", "#f7768e"),
+    yellow: v("--t-yellow", "#e0af68"), purple: v("--t-purple", "#bb9af7"), strong: v("--t-strong", "#ffffff") };
 }
 
 /** The element showing the tab's plugin view (made, and handed to the plugin, once). */
@@ -738,6 +908,7 @@ function pluginViewElement(S, key, kind) {
   const v = (kind === "tab" ? pluginHost.tabViews : pluginHost.views).get(key);
   const entry = v && pluginHost.plugins.get(v.id);
   if (!entry?.worker) return null;
+  if (entry.page) return pageViewElement(S, key, v, entry);
   const el = div("tk-viewhost");
   const canvas = document.createElement("canvas");
   el.appendChild(canvas);
@@ -860,7 +1031,7 @@ function closeBoardView(S) {
   o?.io?.disconnect();
   pluginHost.open.delete(v.vid);
   const entry = pluginHost.plugins.get(v.pid);
-  entry?.worker?.postMessage({ type: "view-event", vid: v.vid, event: "close", data: null });
+  (o?.port ?? entry?.worker)?.postMessage({ type: "view-event", vid: v.vid, event: "close", data: null });
   v.el.remove();
 }
 
@@ -905,12 +1076,12 @@ function pluginTabPlaceholder(S) {
 }
 
 /** Open a plugin's tab (or a pane with it beside the focused one: split "right" or "down"). */
-async function openPluginTab(key, { state = null, title = "", split = null, background = false, follows = null } = {}) {
+async function openPluginTab(key, { state = null, title = "", split = null, background = false, follows = null, file = null } = {}) {
   const from = focusedS();
   // A folder view shows the folder of the tab it's opened from (or of the
   // tab that one shows).
   if (!follows && pluginHost.tabViews.get(key)?.folders) follows = from?.plugin ? from.plugin.follows ?? null : from?.pawId ?? null;
-  const opts = { plugin: { key, state: state ?? null, title, ...(follows ? { follows } : {}) }, cwd: from?.cwd, background: background && !split };
+  const opts = { plugin: { key, state: state ?? null, title, ...(follows ? { follows } : {}), ...(file ? { file } : {}) }, cwd: from?.cwd, background: background && !split };
   if (split && focusedPane) return splitPane(split === "down" ? "column" : "row", () => newSession(from?.agent.id, opts));
   return newSession(from?.agent.id, opts);
 }
@@ -922,6 +1093,43 @@ function pluginTabForFile(mime) {
     if (v.files.some((f) => f === mime || (f.endsWith("/*") && String(mime).startsWith(f.slice(0, -1))))) return { key, ...v };
   }
   return null;
+}
+
+// ---------- opening a file: /open and plugins' paw.files.open ----------
+
+/** What open_probe found, opened: an image in the plugin tab that shows
+ *  images, a text file in the one that edits text (else the terminal's
+ *  editor), anything else in its app. */
+async function openProbed(S, p) {
+  const name = p.path.replace(/[?#].*$/, "").split("/").filter(Boolean).pop() || p.path;
+  const viewer = p.kind === "image" ? pluginTabForFile(p.mime) : p.kind === "url" ? pluginTabForFile("image/*") : null;
+  if (viewer && S) return showInPlugin(S, viewer, { source: p.path, ...(p.mime ? { mime: p.mime } : {}) }, name);
+  if (p.kind === "url") return invoke("open_url", { url: p.path });
+  if (p.kind === "image") return invoke("open_image_externally", { source: p.path, cwd: null });
+  if (p.kind === "text" && S) return (await openTextFile(S, p.path)) || editInTerminal(S, p.path);
+  return invoke("open_path", { path: p.path, cwd: null });
+}
+
+/** A text file in the plugin tab that edits text (its files: text/*): the tab
+ *  showing it already, else a new one, beside the editor tabs on screen (or in
+ *  a new pane on the right). False when no such plugin is on. */
+async function openTextFile(S, path) {
+  const v = pluginTabForFile("text/plain");
+  if (!v) return false;
+  const shown = [...sessions.values()].find((T) => T.plugin?.key === v.key && T.plugin.file === path);
+  const name = path.split("/").filter(Boolean).pop() || path;
+  if (shown) {
+    if (paneOf(shown)) { focusPane(paneOf(shown)); select(shown.sid); } else await splitPane("row", () => select(shown.sid));
+    return true;
+  }
+  const P = [...panes.values()].find((P) => sessions.get(P.sid)?.plugin?.key === v.key);
+  if (P) {
+    focusPane(P, false);
+    await openPluginTab(v.key, { title: name, file: path });
+  } else {
+    await openPluginTab(v.key, { title: name, file: path, split: "right" });
+  }
+  return true;
 }
 
 // ---------- folder views: a tab's folder, as files ----------
@@ -1068,7 +1276,7 @@ function pluginToolCall(c) {
     answer(false, "it didn't answer in time");
   }, 20000);
   pluginHost.toolCalls.set(call, { T, spec, answer, timer, agent: S.agent?.name || "Paw Agent" });
-  entry.worker.postMessage({ type: "tool-call", vid: T.view.vid, call, name, args: c.args && typeof c.args === "object" ? c.args : {} });
+  portOf(entry, T.view.vid).postMessage({ type: "tool-call", vid: T.view.vid, call, name, args: c.args && typeof c.args === "object" ? c.args : {} });
 }
 
 /** A plugin tab in its pane: the head, and the plugin's canvas under it. */
@@ -1117,7 +1325,9 @@ function renderPluginHead(S) {
 function pluginTabSend(S, event, data) {
   const entry = S?.view && pluginHost.plugins.get(S.view.pid);
   if (!entry?.worker) return false;
-  entry.worker.postMessage({ type: "view-event", vid: S.view.vid, event, data });
+  const o = pluginHost.open.get(S.view.vid);
+  if (o?.page && !o.opened) return false; // its page isn't ready yet
+  portOf(entry, S.view.vid).postMessage({ type: "view-event", vid: S.view.vid, event, data });
   return true;
 }
 
@@ -1142,7 +1352,7 @@ function pluginTabDragOver(S, pos) {
 
 /** A drop's position (see dropXY in app.js) on the tab's canvas. */
 function pluginDropPoint(S, pos) {
-  const c = S.view?.el?.querySelector("canvas"), at = dropXY(pos);
+  const c = S.view?.el?.querySelector("canvas, iframe"), at = dropXY(pos);
   if (!c || !at) return {};
   const r = c.getBoundingClientRect();
   return { x: at.x - r.left, y: at.y - r.top };
@@ -1263,7 +1473,7 @@ async function restorePluginTab(t) {
     sid: nextSid++, pawId: t.id ?? newPawId(), createdAt: Date.now(), agent: structuredClone(agent), mode: sessionMode(agent), cwd,
     model: t.model ?? "", approval: defaultApproval(agent), proc: null, info: null, lines: [], busy: false,
     history: t.history ?? [], histIdx: (t.history ?? []).length, draft: "", unread: 0, shell: null, shellBusy: false, inputMode: "agent",
-    plugin: { key: t.plugin.key, state: t.plugin.state ?? null, title: String(t.plugin.title ?? ""), ...(typeof t.plugin.follows === "string" ? { follows: t.plugin.follows } : {}) },
+    plugin: { key: t.plugin.key, state: t.plugin.state ?? null, title: String(t.plugin.title ?? ""), ...(typeof t.plugin.follows === "string" ? { follows: t.plugin.follows } : {}), ...(typeof t.plugin.file === "string" && t.plugin.file.startsWith("/") ? { file: t.plugin.file } : {}) },
     ...(t.title ? { title: t.title } : {}),
   };
   if (t.group) S.group = t.group;

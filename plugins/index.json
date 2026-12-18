@@ -77,6 +77,20 @@
         "files-write"
       ],
       "path": "file-browser"
+    },
+    {
+      "id": "editor",
+      "name": "Editor",
+      "version": "1.0.0",
+      "description": "Text files in a tab beside your agent: /open notes.md, or a text file from the File Browser. Syntax highlighting for 30 languages, find and replace, multiple cursors, folding; ⌘S saves. A file changed on disk reloads by itself while nothing is unsaved. Paw Agent beside it can see the file, your cursor and what you selected. Built on CodeMirror 6.",
+      "author": "Erhan Bağdemir",
+      "license": "MIT",
+      "homepage": "https://github.com/reevik/Paw/tree/main/plugins/editor",
+      "min_paw": "1.6.0",
+      "permissions": [
+        "text"
+      ],
+      "path": "editor"
     }
   ]
 }

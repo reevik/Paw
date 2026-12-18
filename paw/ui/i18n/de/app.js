@@ -602,7 +602,10 @@ I18N.add("de", {
   "Click to open it in your image app": "Klicken, um es in deiner Bilder-App zu öffnen",
   "Copy to the clipboard": "In die Zwischenablage kopieren",
   "Run it in this tab": "In diesem Tab ausführen",
-  "an image: shown on the right with the File Browser plugin, else a preview here; a folder: its files on the right with the plugin, else your file manager (nothing given: this tab's folder); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app": "ein Bild: rechts im Plugin Dateibrowser, sonst eine Vorschau hier; ein Ordner: seine Dateien rechts im Plugin, sonst dein Dateimanager (ohne Angabe: der Ordner dieses Tabs); eine Textdatei: dein Editor ($VISUAL, $EDITOR oder vi); alles andere öffnet sich in seiner App",
-  "/open shows this tab's folder and takes no path: cd to the folder first, or open a file from the File Browser.": "/open zeigt den Ordner dieses Tabs und nimmt keinen Pfad: wechsle zuerst mit cd in den Ordner oder öffne eine Datei im Dateibrowser.",
-  "show this tab's folder in the File Browser, beside it": "den Ordner dieses Tabs daneben im Dateibrowser zeigen",
+  "a text file: in the Editor plugin beside this tab (without it: your editor, $VISUAL, $EDITOR or vi); an image: in the Image tab; anything else in its app. Nothing given: this tab's folder in the File Browser": "eine Textdatei: im Editor-Plugin neben diesem Tab (ohne es: dein Editor, $VISUAL, $EDITOR oder vi); ein Bild: im Bild-Tab; alles andere in seiner App. Ohne Angabe: der Ordner dieses Tabs im Dateibrowser",
+  "{path} is a folder: cd there, then /open shows it.": "{path} ist ein Ordner: wechsle mit cd dorthin, dann zeigt /open ihn.",
+  "a file beside this tab (a text file in the editor); nothing: this tab's folder in the File Browser": "eine Datei neben diesem Tab (eine Textdatei im Editor); ohne Angabe: der Ordner dieses Tabs im Dateibrowser",
+  "{name} has unsaved changes. Close it and lose them?": "{name} hat ungesicherte Änderungen. Schließen und sie verwerfen?",
+  "Close without saving": "Ohne Sichern schließen",
+  "Unsaved changes": "Ungesicherte Änderungen",
 });

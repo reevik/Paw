@@ -111,4 +111,6 @@ I18N.add("tr", {
   "{key}-click to open it beside this tab, in a split": "Bu sekmenin yanında, bölünmüş görünümde açmak için {key}-tıklayın",
   "The tab whose folder this shows is closed.": "Klasörü burada gösterilen sekme kapalı.",
   "A command is still running in {tab}.": "{tab} içinde hâlâ bir komut çalışıyor.",
+  "open the text files you give it and save your changes to them": "ona verdiğiniz metin dosyalarını açmak ve değişikliklerinizi bunlara kaydetmek",
+  "This tab has no file open.": "Bu sekmede açık dosya yok.",
 });

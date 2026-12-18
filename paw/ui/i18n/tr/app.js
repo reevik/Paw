@@ -602,7 +602,10 @@ I18N.add("tr", {
   "Click to open it in your image app": "Görsel uygulamanızda açmak için tıklayın",
   "Copy to the clipboard": "Panoya kopyala",
   "Run it in this tab": "Bu sekmede çalıştır",
-  "an image: shown on the right with the File Browser plugin, else a preview here; a folder: its files on the right with the plugin, else your file manager (nothing given: this tab's folder); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app": "bir görsel: Dosya Tarayıcı eklentisiyle sağda, yoksa burada bir önizleme; bir klasör: eklentiyle dosyaları sağda, yoksa dosya yöneticiniz (bir şey verilmezse: bu sekmenin klasörü); bir metin dosyası: düzenleyiciniz ($VISUAL, $EDITOR veya vi); diğer her şey kendi uygulamasında açılır",
-  "/open shows this tab's folder and takes no path: cd to the folder first, or open a file from the File Browser.": "/open bu sekmenin klasörünü gösterir ve yol almaz: önce cd ile klasöre geçin ya da dosyayı Dosya Tarayıcısı'ndan açın.",
-  "show this tab's folder in the File Browser, beside it": "bu sekmenin klasörünü yanında, Dosya Tarayıcısı'nda göster",
+  "a text file: in the Editor plugin beside this tab (without it: your editor, $VISUAL, $EDITOR or vi); an image: in the Image tab; anything else in its app. Nothing given: this tab's folder in the File Browser": "bir metin dosyası: bu sekmenin yanında Editör eklentisinde (o yoksa: düzenleyiciniz, $VISUAL, $EDITOR ya da vi); bir görsel: Görsel sekmesinde; geri kalan her şey kendi uygulamasında. Bir şey verilmezse: bu sekmenin klasörü Dosya Tarayıcısı'nda",
+  "{path} is a folder: cd there, then /open shows it.": "{path} bir klasör: cd ile oraya geçin, sonra /open onu gösterir.",
+  "a file beside this tab (a text file in the editor); nothing: this tab's folder in the File Browser": "bu sekmenin yanında bir dosya (metin dosyası editörde); bir şey verilmezse: bu sekmenin klasörü Dosya Tarayıcısı'nda",
+  "{name} has unsaved changes. Close it and lose them?": "{name} içinde kaydedilmemiş değişiklikler var. Kapatıp bunları kaybetmek istiyor musunuz?",
+  "Close without saving": "Kaydetmeden kapat",
+  "Unsaved changes": "Kaydedilmemiş değişiklikler",
 });

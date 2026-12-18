@@ -581,6 +581,10 @@ fn main() {
     let daemon_mode = std::env::args().any(|a| a == "--daemon");
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // Page plugins' files, for their tabs' sandboxed frames (plugins.rs › page_response).
+        .register_asynchronous_uri_scheme_protocol(plugins::PAGE_SCHEME, |_ctx, request, responder| {
+            std::thread::spawn(move || responder.respond(plugins::serve_page(&request)));
+        })
         .manage(AgentManager::default())
         .manage(Registry::default())
         .manage(ShellManager::default())
@@ -719,6 +723,9 @@ fn main() {
             plugins::plugins_installed,
             plugins::plugin_install,
             plugins::plugin_preview,
+            files::text_read,
+            files::text_save,
+            files::text_stat,
             plugins::plugin_set_enabled,
             plugins::plugin_remove,
             plugins::plugin_storage_get,

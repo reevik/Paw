@@ -45,7 +45,7 @@ at install. This is safe, but:
 
 ## Two kinds of plugin
 
-| | Worker plugin (today) | Page plugin (new) |
+| | Worker plugin | Page plugin (Paw 1.6.0) |
 |---|---|---|
 | Runs in | a web worker | a sandboxed iframe in the plugin's tab |
 | Shows | pixels on an `OffscreenCanvas` | real HTML: text, fields, an editor |
@@ -54,19 +54,35 @@ at install. This is safe, but:
 | Good for | commands, status bar, events, visualizations, the File Browser | editors, forms, rendered documents, anything using web libraries |
 
 Workers stay the default. A plugin asks for a page with `"kind": "page"` in its
-manifest; the install dialog says that it brings its own page.
+manifest; the install dialog says that it brings its own page. The Editor
+(`plugins/editor`, CodeMirror 6) is the first one.
 
 ### The page sandbox
 
 - `sandbox="allow-scripts"` and nothing else: an opaque origin, no same-origin
   access, no forms, popups, downloads or navigating away.
-- The page is served by Paw from the plugin's own files, with a strict CSP:
-  no network (`connect-src 'none'`), images only from `blob:` and `data:`,
-  scripts and styles only from the plugin itself.
-- **It must not reach Tauri's bridge.** Tauri checks where a bridge call comes
-  from, and an opaque origin shouldn't pass. This isn't taken on trust: a test
-  in Paw's suite opens a page plugin and checks that calls to the backend from
-  inside it fail. Page plugins don't ship until it passes.
+- The page is served by Paw from the plugin's own files at
+  `pawplugin://<id>/` (a custom scheme; the window's CSP allows only it in
+  frames), with a strict CSP of its own: no network (`connect-src 'none'`),
+  scripts only from the plugin's files (no inline scripts), styles, images,
+  fonts and media from its files, `data:` and `blob:`, no frames, workers,
+  objects or forms. Paw serves only files its manifest lists, and only for
+  enabled page plugins (`plugins.rs › page_response`).
+- **It must not reach Tauri's bridge.** Every bridge call carries a key that
+  Tauri injects into the main frame only (on macOS and Linux; on Windows it
+  goes into every frame, so page plugins must stay off there if Paw ever runs
+  on Windows). WebKit's message handler is still reachable from a frame, but a
+  call without the key is refused (`__TAURI_INVOKE_KEY__ expected … but
+  received …` in Paw's stderr) before any command runs.
+- Paw's first script in the page (`__paw.js`, the same API as a worker's)
+  checks this every time: if the page sees any of Tauri's objects, can read
+  Paw's window, or doesn't have the opaque origin, Paw turns page plugins off
+  for the session and says why in the log.
+- Checked by hand on Paw 1.6.0 (macOS) with a probe page: origin `"null"`, no
+  Tauri objects, Paw's window unreadable, inline scripts, `fetch` (localhost,
+  `ipc://`, another plugin's `pawplugin://`), remote images and navigating
+  the top window all blocked, and a well-formed bridge call with a made-up
+  key refused, with nothing written.
 - Paw identifies a page's messages by the frame they come from
   (`event.source`), never by their origin, since every sandboxed frame has the
   origin `"null"`. Every message is checked like a worker's.
@@ -320,7 +336,8 @@ Paw notes in each installed plugin's `plugin.json` where it came from.
    tools (`shown`, `select`).
 2. **Passive plugins**: actions as proposals; gesture and confirmation rules;
    the File Browser moves to them.
-3. **Page plugins**: the sandboxed iframe, Paw serving its files with the CSP,
-   the bridge test, the install dialog.
+3. **Page plugins** (done, Paw 1.6.0): the sandboxed iframe, Paw serving its
+   files with the CSP, the bridge check, the install dialog, the `text`
+   permission. The Editor is the first page plugin.
 Each step is a Paw release with its own `min_paw`, so an older Paw marks plugins
 that need a newer one as unsupported, as it does today.

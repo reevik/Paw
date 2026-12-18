@@ -111,4 +111,6 @@ I18N.add("de", {
   "{key}-click to open it beside this tab, in a split": "{key}-Klick öffnet es neben diesem Tab, geteilt",
   "The tab whose folder this shows is closed.": "Der Tab, dessen Ordner hier gezeigt wird, ist geschlossen.",
   "A command is still running in {tab}.": "In {tab} läuft noch ein Befehl.",
+  "open the text files you give it and save your changes to them": "die Textdateien öffnen, die du ihm gibst, und deine Änderungen daran sichern",
+  "This tab has no file open.": "In diesem Tab ist keine Datei geöffnet.",
 });

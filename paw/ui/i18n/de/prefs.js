@@ -382,4 +382,6 @@ I18N.add("de", {
   "v{version} needs Paw {paw} or newer": "v{version} braucht Paw {paw} oder neuer",
   "v{version} needs a newer Paw": "v{version} braucht ein neueres Paw",
   "Needs a newer Paw": "Braucht ein neueres Paw",
+  "open the text files you give it and save your changes to them": "die Textdateien öffnen, die du ihm gibst, und deine Änderungen daran sichern",
+  "It shows a web page of its own in its tabs, in a sandbox: no network, and nothing of Paw's beyond what's listed.": "Es zeigt in seinen Tabs eine eigene Webseite, in einer Sandbox: kein Netzwerk und nichts von Paw außer dem Aufgeführten.",
 });

@@ -125,8 +125,9 @@ and Paw refuses anything else.
 | `views` | draw on a plan's board, next to its graph (the view sees that plan) |
 | `tabs` | open tabs of its own (or panes beside a tab, in a split) and draw in them; it hears what's typed in them and the files dropped on them |
 | `images` | open image files from disk and images from the web (Paw reads them and hands over only images) |
-| `files` | list what's in a folder (names, sizes, dates; not the files' contents), see a file's details (Get Info), show it in Finder, put paths on the clipboard, and open a file: text in the terminal's editor, an image in an image tab, anything else in its app |
+| `files` | list what's in a folder (names, sizes, dates; not the files' contents), see a file's details (Get Info), show it in Finder, put paths on the clipboard, and open a file: text in the Editor plugin (else the terminal's editor), an image in an image tab, anything else in its app |
 | `files-write` | copy, move, rename and make files and folders, and move them to the Trash (never overwriting anything or deleting outright) |
+| `text` | read and save the text file Paw opened in its tab (`/open notes.md`, or a text file from the File Browser), and nothing else (Paw 1.6.0) |
 
 A catalog entry asking for a permission the Paw reading it doesn't know is
 listed as needing a newer Paw too, even without `min_paw`. Paw 1.2.1 and older can't read such a catalog at
@@ -307,6 +308,48 @@ A tab is `{ id, title, agent, model, cwd, active, view }` (`view`: the kind of
 plugin tab it is, `"plugin-id/name"`, or null); pass it (or its `id`) to
 `print`, `prompt`, `run`, `images` and `files`. Commands can't reuse Paw's own names (`/help`,
 `/plan`, …) or another plugin's.
+
+## Page plugins
+
+From Paw 1.6.0 a plugin can bring a web page instead of a worker: real HTML,
+text fields, an editor, any web library bundled with it. It's shown in a
+sandboxed frame in its tab, served by Paw from the plugin's own files with a
+strict CSP (no network, no inline scripts, nothing from outside its folder).
+The design and the sandbox are in `docs/plugin-tools.md`.
+
+```json
+{
+  "id": "editor", "name": "Editor", "version": "1.0.0", "min_paw": "1.6.0",
+  "kind": "page",
+  "main": "index.html",
+  "permissions": ["text"],
+  "tab": { "name": "editor", "label": "Editor", "files": ["text/*"], "menu": false },
+  "files": ["index.html", "editor.js"]
+}
+```
+
+- `tab` is its one kind of tab (a page plugin doesn't call `paw.tab` to add
+  one, it answers it: `paw.tab("editor", {}, (ctx) => …)`). `files`: the kinds
+  of file it opens; a plugin with `text/*` is where `/open notes.md` and the
+  File Browser send text files. `menu: false` keeps it out of the new-tab menu.
+- Paw puts its API (`__paw.js`, the same `paw` object a worker has) first in
+  the page's `<head>`. Every file the page loads must be in `files`.
+- The tab's `ctx` is a worker tab's (no canvas: the page is the tab), plus,
+  with `text`: `ctx.file` (the file's path, or null), `ctx.readText()` →
+  `{ path, name, text, modified, size, readonly }`, `ctx.saveText(text,
+  { force })` → `{ modified, size }` (refused if the file changed on disk
+  since it was read, unless `force`), `ctx.statText()` → `{ modified, size }`,
+  and `ctx.setUnsaved(on)`: the tab shows a dot, and closing it asks first.
+  UTF-8 text up to 10 MB; saving writes a new file and moves it over the old
+  one (through a link, to the file it points to).
+- `ctx.theme` has Paw's colors plus the terminal's font (`mono`, `size`).
+- ⌘/Ctrl keys the page doesn't use (⌘T, ⌘W, ⌘1…) go to Paw.
+- A page plugin can't add commands, a status bar text or board views: those
+  are a worker's.
+
+The Editor (`editor/`) is built from `editor/src` (CodeMirror 6, bundled
+with esbuild): `npm install && npm run build` writes `editor.js` and
+`LICENSES.txt`.
 
 ## Trying a plugin while writing it
 

@@ -402,9 +402,146 @@ pub async fn files_info(path: String) -> Result<Info, String> {
     blocking(move || info(&path)).await
 }
 
+// ---------------------------------------------------------------------------
+// Text files, for a plugin tab that edits one (the "text" permission): the
+// window only lets a tab read and save the file Paw opened in it.
+// ---------------------------------------------------------------------------
+
+/// Largest text file a plugin may open.
+const TEXT_LIMIT: u64 = 10 * 1024 * 1024;
+
+#[derive(Serialize, Debug)]
+pub struct Text {
+    pub path: String,
+    pub name: String,
+    pub text: String,
+    /// When it was last changed (ms) and its size: a save checks they're unchanged.
+    pub modified: u64,
+    pub size: u64,
+    pub readonly: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Stamp {
+    pub modified: u64,
+    pub size: u64,
+}
+
+fn stamp(p: &Path) -> Result<Stamp, String> {
+    let meta = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(Stamp { modified: ms(meta.modified()), size: meta.len() })
+}
+
+/// A text file: UTF-8 (a byte order mark is dropped), up to 10 MB.
+pub fn read_text(path: &str) -> Result<Text, String> {
+    let p = path_of(path)?;
+    let meta = std::fs::metadata(&p).map_err(|_| format!("{} isn't there", p.display()))?;
+    if meta.is_dir() {
+        return Err(format!("{} is a folder", p.display()));
+    }
+    if meta.len() > TEXT_LIMIT {
+        return Err(format!("{} is bigger than {} MB", p.display(), TEXT_LIMIT / 1024 / 1024));
+    }
+    let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&bytes);
+    if bytes.contains(&0) {
+        return Err(format!("{} isn't a text file", p.display()));
+    }
+    let text = String::from_utf8(bytes.to_vec()).map_err(|_| format!("{} isn't UTF-8 text", p.display()))?;
+    Ok(Text {
+        name: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: p.display().to_string(),
+        text,
+        modified: ms(meta.modified()),
+        size: meta.len(),
+        readonly: meta.permissions().readonly(),
+    })
+}
+
+/// Save a text file in place: written next to it and moved over it (so a
+/// crash leaves the old one whole), keeping its permissions; through a link,
+/// the file it points to. `expected`: what reading it said; refused if it
+/// changed since (someone else saved it), unless there's none.
+pub fn save_text(path: &str, text: &str, expected: Option<(u64, u64)>) -> Result<Stamp, String> {
+    let p = path_of(path)?;
+    let target = std::fs::canonicalize(&p).unwrap_or(p.clone());
+    if let (Some((modified, size)), Ok(now)) = (expected, stamp(&target)) {
+        if now.modified != modified || now.size != size {
+            return Err(format!("{} changed on disk since it was opened", p.display()));
+        }
+    }
+    let dir = target.parent().ok_or("No folder")?;
+    let name = target.file_name().ok_or("No file name")?.to_string_lossy().into_owned();
+    let tmp = dir.join(format!(".{name}.paw-{}", std::process::id()));
+    let result = (|| {
+        std::fs::write(&tmp, text.as_bytes())?;
+        if let Ok(meta) = std::fs::metadata(&target) {
+            std::fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        std::fs::rename(&tmp, &target)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{} couldn't be saved: {e}", p.display()));
+    }
+    stamp(&target)
+}
+
+#[tauri::command]
+pub async fn text_read(path: String) -> Result<Text, String> {
+    blocking(move || read_text(&path)).await
+}
+
+#[tauri::command]
+pub async fn text_save(path: String, text: String, modified: Option<u64>, size: Option<u64>) -> Result<Stamp, String> {
+    blocking(move || save_text(&path, &text, modified.zip(size))).await
+}
+
+#[tauri::command]
+pub async fn text_stat(path: String) -> Result<Stamp, String> {
+    blocking(move || path_of(&path).and_then(|p| stamp(&p))).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_files_are_read_and_saved_in_place() {
+        let d = tmp("text");
+        let f = d.join("notes.md");
+        std::fs::write(&f, "\u{FEFF}# Hi\r\nthere").unwrap();
+        let t = read_text(f.to_str().unwrap()).unwrap();
+        assert_eq!((t.name.as_str(), t.text.as_str()), ("notes.md", "# Hi\r\nthere"), "the BOM goes, line endings stay");
+        // Saved: what reading it said still holds.
+        let s = save_text(f.to_str().unwrap(), "# Hi\nyou", Some((t.modified, t.size))).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "# Hi\nyou");
+        assert_eq!(s.size, 8);
+        // Changed by someone else since: refused, unless saved anyway.
+        std::fs::write(&f, "theirs!").unwrap();
+        let e = save_text(f.to_str().unwrap(), "mine", Some((s.modified, s.size))).unwrap_err();
+        assert!(e.contains("changed on disk"), "{e}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "theirs!");
+        save_text(f.to_str().unwrap(), "mine", None).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "mine");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "nothing left beside it");
+        // Through a link: the file it points to, the link stays.
+        #[cfg(unix)]
+        {
+            let l = d.join("link.md");
+            std::os::unix::fs::symlink(&f, &l).unwrap();
+            save_text(l.to_str().unwrap(), "via link", None).unwrap();
+            assert!(l.symlink_metadata().unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), "via link");
+        }
+        // Not text, or not a file.
+        std::fs::write(d.join("bin"), [0u8, 1, 2]).unwrap();
+        assert!(read_text(d.join("bin").to_str().unwrap()).unwrap_err().contains("isn't a text file"));
+        std::fs::write(d.join("latin1"), [0x63, 0x61, 0x66, 0xE9]).unwrap();
+        assert!(read_text(d.join("latin1").to_str().unwrap()).unwrap_err().contains("UTF-8"));
+        assert!(read_text(d.to_str().unwrap()).unwrap_err().contains("folder"));
+        assert!(read_text("relative.txt").is_err());
+    }
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("paw-files-{tag}-{}", std::process::id()));

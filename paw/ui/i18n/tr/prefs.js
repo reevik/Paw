@@ -382,4 +382,6 @@ I18N.add("tr", {
   "v{version} needs Paw {paw} or newer": "v{version} Paw {paw} veya daha yenisini gerektirir",
   "v{version} needs a newer Paw": "v{version} daha yeni bir Paw gerektirir",
   "Needs a newer Paw": "Daha yeni bir Paw gerekir",
+  "open the text files you give it and save your changes to them": "ona verdiğiniz metin dosyalarını açmak ve değişikliklerinizi bunlara kaydetmek",
+  "It shows a web page of its own in its tabs, in a sandbox: no network, and nothing of Paw's beyond what's listed.": "Sekmelerinde kendi web sayfasını gösterir, bir korumalı alanda: ağ erişimi yok ve Paw'dan listelenenler dışında hiçbir şeye erişemez.",
 });

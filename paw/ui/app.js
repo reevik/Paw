@@ -747,6 +747,7 @@ async function closeSession(sid) {
   const S = sessions.get(sid);
   if (!S) return;
   if (isBusy(S) && !await askSure(tx("{name} is still working. Close the tab and stop it?", { name: S.agent.name }), { S, yes: tx("Close and stop") })) return;
+  if (S.plugin?.unsaved && !await askSure(tx("{name} has unsaved changes. Close it and lose them?", { name: tabLabel(S) }), { S, yes: tx("Close without saving") })) return;
   if (S.task?.state === "running" && !await askSure(tx("This plan is running. Close it and stop its steps? Their tabs stay open."), { S, yes: tx("Close and stop") })) return;
   if (!sessions.has(sid)) return;
   if (sureIn(S)) answerSure(sureIn(S), false);
@@ -1054,7 +1055,7 @@ function helpHtml(S) {
     row("/clear", tx("clear the screen ({key})", { key: kl("clear") })),
     row("/session", tx("open this tab's folder: its conversation, files, scripts and command log")),
     row("/plugins", tx("the plugins installed and their commands (Settings › Plugins adds more)")),
-    row("/open [file | folder | URL]", tx("an image: shown on the right with the File Browser plugin, else a preview here; a folder: its files on the right with the plugin, else your file manager (nothing given: this tab's folder); a text file: your editor ($VISUAL, $EDITOR or vi); anything else opens in its app")),
+    row("/open [file]", tx("a text file: in the Editor plugin beside this tab (without it: your editor, $VISUAL, $EDITOR or vi); an image: in the Image tab; anything else in its app. Nothing given: this tab's folder in the File Browser")),
     ...(pluginHost.commands.size ? ["", head(tx("Plugins")), ...pluginHelpRows(row)] : []),
     "", head(tx("Shell")),
     row("/cd <dir>", tx("change folder; the agent follows with a new conversation")),
@@ -1256,8 +1257,16 @@ async function slashCommand(S, line) {
     }
     case "/open":
       echo();
-      // The File Browser of this tab's folder. It takes no path: /cd (or cd) first.
-      if (arg.trim()) { sys(S, tx("/open shows this tab's folder and takes no path: cd to the folder first, or open a file from the File Browser.")); return true; }
+      // A file: a text file in the editor plugin, an image in the image viewer,
+      // anything else in its app. Nothing: the File Browser of this tab's folder.
+      if (arg.trim()) {
+        try {
+          const p = await invoke("open_probe", { source: arg.trim(), cwd: S.cwd });
+          if (p.kind === "folder") sys(S, tx("{path} is a folder: cd there, then /open shows it.", { path: tildify(p.path) }));
+          else await openProbed(S, p);
+        } catch (e) { sys(S, `✗ ${e?.message ?? e}`); }
+        return true;
+      }
       await openFolderView(S);
       return true;
     case "/session": {
@@ -1882,7 +1891,7 @@ function slashSpecs(S) {
     { cmd: "/session", desc: tx("open this tab's folder: conversation, files, scripts") },
     { cmd: "/plugins", desc: tx("the plugins installed and their commands") },
     { cmd: "/cd", usage: "<dir>", desc: tx("change folder (the agent follows)"), dirs: true },
-    { cmd: "/open", desc: tx("show this tab's folder in the File Browser, beside it") },
+    { cmd: "/open", usage: "[file]", desc: tx("a file beside this tab (a text file in the editor); nothing: this tab's folder in the File Browser"), files: true },
     ...[...pluginHost.commands.entries()].map(([n, c]) => ({ cmd: `/${n}`, usage: c.usage, desc: c.description || tx("from {name}", { name: pluginHost.plugins.get(c.id)?.manifest.name ?? c.id }),
       args: () => (c.usage ? { free: c.usage } : {}) })),
   ];
@@ -3172,7 +3181,7 @@ function tabSnapshot(S) {
       // The sandbox its agent runs with (a window started again re-attaches to it).
       sandboxStarted: S.proc != null ? S.sandboxStarted : undefined,
       nodeOf: S.nodeOf ?? undefined,
-      plugin: S.plugin ? { key: S.plugin.key, state: S.plugin.state ?? null, title: S.plugin.title || undefined, follows: S.plugin.follows || undefined } : undefined,
+      plugin: S.plugin ? { key: S.plugin.key, state: S.plugin.state ?? null, title: S.plugin.title || undefined, follows: S.plugin.follows || undefined, file: S.plugin.file || undefined } : undefined,
       // Its processes in the daemon: a window that starts again re-attaches.
       live: daemon.instance && (S.proc != null || S.shell != null) ? {
         instance: daemon.instance, proc: S.nodeOf ? null : S.proc, shell: S.shell, dseq: S.dseq ?? 0,
@@ -3785,6 +3794,7 @@ function renderTabs() {
     const needs = S.task ? taskNeedsYou(S) : 0;
     t.innerHTML = (S.task ? `<span class="task-ico" aria-hidden="true"></span>` : "") +
       `<span class="dot ${S.task ? taskDotState(S) : S.factory ? factoryDotState(S) : sessionState(S)}"></span><span class="label">${esc(tabLabel(S))}</span>` +
+      (S.plugin?.unsaved ? `<span class="unsaved" title="${esc(tx("Unsaved changes"))}">●</span>` : "") +
       (needs ? `<span class="tab-badge" title="${tx(needs > 1 ? "{n} steps waiting for your approval" : "{n} step waiting for your approval", { n: needs })}">${needs}</span>` : "") +
       `${S.unread ? `<span class="tab-unread"></span>` : ""}<button class="close" title="${tx("Close tab (⌘W)")}">×</button>`;
     t.onmousedown = (e) => { if (e.button === 1) { e.preventDefault(); closeSession(sid); } };

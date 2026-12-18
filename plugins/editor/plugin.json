@@ -1,0 +1,23 @@
+{
+  "id": "editor",
+  "name": "Editor",
+  "version": "1.0.0",
+  "description": "Text files in a tab beside your agent: /open notes.md, or a text file from the File Browser. Syntax highlighting for 30 languages, find and replace, multiple cursors, folding; ⌘S saves. A file changed on disk reloads by itself while nothing is unsaved. Paw Agent beside it can see the file, your cursor and what you selected. Built on CodeMirror 6.",
+  "author": "Erhan Bağdemir",
+  "license": "MIT",
+  "homepage": "https://github.com/reevik/Paw/tree/main/plugins/editor",
+  "min_paw": "1.6.0",
+  "kind": "page",
+  "main": "index.html",
+  "permissions": ["text"],
+  "tab": { "name": "editor", "label": "Editor", "files": ["text/*"], "menu": false },
+  "files": ["index.html", "editor.js", "LICENSES.txt", "SKILL.md"],
+  "skill": "SKILL.md",
+  "tools": [
+    {
+      "name": "shown",
+      "description": "What the Editor beside you shows: its file's path, whether it has unsaved changes, the cursor (line, column), the user's selection with its text, and the text as shown (unsaved changes included).",
+      "input": { "type": "object", "properties": { "max_chars": { "type": "integer", "description": "At most this much of the text (default and at most 60000)." } } }
+    }
+  ]
+}

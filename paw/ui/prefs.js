@@ -1478,6 +1478,7 @@ const PERMISSION_TEXT = {
   images: tx("open image files from your disk and images from the web"),
   files: tx("list the files in your folders and open them in their apps"),
   "files-write": tx("copy, move, rename and make files and folders, and move them to the Trash"),
+  text: tx("open the text files you give it and save your changes to them"),
 };
 const plState = { catalog: null, installed: [], error: "", loading: false, busy: new Set(), appVersion: "" };
 const older = (a, b) => {
@@ -1598,7 +1599,8 @@ async function installPlugin(id, update = false) {
         `\n\n${tx("What Paw Agent reads from it goes to your AI provider, like everything Paw Agent reads.")}`
       : `\n\n${tx("It has tools for Paw Agent, but only plugins from Paw's own catalog (they're reviewed) or a folder on this Mac may give Paw Agent tools: it installs without them.")}`;
   }
-  if (!confirm(`${head}\n\n${tx("It will be able to:")}\n${can}${tools}\n\n${tx("Plugins run in a sandbox and can only do what's listed.")}`)) return;
+  const page = preview.page ? `\n\n${tx("It shows a web page of its own in its tabs, in a sandbox: no network, and nothing of Paw's beyond what's listed.")}` : "";
+  if (!confirm(`${head}\n\n${tx("It will be able to:")}\n${can}${page}${tools}\n\n${tx("Plugins run in a sandbox and can only do what's listed.")}`)) return;
   plState.busy.add(id);
   renderPlugins();
   try {

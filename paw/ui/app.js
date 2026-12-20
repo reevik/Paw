@@ -6154,7 +6154,12 @@ function renderLayout() {
   const host = $("panes");
   host.innerHTML = "";
   host.classList.toggle("multi", panes.size > 1);
-  host.appendChild(buildNode(layout));
+  // The top of the tree fills the window: a pane that was in a split until
+  // now keeps no share of one (with one child under 1, flex leaves the rest
+  // of the window empty).
+  const top = buildNode(layout);
+  top.style.flex = "";
+  host.appendChild(top);
   for (const P of panes.values()) {
     withPane(P, () => { const out = $("output"); out.scrollTop = out.scrollHeight; });
     const S = sessions.get(P.sid);
@@ -6169,10 +6174,18 @@ function buildNode(node) {
   node.children.forEach((child, i) => {
     if (i) el.appendChild(makeDivider(node, i, el));
     const c = buildNode(child);
-    c.style.flex = `${node.sizes[i]} 1 0`;
+    c.style.flex = `${shareOf(node, i)} 1 0`;
     el.appendChild(c);
   });
   return el;
+}
+
+/** Child i's share of its split: the shares add up to 1, whatever the sizes
+ *  add up to (closing a pane leaves the others' sizes as they were, and
+ *  flex grow factors under 1 in all leave part of the split empty). */
+function shareOf(node, i) {
+  const total = node.sizes.reduce((a, b) => a + b, 0);
+  return total > 0 ? node.sizes[i] / total : 1 / node.sizes.length;
 }
 
 /** Drag a divider to move the boundary between two neighbours. */
@@ -6194,8 +6207,8 @@ function makeDivider(node, i, container) {
       const a = Math.max(min, Math.min(a0 + b0 - min, a0 + delta));
       node.sizes[i - 1] = a;
       node.sizes[i] = a0 + b0 - a;
-      kids[i - 1].style.flex = `${node.sizes[i - 1]} 1 0`;
-      kids[i].style.flex = `${node.sizes[i]} 1 0`;
+      kids[i - 1].style.flex = `${shareOf(node, i - 1)} 1 0`;
+      kids[i].style.flex = `${shareOf(node, i)} 1 0`;
     };
     const up = () => {
       document.removeEventListener("mousemove", move);

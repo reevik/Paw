@@ -14,7 +14,7 @@
 
 
 <p align="center">
-  <img src="docs/multiplexer.webp" alt="Paw: Paw Agent's answer and your shell in one tab, nvim in a split pane beside it, and several agents' tabs along the top">
+  <img src="docs/anim/factory.webp" alt="A factory in Paw: Run a task, its nodes run one after another and side by side, the draft waits for approval, and after Approve the reply is sent">
 </p>
 
 

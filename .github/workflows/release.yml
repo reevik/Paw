@@ -11,8 +11,8 @@ on:
       - "v*"
   workflow_dispatch:
 
-# Needed so tauri-action can create the release and upload the DMG, and the
-# Linux jobs can add their .deb and .tar.gz to it.
+# Needed so tauri-action can create the release and upload the DMG.
+# Linux builds are off for now: releases have only the macOS DMG.
 permissions:
   contents: write
 
@@ -86,34 +86,6 @@ jobs:
             **macOS:** universal DMG (Intel + Apple Silicon), signed with a Developer ID
             certificate and notarized by Apple. Download, open the DMG, and drag
             **Paw** to Applications — no Gatekeeper warning, no `xattr` workaround.
-
-            **Linux** (Ubuntu 22.04 or later, x86_64 and arm64): the `.deb`
-            (`sudo apt install ./Paw_…_amd64.deb`; it brings bubblewrap for the
-            sandbox), or the `.tar.gz` with the binary, its icon and a `.desktop` file.
           releaseDraft: false
           # Mark manual runs and semver pre-releases (v1.2.3-alpha, -beta, -rc) as prereleases.
           prerelease: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-') }}
-
-  # Linux: a .deb and a .tar.gz per architecture, built (and tested) by the
-  # Linux build workflow alongside the macOS job.
-  linux:
-    uses: ./.github/workflows/linux.yml
-
-  # Added to the release the macOS job made, once both are done (and only
-  # when both succeeded).
-  linux-release:
-    needs: [release, linux]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Get the Linux build's files
-        uses: actions/download-artifact@v4
-        with:
-          pattern: Paw-linux-*
-          merge-multiple: true
-          path: dist
-
-      - name: Add them to the release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.0.0-dev.{0}', github.run_number) }}
-        run: gh release upload "$TAG" dist/*.deb dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"

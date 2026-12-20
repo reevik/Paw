@@ -934,7 +934,7 @@ function pluginViewElement(S, key, kind) {
     // Out of sight (another tab, scrolled away): the view can rest.
     const io = new IntersectionObserver((es) => send("visible", es.some((e) => e.isIntersecting)));
     io.observe(el);
-    Object.assign(pluginHost.open.get(vid), { ro, io });
+    Object.assign(pluginHost.open.get(vid), { ro, io, repaint: () => send("resize", size()) });
   }, 0);
   const pt = (e) => {
     const r = canvas.getBoundingClientRect();
@@ -992,6 +992,16 @@ function pluginViewElement(S, key, kind) {
   }
   return el;
 }
+
+// WebKit may let go of what a worker drew on its canvas while the window is
+// hidden or covered, and a view draws again only when something changes: so
+// when the window is back, every canvas view draws again (a resize to the
+// size it has, which every view answers by drawing).
+function repaintPluginViews() {
+  for (const o of pluginHost.open.values()) o.repaint?.();
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") repaintPluginViews(); });
+window.addEventListener("focus", repaintPluginViews);
 
 /** An image's bytes as an ImageBitmap, decoded here: a worker can't decode
  *  every format (SVG needs a document). An SVG is drawn sharper than its

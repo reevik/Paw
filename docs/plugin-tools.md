@@ -39,7 +39,7 @@ at install. This is safe, but:
 | | Does | Never does |
 |---|---|---|
 | **Plugin** | shows content; holds its state; answers calls from Paw; proposes actions | acts on its own; talks to agents; reaches Paw's window or backend |
-| **Agent** | calls the plugin's declared functions; reads and changes its content | reaches the plugin directly; calls functions of plugins outside its tab |
+| **Agent** | calls the plugin's declared functions; reads and changes its content; opens and closes plugin tabs in its window | reaches the plugin directly; calls functions of plugins outside its window; acts in other agents' tabs |
 | **Paw** | delivers data to plugins; passes calls both ways; carries out actions; keeps undo | trusts a plugin's output as instructions |
 | **You** | install plugins; act in their tabs; see and undo every change | |
 
@@ -176,9 +176,12 @@ plugin's id: the File Browser's `shown` reaches Paw Agent as
   `mcp`.
 - **Descriptions name the plugin** ("What the File Browser shows: …"), so the
   agent can tell tools of different plugins apart by what they say too.
-- **Two tabs of one plugin** in an agent's tab group (two File Browsers, say)
-  share the tool names. A call goes to the one you used last (clicked or typed
-  in).
+- **Two tabs of one plugin** in the window (two File Browsers, say) share
+  the tool names. Paw adds a `tab` argument to every plugin tool: Paw Agent
+  names the tab it means (an id from `paw__window`). Without it, the call goes
+  to a tab that answers that tool (each tab tells Paw which tools it answers,
+  as it calls `ctx.tool`), one on screen or following the agent's tab first,
+  then the one you used last (clicked or typed in).
 
 ### In the plugin
 
@@ -219,10 +222,43 @@ Paw Agent (daemon) ──daemon socket──> window ──> plugin ──> back
 
 ### Which tools Paw Agent sees
 
-Only those of plugin tabs **in its own tab group**: a plugin tab that follows
-it (`plugin.follows`, as the File Browser does), and a plugin tab on screen in
-another pane while its tab is. Paw knows each tab's group, so no other scoping
-is needed.
+Paw Agent in any tab gets the tools of **every running plugin** with tools,
+answered by that plugin's tabs in **Paw's window** (Paw has one window), and
+Paw's own **window tools**. Until Paw 1.6.0 it got only those of the plugin
+tabs in its own tab group (one following it, or one on screen while it was);
+that wasn't enough for "close the editor" or "open the second image beside
+you" in a window with several panes.
+
+All plugins' tools are offered every turn, not only those with a tab open:
+Paw Agent fixes its tool list when a prompt starts, so a tab it opens during
+the turn (an Editor, say) can answer at once. A call for a plugin with no tab
+open answers that there's none, and that `paw__open` opens one.
+
+### Paw's window tools
+
+The window's own tools, under the reserved id `paw` (Paw refuses a plugin
+called `paw`, as it refuses `mcp`), answered by Paw itself, not a plugin:
+
+| Tool | Does | `changes` |
+|---|---|---|
+| `paw__window` | the panes (in reading order, where each is: "left", "top right"…), every tab (agent tabs: agent, folder, working or not; plugin tabs: plugin, what it shows: file, folder, image, status; unsaved; the tools it answers), which is the agent's own, which has the keys | no |
+| `paw__open` | beside the agent's tab: a file (an image in the Image tab, a text file in the Editor), a tab not on screen, or the agent's File Browser | yes |
+| `paw__close` | a plugin tab, by id | yes |
+
+- **Only plugin tabs.** Paw Agent sees agent tabs (to know what else is going
+  on) but can't act in them, close them or read their conversations.
+- **Only Paw's own tabs.** `paw__open` shows files in plugin tabs, never in
+  another app: a file no plugin tab shows is refused, and so are web
+  addresses and folders (a File Browser shows the folder of the tab it
+  follows; its own `go` tool moves it).
+- **Nothing lost.** `paw__close` refuses a tab with unsaved changes: the user
+  saves or closes it.
+- **The keys stay where they are.** What Paw Agent opens goes beside its own
+  tab, and the focus stays with the pane you were in.
+- These are the agent acting, not a plugin, so the gesture rules don't apply:
+  `changes` tools follow the tab's approval level, as for an edit.
+- What they return (titles, file names, a status a plugin set) is marked as
+  content, like a plugin's results.
 
 ## Skills
 
@@ -331,11 +367,14 @@ Paw notes in each installed plugin's `plugin.json` where it came from.
 
 1. **Agent tools for worker plugins** (done, Paw 1.5.0): `ctx.tool`, the `tools` and `skill`
    manifest fields, the tools in Paw Agent's tool list (daemon ↔ window),
-   scoping to the tab group, the skill in Paw Agent's instructions, results
+   scoping to the tab group (the whole window since 1.6.0), the skill in Paw Agent's instructions, results
    marked as plugin data, undo. The File Browser becomes the first plugin with
    tools (`shown`, `select`).
 2. **Passive plugins**: actions as proposals; gesture and confirmation rules;
    the File Browser moves to them.
+2a. **The whole window** (done, Paw 1.6.0): plugin tools from every tab in the
+   window, the `tab` argument, Paw's window tools (`paw__window`,
+   `paw__open`, `paw__close`); the File Browser's `go`.
 3. **Page plugins** (done, Paw 1.6.0): the sandboxed iframe, Paw serving its
    files with the CSP, the bridge check, the install dialog, the `text`
    permission. The Editor is the first page plugin.

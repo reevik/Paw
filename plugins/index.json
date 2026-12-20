@@ -64,8 +64,8 @@
     {
       "id": "file-browser",
       "name": "File Browser",
-      "version": "2.0.0",
-      "description": "The folder your tab is in, as Finder shows it, in a pane beside it: open it with /open, and it follows the tab as you cd (double-click a folder to cd there, ⌘↑ for cd ..). Select one or several, right-click for a menu, copy, cut and paste, drag onto a folder to move (⌥ to copy), duplicate, rename in place, new folder, Get Info, move to the Trash. Images open beside it in an Image tab with zoom and pan. Paw Agent in the tab beside it can see what it shows and select files in it.",
+      "version": "2.1.0",
+      "description": "The folder your tab is in, as Finder shows it, in a pane beside it: open it with /open, and it follows the tab as you cd (double-click a folder to cd there, ⌘↑ for cd ..). Select one or several, right-click for a menu, copy, cut and paste, drag onto a folder to move (⌥ to copy), duplicate, rename in place, new folder, Get Info, move to the Trash. Images open beside it in an Image tab with zoom and pan. Paw Agent can see what it shows, select files in it and move it to another folder.",
       "author": "Erhan Bağdemir",
       "license": "MIT",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/file-browser",

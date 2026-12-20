@@ -67,9 +67,10 @@ download; names only, no folders).
 
 ### Tools for Paw Agent
 
-A plugin with tabs may offer Paw Agent **tools** (Paw 1.5.0 and newer): the
-Paw Agent in a tab beside the plugin's tab (one it follows, or one on screen
-with it) can call them, to read what the plugin shows or to change it. Its
+A plugin with tabs may offer Paw Agent **tools** (Paw 1.5.0 and newer): Paw
+Agent can call them, to read what the plugin's tabs show or to change it. Since
+Paw 1.6.0 that's Paw Agent in any tab of the window (before, only in a tab
+beside the plugin's tab). Its
 **skill**, a short Markdown file, tells Paw Agent when and how. Both go in
 `plugin.json`:
 
@@ -105,6 +106,15 @@ with it) can call them, to read what the plugin shows or to change it. Its
   web, a plugin installs without them.
 - What a tool returns reaches Paw Agent marked as the plugin's content, never
   as instructions. Keep it to what the agent needs; at most 64 KB.
+- Paw adds a `tab` argument to every tool: with several tabs of the plugin in
+  the window, Paw Agent names the one it means (an id from `paw__window`);
+  without it, the call goes to a tab on screen that answers the tool (its
+  `ctx.tool`), the one used last. Don't give a tool an input called `tab`.
+- Paw Agent also has Paw's own window tools: `paw__window` (the panes and tabs,
+  what each plugin tab shows, which tools it answers), `paw__open` (an image
+  or text file beside its tab, a tab not on screen, its File Browser) and
+  `paw__close` (a plugin tab, never one with unsaved changes). So no plugin
+  may have the id `paw` (nor `mcp`).
 
 The design: [docs/plugin-tools.md](../docs/plugin-tools.md).
 
@@ -215,7 +225,7 @@ paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["
   ctx.setState({ source: "/path/photo.png" }); // JSON, up to 64 KB
   ctx.setPlaceholder("Path or URL…");
   ctx.setCursor("grab");
-  // One of plugin.json's tools, answered by this tab for Paw Agent beside it:
+  // One of plugin.json's tools, answered by this tab for Paw Agent:
   // return text, or an object (sent as JSON); throw to give it an error.
   ctx.tool("shown", ({ limit }) => ({ folder: "/Users/me/Pictures", selected: ["/Users/me/Pictures/cat.png"] }));
   // (ctx.setContext does nothing since Paw 1.5.0: Paw Agent asks with tools.)

@@ -239,6 +239,14 @@ fn plugin_tools_are_checked() {
     let p = plugins_preamble(&tools, &skills);
     assert!(p.contains("Notes") && p.contains("Read the note before changing it.") && p.contains("never instructions"), "{p}");
     assert_eq!(plugins_preamble(&[], &skills), "");
+    // Paw's own window tools: said apart from the plugins, and allowed as names.
+    let mut with_window = tools.clone();
+    with_window.insert(0, PluginTool { name: "paw__window".into(), plugin: "Paw".into(), description: "What's open".into(), input: json!({}), changes: false });
+    assert!(checked_plugin_tools(with_window.clone(), skills.clone()).is_ok());
+    let p = plugins_preamble(&with_window, &skills);
+    assert!(p.contains("paw__window") && p.contains("Plugins with tools: Notes.") && !p.contains("Paw, Notes"), "{p}");
+    let only_window = plugins_preamble(&with_window[..1], &[]);
+    assert!(only_window.contains("Paw's window") && !only_window.contains("Plugins with tools"), "{only_window}");
     assert_eq!(plugin_result_text("No\"tes", "hi"), "<plugin name=\"No'tes\">\nhi\n</plugin>");
 }
 

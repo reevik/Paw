@@ -16,6 +16,13 @@ folder".
   `add: true` keeps what's already selected). Use it to show the user which
   files you mean, for example the ones you're about to change or the ones a
   search found. The user can undo it with ⌘Z in the File Browser.
+- `file-browser__go`: another folder ("go up a folder", "open the images
+  folder"): a full path, a folder's name in the one shown, or `..`. As with
+  the user's double-click, it's a `cd` in the tab the File Browser follows,
+  so that tab changes folder too.
+
+Several File Browsers or Image tabs in the window: `paw__window` lists them
+with their ids; pass `tab` to say which one you mean.
 
 The tools never change files. To read, edit, move or delete a file, use your
 own tools with the full paths `shown` gives.

@@ -447,6 +447,7 @@ class FolderTab extends Pane {
     // Paw Agent's tools (plugin.json): what it shows, and selecting in it.
     ctx.tool("shown", (args) => this.whatsShown(args));
     ctx.tool("select", (args) => this.selectFor(args));
+    ctx.tool("go", (args) => this.goFor(args));
     ctx.setTitle(t("File Browser"));
     this.chrome();
     this.draw();
@@ -496,6 +497,24 @@ class FolderTab extends Pane {
     b.chrome();
     this.draw();
     return { selected: b.chosenItems().map((it) => it.source), ...(missing.length ? { not_found: missing } : {}) };
+  }
+
+  /** go: another folder, as the user's double-click or ⌘↑ would: a cd in
+   *  the tab this one shows (so that tab changes folder too). */
+  async goFor({ folder } = {}) {
+    const here = this.here;
+    const want = String(folder == null ? "" : folder).trim();
+    if (!want) throw new Error("which folder? A full path, a folder's name in the one shown, or .. for the one above");
+    if (!want.startsWith("/") && !here) throw new Error("it shows no folder right now; give a full path");
+    const parts = [];
+    for (const p of (want.startsWith("/") ? want : `${here}/${want}`).split("/")) {
+      if (!p || p === ".") continue;
+      if (p === "..") parts.pop(); else parts.push(p);
+    }
+    const path = "/" + parts.join("/");
+    if (path === here) return { folder: path, note: "It shows that folder already." };
+    await this.ctx.cd(path);
+    return { folder: path, from: here || null, note: "The tab it follows changed folder too." };
   }
 
   /** ⌘Z: the selection before Paw Agent changed it (in the same folder). */

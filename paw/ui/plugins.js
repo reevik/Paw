@@ -108,7 +108,7 @@ const PLUGIN_BOOTSTRAP = String.raw`
         setCursor(cursor) { set({ cursor: String(cursor ?? "") }); },
         // One of the plugin's tools (plugin.json's tools), answered by this tab:
         // handler(args) returns what Paw Agent gets (text, or JSON for an object).
-        tool(name, fn) { tools.set(String(name), fn); },
+        tool(name, fn) { tools.set(String(name), fn); set({ tools: [...tools.keys()] }); },
         // The text file Paw opened in this tab (needs "text"): read resolves to
         // { path, name, text, modified, size, readonly }; save to { modified, size }
         // and is refused if the file changed on disk since it was read ({ force: true }
@@ -627,6 +627,8 @@ async function pluginMessage(entry, m) {
       if ("placeholder" in m) { p.placeholder = String(m.placeholder).slice(0, 120); inPane(S, renderHeader); }
       if ("actions" in m) p.actions = (m.actions ?? []).slice(0, 12);
       if ("unsaved" in m && !!m.unsaved !== !!p.unsaved) { p.unsaved = !!m.unsaved; refresh(S); }
+      // The tools this tab answers (ctx.tool): Paw Agent's calls go to a tab that does.
+      if ("tools" in m) v.tools = (Array.isArray(m.tools) ? m.tools : []).map(String).slice(0, 32);
       if ("cursor" in m) { const c = v.el.querySelector("canvas"); if (c) c.style.cursor = /^[a-z-]{0,20}$/.test(m.cursor) ? m.cursor : ""; }
       if ("status" in m || "actions" in m || "title" in m) inPane(S, () => renderPluginHead(S));
       return;
@@ -1222,52 +1224,84 @@ function pluginTabForFolder() {
   return null;
 }
 
-// ---------- plugin tools: Paw Agent asks the plugin tabs beside it ----------
+// ---------- plugin tools: Paw Agent and what's open in its window ----------
 // A plugin from the official catalog may offer Paw Agent tools (plugin.json's
-// tools; docs/plugin-tools.md). A tab's Paw Agent gets the tools of the
-// plugin tabs beside it: those following it (its File Browser) and those on
-// screen in another pane while it is. The daemon sends each call here
-// (paw:plugin_call); the plugin's tab answers it (ctx.tool).
+// tools; docs/plugin-tools.md). A tab's Paw Agent gets the tools of every
+// running plugin, answered by that plugin's tabs in Paw's window, and Paw's
+// own window tools (paw__window, paw__open, paw__close): what's open where,
+// and opening and closing plugin tabs. The daemon sends each call here
+// (paw:plugin_call); Paw or the plugin's tab answers it (ctx.tool).
 
-/** The plugin tabs beside S that can answer tools, by plugin: most recently used first. */
-function pluginTabsBeside(S) {
+/** The plugin tabs in the window that can answer tools, by plugin: those on
+ *  screen or following S first, then the one used last. */
+function pluginTabsIn(S) {
   const out = new Map();
   if (!S || S.plugin) return out;
-  const shown = !!paneOf(S);
+  const near = (T) => (T.plugin.follows === S.pawId || paneOf(T) ? 1 : 0);
   for (const T of sessions.values()) {
-    const entry = T.plugin && T.view && pluginHost.plugins.get(T.view.pid);
+    const entry = T.plugin && pluginHost.plugins.get(pluginTabView(T)?.id);
     if (!entry?.worker || !entry.tools.length) continue;
-    if (T.plugin.follows !== S.pawId && !(shown && paneOf(T))) continue;
     if (!out.has(entry.manifest.id)) out.set(entry.manifest.id, []);
     out.get(entry.manifest.id).push(T);
   }
-  for (const list of out.values()) list.sort((a, b) => (b.plugin.usedAt ?? 0) - (a.plugin.usedAt ?? 0));
+  for (const list of out.values()) list.sort((a, b) => near(b) - near(a) || (b.plugin.usedAt ?? 0) - (a.plugin.usedAt ?? 0));
   return out;
 }
+
+// Paw's own tools, under the reserved name "paw" (no plugin may have it).
+// For Paw Agent, so in English, like its other tools.
+const WINDOW_TOOLS = [
+  { name: "window", changes: false, input: { type: "object", properties: {} },
+    description: "What's open in Paw's window right now: its panes (where each is on screen), every tab (agent tabs like yours, and plugin tabs such as the File Browser, an Image tab or the Editor), what each plugin tab shows, and the plugin tools each one answers. Your own tab is marked you: true." },
+  { name: "open", changes: true,
+    input: { type: "object", properties: {
+      path: { type: "string", description: "A file to show beside your tab: an image opens in the Image tab, a text file in the Editor. A full path, or relative to your tab's folder." },
+      tab: { type: "string", description: "A tab's id from paw__window: puts that tab on screen beside yours (it stays where it is if it's on screen already)." },
+      file_browser: { type: "boolean", description: "true: your tab's File Browser, beside your tab, showing your tab's folder." },
+    } },
+    description: "Open something in Paw's window, beside your tab: a file (path), a tab that's open but not on screen (tab), or your tab's File Browser (file_browser). Give one of them. It answers with the tab that shows it." },
+  { name: "close", changes: true,
+    input: { type: "object", properties: { tab: { type: "string", description: "The tab's id from paw__window." } }, required: ["tab"] },
+    description: "Close a plugin tab in Paw's window (a File Browser, an Image tab, an Editor…) by its id from paw__window. Files stay as they are. It doesn't close agent tabs, nor a tab with unsaved changes (ask the user to save or close it)." },
+];
+const WINDOW_SKILL = `Paw's window is what the user looks at: panes side by side or stacked, each showing one tab, and more tabs in the tab bar. When the user refers to something in it ("the file browser", "the image on the right", "the editor", "beside you", "the other agent"), call paw__window first: it says which tabs are where, what each shows, and their ids.
+
+- Plugin tools act on one tab of their plugin. Pass \`tab\` (an id from paw__window) when the window has several tabs of that plugin, or when the user means a particular one; without it the call goes to one on screen, the one the user used last.
+- paw__open shows a file beside your tab (an image in the Image tab, a text file in the Editor), a tab that's open elsewhere, or your File Browser. paw__close closes a plugin tab. Open and close only what the user asks for.
+- To move a File Browser to another folder use its own tools; it shows the folder of the tab it follows, so that tab changes folder too.
+- Agent tabs are listed so you know what else is going on; you can't act in them or read their conversations.`;
 
 /** The plugin tools for S's next turn, and what each plugin says about them. */
 function pluginToolsFor(S) {
   const tools = [], skills = [];
-  for (const id of pluginTabsBeside(S).keys()) {
-    const entry = pluginHost.plugins.get(id);
+  if (!S || S.plugin) return { tools, skills };
+  for (const t of WINDOW_TOOLS) tools.push({ name: `paw__${t.name}`, plugin: "Paw", description: t.description, input: t.input, changes: t.changes });
+  skills.push({ plugin: "Paw", text: WINDOW_SKILL });
+  for (const [id, entry] of pluginHost.plugins) {
+    if (!entry.worker || !entry.tools?.length) continue;
     const plugin = entry.manifest.name || id;
-    for (const t of entry.tools) tools.push({ name: `${id}__${t.name}`, plugin, description: t.description, input: t.input ?? null, changes: !!t.changes });
+    for (const t of entry.tools) tools.push({ name: `${id}__${t.name}`, plugin, description: t.description, input: withTabArg(t.input), changes: !!t.changes });
     if (entry.skill) skills.push({ plugin, text: entry.skill });
   }
   return { tools, skills };
 }
 
+/** A plugin tool's input, with Paw's `tab`: which of the plugin's tabs answers. */
+function withTabArg(input) {
+  const base = input && typeof input === "object" && !Array.isArray(input) ? input : { type: "object", properties: {} };
+  if (base.properties?.tab) return base;
+  const tab = { type: "string", description: "Which of the plugin's tabs answers: an id from paw__window. Leave it out for the one on screen the user used last." };
+  return { ...base, type: "object", properties: { ...(base.properties ?? {}), tab } };
+}
+
 /** Tell S's Paw Agent which plugin tools it has this turn. */
 async function sendPluginTools(S) {
-  if (S.proc == null) return;
+  if (S.proc == null || S.plugin) return;
   const { tools, skills } = pluginToolsFor(S);
-  // Nothing beside it, now or before: nothing to say.
-  if (!tools.length && !S.pluginTools) return;
-  S.pluginTools = tools.length > 0;
   await invoke("paw_agent_plugins", { id: S.proc, tools, skills }).catch((e) => console.warn("plugin tools:", e));
 }
 
-/** Paw Agent calls a plugin tool: pass it to the plugin's tab beside the tab. */
+/** Paw Agent calls a plugin tool: Paw answers its own, a plugin's tab the rest. */
 function pluginToolCall(c) {
   const S = sessions.get(procToSid.get(c?.id));
   if (!S || S.proc !== c.id) return;
@@ -1276,17 +1310,165 @@ function pluginToolCall(c) {
   // What Paw Agent gets back is for it to read (English, like its tools' answers).
   const answer = (ok, text) => invoke("paw_agent_plugin_result", { id: c.id, request: c.request, ok, text: String(text).slice(0, 64 * 1024) }).catch(() => {});
   const [pid, name] = String(c.tool ?? "").split("__");
-  const T = pluginTabsBeside(S).get(pid)?.[0];
-  const entry = T && pluginHost.plugins.get(pid);
+  const args = c.args && typeof c.args === "object" && !Array.isArray(c.args) ? { ...c.args } : {};
+  if (pid === "paw") {
+    windowToolCall(S, name, args).then((v) => answer(true, typeof v === "string" ? v : JSON.stringify(v)), (e) => answer(false, e?.message ?? e));
+    return;
+  }
+  const want = args.tab == null ? null : String(args.tab);
+  delete args.tab;
+  const list = pluginTabsIn(S).get(pid) ?? [];
+  const T = want ? list.find((t) => t.pawId === want) : list.find((t) => tabAnswers(t, name)) ?? list[0];
+  const entry = pluginHost.plugins.get(pid);
   const spec = entry?.tools.find((t) => t.name === name);
-  if (!spec) return answer(false, "its tab isn't open beside this one any more");
+  if (!spec || !entry.worker) return answer(false, "that plugin isn't on any more");
+  if (!T) return answer(false, want ? `the window has no tab ${want} of this plugin (paw__window lists the tabs)` : "the window has no tab of this plugin open; paw__open can open one");
+  if (!T.view) return answer(false, `its tab ${T.pawId} hasn't been on screen since Paw started; paw__open with that tab shows it, then it answers`);
   const call = pluginHost.seq++;
   const timer = setTimeout(() => {
     if (!pluginHost.toolCalls.delete(call)) return;
     answer(false, "it didn't answer in time");
   }, 20000);
   pluginHost.toolCalls.set(call, { T, spec, answer, timer, agent: S.agent?.name || "Paw Agent" });
-  portOf(entry, T.view.vid).postMessage({ type: "tool-call", vid: T.view.vid, call, name, args: c.args && typeof c.args === "object" ? c.args : {} });
+  portOf(entry, T.view.vid).postMessage({ type: "tool-call", vid: T.view.vid, call, name, args });
+}
+
+/** Does plugin tab T answer this tool (ctx.tool)? Unknown until its view is
+ *  open: then `unknown` (true: it may). */
+function tabAnswers(T, name, unknown = false) {
+  const tools = T.view && pluginHost.open.get(T.view.vid)?.tools;
+  return tools ? tools.includes(name) : unknown;
+}
+
+// ---------- Paw's window tools ----------
+
+/** The panes in the window, in reading order, with where each is. */
+function windowPanes() {
+  const order = [];
+  const walk = (n) => (n.type === "pane" ? order.push(n.pane) : n.children.forEach(walk));
+  if (layout) walk(layout);
+  const box = $("panes")?.getBoundingClientRect();
+  return order.filter((P) => panes.has(P.id)).map((P, i) => {
+    const r = P.root.getBoundingClientRect();
+    return { P, n: i + 1, where: box?.width ? paneWhere(r, box) : "" };
+  });
+}
+
+/** Where a pane is in the window, in words: "left", "top right", "whole window"… */
+function paneWhere(r, box) {
+  const x0 = (r.left - box.left) / box.width, x1 = (r.right - box.left) / box.width;
+  const y0 = (r.top - box.top) / box.height, y1 = (r.bottom - box.top) / box.height;
+  const across = (a, b, lo, hi) => (b - a > 0.9 ? "" : b <= 0.55 ? lo : a >= 0.45 ? hi : "middle");
+  const v = across(y0, y1, "top", "bottom"), h = across(x0, x1, "left", "right");
+  return [v, h].filter(Boolean).join(" ").replace("middle middle", "middle") || "whole window";
+}
+
+/** A tab, as paw__window tells Paw Agent about it. */
+function windowTab(T, S, paneN) {
+  const out = { id: T.pawId, title: tabLabel(T) };
+  if (T === S) out.you = true;
+  if (paneN.has(T.sid)) out.pane = paneN.get(T.sid);
+  if (focusedPane && focusedPane.sid === T.sid) out.focused = true;
+  if (!T.plugin) {
+    return { ...out, kind: "agent", agent: T.agent?.name ?? null, folder: T.cwd ?? null, working: isBusy(T), ...(T.nodeOf ? { factory_node: true } : {}) };
+  }
+  const v = pluginTabView(T);
+  const entry = pluginHost.plugins.get(v?.id);
+  const p = T.plugin;
+  out.kind = "plugin";
+  out.plugin = entry?.manifest.name ?? v?.id ?? p.key;
+  if (v?.label) out.view = v.label;
+  const shows = {};
+  if (p.file) shows.file = p.file;
+  if (v?.folders) { const F = followedTab(T); if (F) { shows.folder = F.cwd; out.follows = F.pawId; } }
+  if (typeof p.state?.source === "string") shows.image = p.state.source;
+  if (p.status) shows.status = p.status;
+  if (Object.keys(shows).length) out.shows = shows;
+  if (p.unsaved) out.unsaved = true;
+  if (!entry?.worker) out.note = "its plugin isn't on";
+  else if (entry.tools.length) {
+    out.tools = entry.tools.filter((t) => tabAnswers(T, t.name, true)).map((t) => `${entry.manifest.id}__${t.name}`);
+    if (!T.view) out.note = "not on screen since Paw started: paw__open with this tab shows it, then its tools answer";
+  }
+  return out;
+}
+
+/** paw__window: the panes and tabs, as Paw Agent in S sees them. */
+function windowState(S) {
+  const ps = windowPanes();
+  const paneN = new Map(ps.filter((x) => x.P.sid != null).map((x) => [x.P.sid, x.n]));
+  return {
+    panes: ps.map(({ P, n, where }) => ({ pane: n, where, tab: sessions.get(P.sid)?.pawId ?? null })),
+    tabs: openTabs.map((sid) => sessions.get(sid)).filter(Boolean).map((T) => windowTab(T, S, paneN)),
+  };
+}
+
+const windowTabById = (id) => [...sessions.values()].find((T) => T.pawId === String(id ?? "")) ?? null;
+
+/** A tab Paw Agent opened, as it gets told about it. */
+function openedTab(S, T) {
+  if (!T) return { opened: true };
+  const ps = windowPanes();
+  return windowTab(T, S, new Map(ps.filter((x) => x.P.sid != null).map((x) => [x.P.sid, x.n])));
+}
+
+/** Paw's window tools (paw__…), for Paw Agent in tab S. */
+async function windowToolCall(S, name, args) {
+  if (name === "window") return windowState(S);
+  if (name === "close") return windowClose(S, args);
+  if (name === "open") {
+    // Beside the agent's tab: its pane splits (and the keys stay where they were).
+    const from = focusedPane, mine = paneOf(S);
+    if (mine && focusedPane !== mine) focusPane(mine, false);
+    let T;
+    try { T = await windowOpen(S, args); } finally { if (from && panes.has(from.id) && focusedPane !== from) focusPane(from, false); }
+    // A view just opened says which tools it answers as it starts.
+    await new Promise((r) => setTimeout(r, 150));
+    return openedTab(S, T);
+  }
+  throw new Error(`Paw has no tool ${name}`);
+}
+
+async function windowOpen(S, { path, tab, file_browser } = {}) {
+  if ([path, tab, file_browser].filter((x) => x != null && x !== false && x !== "").length !== 1) throw new Error("give one of path, tab or file_browser");
+  if (tab != null) {
+    const T = windowTabById(tab);
+    if (!T) throw new Error(`no tab ${tab} in the window (paw__window lists them)`);
+    if (T === S) throw new Error("that's your own tab");
+    if (!paneOf(T)) await splitPane("row", () => select(T.sid));
+    return T;
+  }
+  if (file_browser) {
+    const v = pluginTabForFolder();
+    if (!v) throw new Error("no File Browser plugin is on (Settings › Plugins)");
+    await openFolderView(S);
+    return [...sessions.values()].find((T) => T.plugin?.key === v.key && T.plugin.follows === S.pawId);
+  }
+  const p = await invoke("open_probe", { source: String(path), cwd: S.cwd ?? null });
+  if (p.kind === "url") throw new Error("paw__open shows files from disk, not web addresses");
+  if (p.kind === "folder") throw new Error(`${p.path} is a folder: a File Browser shows the folder of the tab it follows (file_browser: true opens yours; its own tools move it)`);
+  if (p.kind === "image") {
+    const v = pluginTabForFile(p.mime);
+    if (!v) throw new Error("no plugin that shows images is on (Settings › Plugins)");
+    const name = p.path.split("/").filter(Boolean).pop() || p.path;
+    await showInPlugin(S, v, { source: p.path, ...(p.mime ? { mime: p.mime } : {}) }, name);
+    return [...sessions.values()].find((T) => T.plugin?.key === v.key && paneOf(T)) ?? [...sessions.values()].find((T) => T.plugin?.key === v.key);
+  }
+  if (p.kind === "text") {
+    if (!(await openTextFile(S, p.path))) throw new Error("no plugin that edits text is on (Settings › Plugins)");
+    return [...sessions.values()].find((T) => T.plugin?.file === p.path);
+  }
+  throw new Error(`Paw has no tab that shows ${p.path} (only images and text files open here)`);
+}
+
+async function windowClose(S, { tab } = {}) {
+  const T = windowTabById(tab);
+  if (!T) throw new Error(`Not closed: no tab ${tab} in the window (paw__window lists them)`);
+  if (!T.plugin) throw new Error(T === S ? "Not closed: that's your own tab, which only the user closes" : "Not closed: that's an agent tab, which only the user closes");
+  if (T.plugin.unsaved) throw new Error("Not closed: it has unsaved changes. Ask the user to save or close it");
+  await closeSession(T.sid);
+  if (sessions.has(T.sid)) throw new Error("Not closed: it's still open");
+  return { closed: T.pawId, title: tabLabel(T) };
 }
 
 /** A plugin tab in its pane: the head, and the plugin's canvas under it. */

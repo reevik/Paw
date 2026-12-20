@@ -216,9 +216,10 @@ fn check_tools(m: &Manifest) -> Result<(), String> {
     if m.tools.is_empty() {
         return Ok(());
     }
-    // Paw Agent's MCP tools are called mcp__<server>__<tool>.
-    if id == "mcp" {
-        return Err("A plugin with tools can't be called “mcp”".into());
+    // Paw Agent's MCP tools are called mcp__<server>__<tool>, and Paw's own
+    // window tools paw__<tool>.
+    if id == "mcp" || id == "paw" {
+        return Err(format!("A plugin with tools can't be called “{id}”"));
     }
     if m.tools.len() > TOOLS_MAX {
         return Err(format!("{id}: at most {TOOLS_MAX} tools"));
@@ -933,6 +934,11 @@ mod tests {
         write(&src.join("notes/plugin.json"), &manifest(good, "SKILL.md"));
         write(&src.join("notes/SKILL.md"), &"x".repeat(SKILL_LIMIT + 1));
         assert!(install_from(s, "notes", &home, &[]).await.unwrap_err().contains("longer than 4 KB"));
+        // The ids Paw Agent's own tools use (mcp__…, and Paw's window tools paw__…).
+        for id in ["mcp", "paw"] {
+            let m: Manifest = serde_json::from_str(&manifest(good, "").replace(r#""id":"notes""#, &format!(r#""id":"{id}""#))).unwrap();
+            assert!(check_tools(&m).unwrap_err().contains(&format!("“{id}”")), "{id}");
+        }
     }
 
     #[tokio::test]

@@ -44,6 +44,10 @@ Paw runs on macOS and on Linux (Ubuntu 22.04 or later, x86_64 and arm64). [The l
 
   <img src="docs/anim/agent.webp" width="720" alt="A tab with Paw Agent and the shell: git log runs in the shell, its output goes along to the agent, which runs the tests and explains why one fails">
 
+- **Files and images.** `/open` shows the tab's folder in a pane beside it, as Finder shows it, and follows the tab as you `cd`: thumbnails of your images, copy and paste, drag to move, rename, Get Info and the Trash. An image (from disk or a URL) opens in an Image tab with zoom and pan, and a text file opens in the Editor. Paw Agent in the tab beside them can see what they show and select files. The File Browser and the Editor are plugins from the [catalog](plugins).
+
+  <img src="docs/files.webp" width="720" alt="A tab's shell listing an images folder, the File Browser beside it with folders and image thumbnails, and the selected image open in an Image tab, fitted to the pane">
+
 - **Keeps running.** Agents run in a background process with a menu bar icon, so closing or quitting the window doesn't stop their work. Open Paw again and each tab re-attaches to its agent and shell, with what happened meanwhile.
 
   <img src="docs/anim/reattach.webp" width="720" alt="Paw Agent starts on a question, the window is quit with Command-Q, the menu bar icon shows the tab still working, and Open Paw brings the tab back re-attached with the finished answer">

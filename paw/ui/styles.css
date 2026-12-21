@@ -551,6 +551,10 @@ html.linux .sidebar-top { height: 12px; }
 }
 .input-wrap.has-tokens .input-backdrop { display: block; }
 .terminal .composer .input-wrap.has-tokens textarea { color: transparent; }
+/* A running command asks for a password (it turned the terminal's echo off):
+   nothing of what's typed shows, as in a terminal; the caret still does. */
+.terminal .composer textarea.secret { color: transparent; -webkit-text-security: disc; caret-color: var(--t-strong); }
+.terminal .composer textarea.secret::selection { background: transparent; color: transparent; }
 .input-backdrop .tok {
   border-radius: 5px; color: var(--t-fg);
   background: color-mix(in srgb, var(--t-fg) 11%, transparent);

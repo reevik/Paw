@@ -306,6 +306,7 @@ I18N.add("tr", {
   "Running… (⌘. to stop)": "Çalışıyor… (durdurmak için ⌘.)",
   "Prompt for {name}…": "{name} için istem…",
   "Input for the running command…  (Ctrl-C interrupts)": "Çalışan komut için girdi…  (Ctrl-C keser)",
+  "Hidden input for the running command: what you type isn't shown  (Ctrl-C interrupts)": "Çalışan komut için gizli girdi: yazdıkların gösterilmez  (Ctrl-C keser)",
   "{folder} — click to open in Finder": "{folder} — Finder’da açmak için tıklayın",
   "external skills reloaded ({n}) · conversation continues": "harici beceriler yeniden yüklendi ({n}) · konuşma sürer",
   "external skills removed · conversation continues": "harici beceriler kaldırıldı · konuşma sürer",

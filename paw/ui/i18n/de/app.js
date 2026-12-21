@@ -306,6 +306,7 @@ I18N.add("de", {
   "Running… (⌘. to stop)": "Läuft… (⌘. zum Anhalten)",
   "Prompt for {name}…": "Eingabe für {name}…",
   "Input for the running command…  (Ctrl-C interrupts)": "Eingabe für den laufenden Befehl…  (Ctrl-C unterbricht)",
+  "Hidden input for the running command: what you type isn't shown  (Ctrl-C interrupts)": "Verdeckte Eingabe für den laufenden Befehl: Was du tippst, wird nicht angezeigt  (Ctrl-C unterbricht)",
   "{folder} — click to open in Finder": "{folder} — klicken, um es im Finder zu öffnen",
   "external skills reloaded ({n}) · conversation continues": "externe Skills neu geladen ({n}) · Unterhaltung läuft weiter",
   "external skills removed · conversation continues": "externe Skills entfernt · Unterhaltung läuft weiter",

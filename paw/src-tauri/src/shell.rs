@@ -177,10 +177,14 @@ const READY: &str = r#"printf '\033]7770;ready;0;%s\007' "$PWD""#;
 const ZSH_QUIET_FN: &str = r#"__paw_quiet() { unset HISTFILE; SAVEHIST=0; unsetopt zle prompt_cr prompt_sp 2>/dev/null; PROMPT=''; PS1=''; RPROMPT=''; RPS1=''; PS2=''; precmd_functions=(); preexec_functions=(); unfunction precmd preexec 2>/dev/null; [[ -n "$__paw_stty" ]] && stty "$__paw_stty" 2>/dev/null; unset __paw_tty; }"#;
 const BASH_QUIET_FN: &str = r#"__paw_quiet() { unset HISTFILE; set +o emacs +o vi 2>/dev/null; PS1=''; PS2=''; PROMPT_COMMAND=''; [[ -n "$__paw_stty" ]] && stty "$__paw_stty" 2>/dev/null; unset __paw_tty; }"#;
 
-/// An interactive command (ssh, a REPL, psql…) runs with the terminal's echo
-/// on. The hidden shell keeps it off, and programs take that over: ssh copies
-/// the terminal's settings to the remote one, whose shell then doesn't show
-/// what you type (as for a password). `__paw_quiet` turns it off again after.
+/// Every command runs with the terminal's echo on, as in a terminal. The
+/// hidden shell keeps it off between commands (so `__paw_run` lines never show),
+/// and programs take that over: ssh copies the terminal's settings to the
+/// remote one, whose shell then doesn't show what you type. With echo on, an
+/// answer typed in the prompt (`read`, a y/N question) shows after the
+/// program's question in the output, and a program that asks for a password
+/// turns echo off itself, so what you type never shows: the prompt hides it too
+/// (see `shell_echo`). `__paw_quiet` turns echo off again after.
 fn with_echo(command: &str) -> String {
     format!("__paw_tty=1; stty echo 2>/dev/null; {command}")
 }
@@ -314,8 +318,29 @@ fn pick_shell() -> String {
     }
 }
 
+/// Is the terminal's echo on? What the program in the foreground asked for:
+/// a program reading a password turns it off. `None` when it can't be read.
+fn echo_is_on(master: &(dyn MasterPty + Send)) -> Option<bool> {
+    let fd = master.as_raw_fd()?;
+    let mut t: libc::termios = unsafe { std::mem::zeroed() };
+    (unsafe { libc::tcgetattr(fd, &mut t) } == 0).then_some(t.c_lflag & libc::ECHO != 0)
+}
+
+/// Turn the terminal's echo off before Paw types a line of its own into the
+/// shell: the terminal echoes as the bytes arrive, so a command that left echo
+/// on (one interrupted before `__paw_quiet` ran) would show the line as output.
+fn echo_off(master: &(dyn MasterPty + Send)) {
+    let Some(fd) = master.as_raw_fd() else { return };
+    let mut t: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut t) } == 0 && t.c_lflag & libc::ECHO != 0 {
+        t.c_lflag &= !libc::ECHO;
+        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) };
+    }
+}
+
 fn write_cmd(s: &mut Shell, command: &str) -> std::io::Result<()> {
     s.busy = true;
+    echo_off(&*s.master);
     s.writer.write_all(format!("__paw_run {}\n", sq(command)).as_bytes())?;
     s.writer.flush()
 }
@@ -751,14 +776,12 @@ pub fn shell_open(app: AppHandle, state: State<'_, ShellManager>, cwd: String, s
 pub fn shell_run(state: State<'_, ShellManager>, id: u32, command: String, raw: Option<bool>) -> Result<(), String> {
     let mut map = state.shells.lock().unwrap();
     let s = map.get_mut(&id).ok_or("shell is not running")?;
-    let command = if raw.unwrap_or(false) {
+    if raw.unwrap_or(false) {
         // Interactive program: its output goes to the embedded terminal, and
         // what you type shows (here, and on the far side of ssh).
         s.want_raw.store(true, Ordering::SeqCst);
-        with_echo(&command)
-    } else {
-        command
-    };
+    }
+    let command = with_echo(&command);
     if !s.ready {
         s.queued.push(command);
         s.busy = true;
@@ -778,6 +801,15 @@ pub fn shell_write(state: State<'_, ShellManager>, id: u32, text: String) -> Res
     s.writer.write_all(format!("{text}\n").as_bytes()).and_then(|_| s.writer.flush()).map_err(|e| e.to_string())
 }
 
+/// Whether what's typed for the running command should show: false while
+/// it has the terminal's echo off (a password), so the prompt hides it.
+#[tauri::command]
+pub fn shell_echo(state: State<'_, ShellManager>, id: u32) -> Result<bool, String> {
+    let map = state.shells.lock().unwrap();
+    let s = map.get(&id).ok_or("shell is not running")?;
+    Ok(echo_is_on(&*s.master).unwrap_or(true))
+}
+
 /// Ctrl-C for the running command.
 #[tauri::command]
 pub fn shell_interrupt(state: State<'_, ShellManager>, id: u32) -> Result<(), String> {
@@ -793,6 +825,7 @@ pub fn shell_interrupt(state: State<'_, ShellManager>, id: u32) -> Result<(), St
         thread::sleep(Duration::from_millis(600));
         if let Some(s) = shells.lock().unwrap().get_mut(&id) {
             if s.busy {
+                echo_off(&*s.master);
                 let _ = s
                     .writer
                     .write_all(b"printf '\\033]7770;done;130;%s\\007' \"$PWD\"\n")
@@ -1173,6 +1206,85 @@ mod raw_pty_tests {
         writer.write_all(format!("__paw_run {}\n", sq("ls")).as_bytes()).unwrap();
         let got = collect("RAW ON");
         println!("nested   => {:?}", got);
+        let _ = child.kill();
+    }
+}
+
+#[cfg(test)]
+mod echo_tests {
+    use super::*;
+
+    /// A real bash in a PTY, set up as Paw sets up its hidden shell (without
+    /// rc files, so the test doesn't depend on the machine).
+    #[test]
+    fn answers_show_after_the_question_and_passwords_never_show() {
+        if !std::path::Path::new("/bin/bash").exists() {
+            return;
+        }
+        let pair = native_pty_system().openpty(PtySize { rows: 50, cols: 160, pixel_width: 0, pixel_height: 0 }).unwrap();
+        let mut cmd = CommandBuilder::new("/bin/bash");
+        cmd.args(["--norc", "--noprofile", "-i"]);
+        cmd.env("TERM", "xterm-256color");
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let master = pair.master;
+        let mut reader = master.try_clone_reader().unwrap();
+        let mut writer = master.take_writer().unwrap();
+        writer.write_all(bash_setup_line().as_bytes()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut p = Parser::new();
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 { break; }
+                for it in p.feed(&buf[..n]) { let _ = tx.send(it); }
+            }
+        });
+        // Lines until the item `stop` says to stop at.
+        let until = |stop: &dyn Fn(&Item) -> bool| -> Vec<String> {
+            let mut got = vec![];
+            while let Ok(it) = rx.recv_timeout(Duration::from_secs(10)) {
+                if let Item::Line(t) = &it { got.push(t.clone()); }
+                if stop(&it) { return got; }
+            }
+            panic!("timed out; got {got:?}");
+        };
+        let partial = |want: &'static str| move |it: &Item| matches!(it, Item::Partial(p) if p.contains(want));
+        let done = |it: &Item| matches!(it, Item::Done(..));
+        until(&|it| matches!(it, Item::Ready(_)));
+        // Between commands, echo is off: Paw's own lines never show.
+        assert_eq!(echo_is_on(&*master), Some(false));
+        let run = |w: &mut Box<dyn Write + Send>, c: &str| {
+            echo_off(&*master);
+            w.write_all(format!("__paw_run {}\n", sq(&with_echo(c))).as_bytes()).unwrap();
+        };
+
+        // A question: what's typed shows after it, as in a terminal.
+        run(&mut writer, r#"printf 'Name: '; read n; echo "got [$n]""#);
+        until(&partial("Name:"));
+        assert_eq!(echo_is_on(&*master), Some(true));
+        writer.write_all(b"Paw\n").unwrap();
+        let got = until(&done);
+        assert!(got.iter().any(|l| l == "Name: Paw"), "{got:?}");
+        assert!(got.iter().any(|l| l == "got [Paw]"), "{got:?}");
+        assert_eq!(echo_is_on(&*master), Some(false));
+
+        // A password: the program turns echo off, and what's typed never shows.
+        run(&mut writer, r#"printf 'Password: '; read -s p; echo; echo "length ${#p}""#);
+        until(&partial("Password:"));
+        let off = (0..50).any(|_| { thread::sleep(Duration::from_millis(20)); echo_is_on(&*master) == Some(false) });
+        assert!(off, "echo stayed on for a password");
+        writer.write_all(b"s3cret-pw\n").unwrap();
+        let got = until(&done);
+        assert!(got.iter().all(|l| !l.contains("s3cret")), "{got:?}");
+        assert!(got.iter().any(|l| l == "length 9"), "{got:?}");
+
+        // An interrupted command can leave echo on; Paw's next line still doesn't show.
+        run(&mut writer, "stty echo; true");
+        until(&done);
+        run(&mut writer, "echo after");
+        let got = until(&done);
+        assert_eq!(got, vec!["after"]);
         let _ = child.kill();
     }
 }

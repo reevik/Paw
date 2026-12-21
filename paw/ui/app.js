@@ -24,7 +24,7 @@ const tauriInvoke = window.__TAURI__.core.invoke;
 const tauriListen = window.__TAURI__.event.listen;
 const DAEMON_COMMANDS = new Set([
   "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
-  "shell_open", "shell_run", "shell_write", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
+  "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
   "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level", "paw_agent_plugins", "paw_agent_plugin_result",
   "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
   "tray_update", "daemon_attach",
@@ -1685,7 +1685,28 @@ listen("shell:output", ({ payload: o }) => {
     S.partialMd = false;
     inPane(S, () => renderPartial(S));
   }
+  if (S.shellBusy) checkEcho(S);
 });
+
+// ---------- hidden input ----------
+// A running command that reads a password turns the terminal's echo off (the
+// shell module runs every command with it on, so typed answers show after the
+// question in the output). While it's off, the prompt shows nothing of what's
+// typed, as a terminal doesn't: the class hides the text, the draft isn't kept
+// when you leave the tab, and badges aren't drawn. Asked when the command
+// prints (a question usually ends in a partial line) and a few times a second
+// while it runs in a pane.
+async function checkEcho(S) {
+  if (!S.shellBusy || S.raw || S.shell == null || S.echoAsking) return;
+  S.echoAsking = true;
+  const echo = await invoke("shell_echo", { id: S.shell }).catch(() => true);
+  S.echoAsking = false;
+  const secret = S.shellBusy && !echo;
+  if (secret === !!S.secret) return;
+  S.secret = secret;
+  inPane(S, () => { renderHeader(); renderBackdrop(S); });
+}
+setInterval(() => { for (const S of sessions.values()) if (S.shellBusy && paneOf(S)) checkEcho(S); }, 250);
 
 // `clear`, `tput clear`, `reset`: the tab's output goes, as with /clear (what
 // the command printed after it still comes).
@@ -1702,6 +1723,7 @@ listen("shell:done", ({ payload: d }) => {
   if (!S) return;
   leaveTermView(S);
   S.shellBusy = false;
+  S.secret = false;
   if (S.partial) {
     // Keep a trailing unfinished line (e.g. printf without \n) as real output.
     pushLine(S, { stream: "shell", text: S.partial, ts: Date.now() });
@@ -1737,6 +1759,7 @@ listen("shell:exit", ({ payload: id }) => {
   leaveTermView(S);
   S.shell = null;
   S.shellBusy = false;
+  S.secret = false;
   sys(S, tx("shell exited — the next command starts a new one"));
   refresh(S);
 });
@@ -2524,7 +2547,7 @@ function syncTokens(S) {
 function renderBackdrop(S = curS()) {
   const wrap = $("input-wrap"), back = $("input-backdrop"), ta = $("input");
   if (!wrap || !back || !ta) return;
-  const atts = (S?.attachments ?? []).filter((a) => a.token);
+  const atts = S?.secret ? [] : (S?.attachments ?? []).filter((a) => a.token);
   const text = ta.value;
   const spots = [];
   for (const a of atts) for (let at = text.indexOf(a.token); at >= 0; at = text.indexOf(a.token, at + 1)) spots.push({ a, at });
@@ -4613,7 +4636,9 @@ function renderHeader() {
     stdin: isRunning(S) ? tx("Write to stdin…") : tx("Process ended — ⏎ restarts it and sends"),
     oneshot: isRunning(S) ? tx("Running… (⌘. to stop)") : tx("Prompt for {name}…", { name: S.agent.name }),
   }[S.mode];
-  $("input").placeholder = S.plugin ? pluginTabPlaceholder(S) : S.shellBusy ? tx("Input for the running command…  (Ctrl-C interrupts)") : S.task ? taskPlaceholder(S) : S.nodeOf ? nodePlaceholder(S)
+  $("input").classList.toggle("secret", !!(S.shellBusy && S.secret));
+  $("input").placeholder = S.plugin ? pluginTabPlaceholder(S) : S.shellBusy && S.secret ? tx("Hidden input for the running command: what you type isn't shown  (Ctrl-C interrupts)")
+    : S.shellBusy ? tx("Input for the running command…  (Ctrl-C interrupts)") : S.task ? taskPlaceholder(S) : S.nodeOf ? nodePlaceholder(S)
     : S.terminalOnly ? tx("Type a command… (no agent yet: connect a provider in Settings › Agents)") : ph;
   updateGlyph();
   $("sl-left").textContent = S.plugin ? `${pluginTabName(S)}  ·` : [S.agent.name, S.model || tx("default model")].join("  ·  ") + "  ·";
@@ -4665,7 +4690,7 @@ function select(sid) {
   const other = sid != null ? paneOf(sessions.get(sid)) : null;
   if (other && other !== focusedPane) { focusPane(other); return; }
   const prev = curS();
-  if (prev) prev.draft = $("input").value;
+  if (prev) prev.draft = prev.secret ? "" : $("input").value;
   activeId = sid;
   focusedPane.sid = sid;
   activePane = focusedPane;
@@ -6136,7 +6161,7 @@ function createPane() {
 function focusPane(P, focusInput = true) {
   if (!P) return;
   const prev = curS();
-  if (prev && focusedPane && focusedPane !== P) prev.draft = $("input").value;
+  if (prev && focusedPane && focusedPane !== P) prev.draft = prev.secret ? "" : $("input").value;
   focusedPane = activePane = P;
   activeId = P.sid;
   for (const p of panes.values()) p.root.classList.toggle("focused", p === P);

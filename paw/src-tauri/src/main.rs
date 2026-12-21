@@ -694,6 +694,7 @@ fn main() {
             shell::shell_open,
             shell::shell_run,
             shell::shell_write,
+            shell::shell_echo,
             shell::shell_interrupt,
             shell::shell_close,
             shell::shell_write_raw,

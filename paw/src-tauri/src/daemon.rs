@@ -34,7 +34,7 @@ pub const EVENTS: &[&str] = &[
 /// Commands that run in the daemon (the window passes them on).
 pub const COMMANDS: &[&str] = &[
     "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
-    "shell_open", "shell_run", "shell_write", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
+    "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
     "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level",
     "paw_agent_plugins", "paw_agent_plugin_result",
     "tray_update", "daemon_attach",
@@ -504,6 +504,7 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
         "shell_open" => ok(shell::shell_open(app.clone(), app.state(), arg(&a, "cwd")?, arg(&a, "shell")?)?),
         "shell_run" => ok(shell::shell_run(app.state(), arg(&a, "id")?, arg(&a, "command")?, arg(&a, "raw")?)?),
         "shell_write" => ok(shell::shell_write(app.state(), arg(&a, "id")?, arg(&a, "text")?)?),
+        "shell_echo" => ok(shell::shell_echo(app.state(), arg(&a, "id")?)?),
         "shell_interrupt" => ok(shell::shell_interrupt(app.state(), arg(&a, "id")?)?),
         "shell_close" => {
             shell::shell_close(app.state(), arg(&a, "id")?);

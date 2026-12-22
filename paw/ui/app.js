@@ -1643,6 +1643,8 @@ const AMBIGUOUS = new Set(("make find open say time watch test which help sort k
 // so does a tab without an agent (there's no one to answer).
 const ANSWERS = new Set("yes no ok okay sure yep yeah yup nope nah y n continue proceed go done thanks agreed correct right".split(" "));
 const ANSWER_STARTS = new Set("yes no ok okay sure yep yeah yup nope nah".split(" "));
+// Ambiguous words that, followed by a command's name, are a command line.
+const COMMAND_IDIOMS = new Set(["man", "which", "type", "time", "watch"]);
 // Punctuation that almost never appears in a natural-language request.
 const SHELL_SYNTAX = /[|&;<>`$*=]|(^|\s)--?[\w-]|(^|\s)(\.{0,2}\/|~\/)|\w\.\w+(\s|$)/;
 
@@ -1666,11 +1668,23 @@ function classify(raw, S = curS()) {
     if (words.length === 1 && ANSWERS.has(word)) return { shell: false };
     if (ANSWER_STARTS.has(word) && !SHELL_SYNTAX.test(rest)) return { shell: false };
   }
-  if (words.length === 1 || SHELL_SYNTAX.test(rest) || /^[\d\s%:.-]+$/.test(rest)) return { shell: true, command: text };
+  if (SHELL_SYNTAX.test(rest) || (words.length > 1 && /^[\d\s%:.-]+$/.test(rest))) return { shell: true, command: text };
+  // A word that is a command and a way to start a sentence ("touch", "say",
+  // "make", "find"…): unless the line looks like a command line (syntax above,
+  // or `make <target>`, `man <cmd>`, `which <cmd>`), it goes to the agent. A
+  // command sent to the agent by mistake costs a moment; a sentence run in
+  // the shell runs something no one meant to (`script`, `say`, `sort` waiting
+  // for input…). `!cmd` and Shell mode run anything; a tab without an agent
+  // has only the shell.
+  if (AMBIGUOUS.has(first.toLowerCase()) && !S?.terminalOnly) {
+    const idiom = words.length === 2 && (first === "make" || (COMMAND_IDIOMS.has(first) && isKnownCommand(words[1], S)));
+    return { shell: idiom, command: text };
+  }
+  if (words.length === 1) return { shell: true, command: text };
   // "Yes start", "Run the tests": commands are lowercase, sentences start capitalised.
   if (/^[A-Z][a-z]+[,.!]?$/.test(first) && words.length > 1) return { shell: false };
   if (AMBIGUOUS.has(first.toLowerCase())) {
-    // "make test", "man ls", "which git" — but not "make the tests pass".
+    // A tab without an agent: "make test", "man ls", "which git" — but not "make the tests pass".
     const two = words.length === 2;
     return { shell: two && (first === "make" || isKnownCommand(words[1], S)), command: text };
   }

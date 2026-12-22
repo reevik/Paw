@@ -13,6 +13,7 @@ mod specs;
 mod sessions;
 mod stats;
 mod plugins;
+mod plugin_http;
 mod files;
 mod images;
 mod menubar;
@@ -733,6 +734,13 @@ fn main() {
             plugins::plugin_storage_set,
             plugins::plugins_folder,
             plugins::plugin_log,
+            plugin_http::plugin_http_request,
+            plugin_http::plugin_http_allow,
+            plugin_http::plugin_http_forget,
+            plugin_http::plugin_http_list,
+            plugin_http::plugin_secret_set,
+            plugin_http::plugin_secret_has,
+            plugin_http::plugin_secret_delete,
             images::image_load,
             images::image_pick,
             images::image_nearby,

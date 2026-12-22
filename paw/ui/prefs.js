@@ -1480,7 +1480,7 @@ const PERMISSION_TEXT = {
   "files-write": tx("copy, move, rename and make files and folders, and move them to the Trash"),
   text: tx("open the text files you give it and save your changes to them"),
 };
-const plState = { catalog: null, installed: [], error: "", loading: false, busy: new Set(), appVersion: "" };
+const plState = { catalog: null, installed: [], net: {}, error: "", loading: false, busy: new Set(), appVersion: "" };
 const older = (a, b) => {
   const p = (v) => String(v ?? "").replace(/^v/, "").split(".").map((x) => parseInt(x, 10) || 0);
   const [x, y] = [p(a), p(b)];
@@ -1494,6 +1494,7 @@ async function loadPluginLists() {
   plState.error = "";
   renderPlugins();
   try { plState.installed = await invoke("plugins_installed", { withCode: false }); } catch (e) { plState.installed = []; }
+  try { plState.net = await invoke("plugin_http_list"); } catch { plState.net = {}; }
   try {
     plState.catalog = await invoke("plugins_catalog", { source: plSource() });
   } catch (e) {
@@ -1543,6 +1544,8 @@ function pluginCard(m, { installed, enabled, update, updateNeeds, needs, gone, t
       ${installed ? `<label class="switch" title="${esc(enabled ? tx("On") : tx("Off"))}"><input type="checkbox" data-pl-toggle="${esc(m.id)}" ${enabled ? "checked" : ""} /><span></span></label>` : ""}
     </div>
     ${m.description ? `<div class="pl-desc">${esc(m.description)}</div>` : ""}
+    ${installed && plState.net[m.id]?.origins?.length ? `<div class="pl-desc hint">${esc(tx("Connects to:"))} ${plState.net[m.id].origins.map((o) =>
+      `<span class="pl-perm">${esc(o)}</span> <a href="#" data-pl-forget="${esc(m.id)}" data-origin="${esc(o)}">${esc(tx("Take back"))}</a>`).join(" ")}</div>` : ""}
     <div class="pl-bottom"><div class="pl-perms">${permsHtml(m.permissions)}${tools
       ? `<span class="pl-perm pl-tools" title="${esc(tx("Paw Agent may use its tools in tabs beside the plugin's: {tools}", { tools: m.tools.map((t) => t.name).join(", ") }))}">${esc(tx("tools for Paw Agent"))}</span>` : ""}</div><div class="pl-actions">${actions}</div></div>
   </div>`;
@@ -1627,6 +1630,13 @@ document.addEventListener("click", async (e) => {
     if (!p || !confirm(tx("Remove “{name}”? What it stored is removed too.", { name: p.manifest.name }))) return;
     try { await invoke("plugin_remove", { id: p.manifest.id }); } catch (err) { alert(String(err)); }
     try { plState.installed = await invoke("plugins_installed", { withCode: false }); } catch {}
+    return renderPlugins();
+  }
+  const forget = t.closest?.("[data-pl-forget]");
+  if (forget) {
+    e.preventDefault();
+    try { await invoke("plugin_http_forget", { id: forget.dataset.plForget, origin: forget.dataset.origin }); } catch (err) { alert(String(err)); }
+    try { plState.net = await invoke("plugin_http_list"); } catch {}
     return renderPlugins();
   }
   const folder = t.closest?.("[data-pl-folder]");

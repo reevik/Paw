@@ -380,6 +380,11 @@ button:disabled { opacity: .4; pointer-events: none; }
 .plugin-pop .pp-q b { font-weight: 600; }
 .plugin-pop .pp-detail { margin-top: 4px; color: var(--text-3); font-size: 12px; }
 .plugin-pop .pp-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+/* Paw's own dialog for plugins: a host to allow, a secret to type (plugins.js › pawDialog). */
+.paw-dialog-back { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: rgba(0, 0, 0, .25); }
+.paw-dialog { position: static; min-width: 340px; max-width: 420px; }
+.paw-dialog .pp-text { margin-top: 6px; word-break: break-word; }
+.paw-dialog .pd-field { width: 100%; box-sizing: border-box; margin-top: 10px; padding: 5px 7px; font: inherit; border-radius: 5px; border: 1px solid var(--hair); background: var(--card-2); color: inherit; }
 /* paw.ui.input: a name edited in place, over a plugin's canvas. */
 .plugin-field {
   position: absolute; z-index: 5; box-sizing: border-box; padding: 1px 4px; margin: 0;

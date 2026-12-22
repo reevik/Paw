@@ -144,7 +144,7 @@ pub fn tools_allowed_from(source: &str) -> bool {
     source == OFFICIAL_SOURCE || (!source.is_empty() && !is_url(source))
 }
 
-fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     (2..=48).contains(&id.len()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !id.starts_with('-')
 }
 
@@ -535,6 +535,7 @@ pub fn plugin_set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<(
 #[tauri::command]
 pub fn plugin_remove(app: AppHandle, id: String) -> Result<(), String> {
     remove_in(&plugins_dir()?, &id)?;
+    crate::plugin_http::remove_plugin(&plugins_dir()?, &id);
     changed(&app);
     Ok(())
 }

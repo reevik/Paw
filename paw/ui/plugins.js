@@ -10,7 +10,9 @@
 //   events    — prompts sent, agent turns (time, tokens), shell commands
 //   prompt    — put text in the prompt, or send it to the tab's agent
 //   shell     — run a command in the tab's shell (shown there like typed)
-//   network   — fetch and friends (without it they're taken away)
+//   network   — paw.http (Paw makes the request: only to hosts the user
+//               approved, with secrets the plugin never sees) and fetch
+//               (without it they're taken away)
 //   tasks     — read the tasks' plans, and hear when they change
 //   views     — draw on a task's board (a view next to its graph), on a
 //               canvas handed to the worker; the view sees that task
@@ -296,6 +298,32 @@ const PLUGIN_BOOTSTRAP = String.raw`
         const o = opts || {};
         return call({ type: "ui-input", tab: tabId(o.tab), x: +o.x || 0, y: +o.y || 0, width: +o.width || 160, height: +o.height || 22, value: String(o.value ?? ""), select: Array.isArray(o.select) ? o.select.map(Number) : null, align: o.align === "center" ? "center" : "left" });
       },
+    }),
+    /** HTTP through Paw (needs "network"): any http(s) host, localhost too, no
+     *  CORS; Paw asks the user the first time a host is reached. A header
+     *  value may hold {{secret:name}}: Paw fills in the secret saved with
+     *  askSecret, only for the host it was saved for. */
+    http: Object.freeze({
+      /** opts: { method, headers, body (a string, or an object sent as JSON) };
+       *  resolves to { ok, status, url, headers, text, json() }. */
+      async request(url, opts) {
+        const o = opts || {};
+        const headers = { ...(o.headers || {}) };
+        let body = o.body ?? null;
+        if (body != null && typeof body !== "string") {
+          body = JSON.stringify(body);
+          if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) headers["Content-Type"] = "application/json";
+        }
+        const r = await call({ type: "http", url: String(url), method: String(o.method || "GET"), headers, body });
+        return { ...r, ok: r.status >= 200 && r.status < 300, json() { return JSON.parse(r.text); } };
+      },
+      /** Paw asks the user for a secret (an access token) in its own field,
+       *  keeps it in the Keychain for url's host and resolves to true (false:
+       *  cancelled). opts: { label, detail }. */
+      askSecret(name, url, opts) { return call({ type: "secret-ask", name: String(name), url: String(url), label: String((opts && opts.label) || ""), detail: String((opts && opts.detail) || "") }); },
+      /** The host a secret is saved for, or null. Never the secret. */
+      hasSecret(name) { return call({ type: "secret-has", name: String(name) }); },
+      forgetSecret(name) { return call({ type: "secret-forget", name: String(name) }); },
     }),
     /** The plugin's own storage, kept between launches. */
     storage: Object.freeze({
@@ -757,6 +785,41 @@ async function pluginMessage(entry, m) {
       inPane(v.S, renderTaskView);
       v.S.pluginTaskAt = 0; // the view hears it now (it draws the selection)
       pluginTaskChanged(v.S);
+      return;
+    }
+    case "http": {
+      if (!need("network")) return;
+      const args = { id, method: String(m.method ?? "GET"), url: String(m.url ?? ""), headers: Object.fromEntries(Object.entries(m.headers || {}).map(([k, v]) => [String(k), String(v)])), body: m.body == null ? null : String(m.body) };
+      try {
+        let r;
+        try { r = await invoke("plugin_http_request", args); } catch (e) {
+          const origin = String(e).match(/^PAW_HTTP_NOT_APPROVED (\S+)/)?.[1];
+          if (!origin) throw e;
+          if (!await pluginApproveOrigin(entry, origin)) throw tx("You didn't let {name} connect to {host}.", { name: entry.manifest.name, host: origin });
+          r = await invoke("plugin_http_request", args);
+        }
+        reply(entry, m.req, r);
+      } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
+      return;
+    }
+    case "secret-ask": {
+      if (!need("network")) return;
+      try {
+        const value = await pawDialog({
+          head: entry.manifest.name,
+          text: tx("{label} for {host}", { label: String(m.label || m.name).slice(0, 60), host: new URL(String(m.url)).origin }),
+          detail: (m.detail ? String(m.detail).slice(0, 300) + "\n" : "") + tx("Paw keeps it in the Keychain and sends it only to this host; the plugin never sees it."),
+          field: true, yes: tx("Save"),
+        });
+        if (value == null) return reply(entry, m.req, false);
+        await invoke("plugin_secret_set", { id, name: String(m.name), url: String(m.url), value });
+        reply(entry, m.req, true);
+      } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
+      return;
+    }
+    case "secret-has": case "secret-forget": {
+      if (!need("network")) return;
+      try { reply(entry, m.req, await invoke(m.type === "secret-has" ? "plugin_secret_has" : "plugin_secret_delete", { id, name: String(m.name) }) ?? null); } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
       return;
     }
     case "storage-get": {
@@ -1608,6 +1671,56 @@ function pluginConfirm(at, { question, detail, yes }) {
     document.addEventListener("mousedown", onDown, true);
     box.querySelector("[data-yes]").focus();
   });
+}
+
+/** Paw's own dialog in the middle of the window (not a plugin's): a question,
+ *  and with field: a password field. Resolves to true / the text, or null. */
+function pawDialog({ head, text, detail = "", field = false, yes = tx("Allow"), no = tx("Cancel") }) {
+  const back = div("paw-dialog-back");
+  const box = div("plugin-pop menu paw-dialog");
+  box.setAttribute("role", "dialog");
+  box.innerHTML = `<div class="pp-q"><b>${esc(head)}</b></div><div class="pp-text">${esc(text)}</div>` +
+    (field ? `<input class="pd-field" type="password" autocomplete="off" spellcheck="false">` : "") +
+    (detail ? `<div class="pp-detail">${esc(detail)}</div>` : "") +
+    `<div class="pp-acts"><button type="button" class="tk-btn" data-no>${esc(no)}</button><button type="button" class="tk-btn primary" data-yes>${esc(yes)}</button></div>`;
+  back.appendChild(box);
+  document.body.appendChild(back);
+  const input = box.querySelector(".pd-field");
+  return new Promise((resolve) => {
+    const done = (ok) => {
+      const v = ok ? (field ? input.value.trim() || null : true) : null;
+      if (ok && field && !v) return input.focus();
+      back.remove();
+      document.removeEventListener("keydown", onKey, true);
+      resolve(v);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); }
+      else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); done(true); }
+    };
+    box.querySelector("[data-yes]").onclick = () => done(true);
+    box.querySelector("[data-no]").onclick = () => done(false);
+    document.addEventListener("keydown", onKey, true);
+    (input || box.querySelector("[data-no]")).focus();
+  });
+}
+
+/** May this plugin connect to this origin? Asked once per origin at a time. */
+const originAsks = new Map();
+function pluginApproveOrigin(entry, origin) {
+  const key = `${entry.manifest.id} ${origin}`;
+  if (!originAsks.has(key)) {
+    originAsks.set(key, (async () => {
+      const ok = await pawDialog({
+        head: entry.manifest.name,
+        text: tx("{name} wants to connect to {host}.", { name: entry.manifest.name, host: origin }),
+        detail: tx("Allow it only if you set it up to. Settings › Plugins can take it back."),
+      });
+      if (ok) await invoke("plugin_http_allow", { id: entry.manifest.id, url: origin });
+      return !!ok;
+    })().finally(() => originAsks.delete(key)));
+  }
+  return originAsks.get(key);
 }
 
 /** paw.ui.input: a text field over the canvas (a name being edited in place). */

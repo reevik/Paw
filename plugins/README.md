@@ -13,6 +13,7 @@ their own. This folder is the **official catalog**.
 | [Snippets](snippets) | Saved prompts, back in the prompt with `/snip <name>` | commands, prompt |
 | [Plan Graph 3D](task-graph-3d) | A plan as a glowing 3D graph on its board (“3D” next to “Graph”) | views |
 | [File Browser](file-browser) | Your tab's folder as icons and thumbnails, like Finder, in a pane beside it (Paw's `/open`), following it as you cd; images in a tab of their own | tabs, images, files, files-write |
+| [Grafana](grafana) | Your Grafana dashboards in a tab, drawn as Grafana draws them (time series, stat, gauge, bar gauge, bar chart, pie, table, text, logs), with a time range picker, variables and auto-refresh (`/grafana setup <url>`) | commands, tabs, network |
 
 ### Why images go through Paw
 
@@ -130,7 +131,7 @@ and Paw refuses anything else.
 | `events` | hear about prompts sent, agent turns ending (time, tokens) and shell commands |
 | `prompt` | put text in a tab's prompt, or send it to the tab's agent |
 | `shell` | run commands in a tab's shell (they show in the tab, like typed) |
-| `network` | use `fetch` and friends (without it they're removed) |
+| `network` | make HTTP requests through Paw with `paw.http` (only to hosts you allowed, with secrets it never sees; Paw 1.7.0), and use `fetch` and friends (without it they're removed) |
 | `tasks` | read your plans and hear when they change |
 | `views` | draw on a plan's board, next to its graph (the view sees that plan) |
 | `tabs` | open tabs of its own (or panes beside a tab, in a split) and draw in them; it hears what's typed in them and the files dropped on them |
@@ -293,6 +294,25 @@ const about = await paw.files.info(path); // "files" is enough for this one
 // { path, name, kind ("folder" | "file" | "link"), size, items, partial, created,
 //   modified, mode ("rwxr-xr-x"), readonly, hidden, link } — a folder's size and
 //   items are added up, for 3 seconds at most (then partial: at least that much)
+
+// HTTP through Paw (needs "network"; Paw 1.7.0). Paw's backend makes the
+// request, so there's no CORS, and http:// and localhost work too (the
+// window's fetch can't reach them). The first request to an origin
+// (scheme://host:port) asks the user; Settings › Plugins lists the origins
+// a plugin may reach and can take them back. Redirects stay on the origin.
+// 60 s per request, 20 MB per answer, 4 MB per body.
+const r = await paw.http.request("https://grafana.example.com/api/search", {
+  method: "POST", headers: { Accept: "application/json" }, body: { query: "cpu" }, // an object goes as JSON
+});
+// { ok, status, url, headers, text, json() }
+// Secrets (an access token): Paw asks the user in a field of its own, keeps
+// it in the Keychain bound to that URL's origin and resolves to true (false:
+// cancelled). The plugin never sees it: it writes {{secret:name}} in a
+// header, and Paw fills it in, only in requests to that origin.
+await paw.http.askSecret("token", "https://grafana.example.com", { label: "API token", detail: "Where to make one…" });
+await paw.http.request(url, { headers: { Authorization: "Bearer {{secret:token}}" } });
+await paw.http.hasSecret("token");    // the origin it's saved for, or null
+await paw.http.forgetSecret("token");
 
 // Popups over a plugin's tab (needs "tabs"), at x, y on its canvas (as a
 // pointer event gives them): the window's own menu, "Are you sure?", and a

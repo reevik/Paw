@@ -71,6 +71,13 @@ I18N.add("de", {
   "Built with Tauri {version} and Rig": "Gebaut mit Tauri {version} und Rig",
   "{n} projects and their licenses": "{n} Projekte und ihre Lizenzen",
   // plugins.js
+  "You didn't let {name} connect to {host}.": "Du hast {name} nicht erlaubt, sich mit {host} zu verbinden.",
+  "{label} for {host}": "{label} für {host}",
+  "Paw keeps it in the Keychain and sends it only to this host; the plugin never sees it.": "Paw bewahrt es im Schlüsselbund auf und sendet es nur an diesen Host; das Plugin sieht es nie.",
+  "{name} wants to connect to {host}.": "{name} möchte sich mit {host} verbinden.",
+  "Allow it only if you set it up to. Settings › Plugins can take it back.": "Erlaube es nur, wenn du es so eingerichtet hast. Unter Einstellungen › Plugins lässt es sich zurücknehmen.",
+  "Connects to:": "Verbindet sich mit:",
+  "Take back": "Zurücknehmen",
   "add slash commands and print in your tabs": "Slash-Befehle hinzufügen und in deinen Tabs ausgeben",
   "show text in the status bar": "Text in der Statusleiste anzeigen",
   "see your prompts, agent turns (time, tokens) and shell commands": "deine Eingaben, Agent-Durchläufe (Zeit, Tokens) und Shell-Befehle sehen",

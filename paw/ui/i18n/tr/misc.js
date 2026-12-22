@@ -71,6 +71,13 @@ I18N.add("tr", {
   "Built with Tauri {version} and Rig": "Tauri {version} ve Rig ile geliştirildi",
   "{n} projects and their licenses": "{n} proje ve lisansları",
   // plugins.js
+  "You didn't let {name} connect to {host}.": "{name} eklentisinin {host} adresine bağlanmasına izin vermedin.",
+  "{label} for {host}": "{host} için {label}",
+  "Paw keeps it in the Keychain and sends it only to this host; the plugin never sees it.": "Paw bunu Anahtar Zinciri'nde saklar ve yalnızca bu adrese gönderir; eklenti onu hiç görmez.",
+  "{name} wants to connect to {host}.": "{name}, {host} adresine bağlanmak istiyor.",
+  "Allow it only if you set it up to. Settings › Plugins can take it back.": "Yalnızca bunu sen kurduysan izin ver. Ayarlar › Eklentiler'den geri alabilirsin.",
+  "Connects to:": "Bağlandığı adresler:",
+  "Take back": "Geri al",
   "add slash commands and print in your tabs": "eğik çizgi komutları eklemek ve sekmelerinize yazmak",
   "show text in the status bar": "durum çubuğunda metin göstermek",
   "see your prompts, agent turns (time, tokens) and shell commands": "istemlerinizi, ajan turlarını (süre, token) ve kabuk komutlarını görmek",

@@ -1,0 +1,102 @@
+{
+  "id": "grafana",
+  "name": "Grafana",
+  "version": "1.0.0",
+  "description": "Your Grafana dashboards in a Paw tab, drawn as Grafana draws them: time series, stat, gauge, bar gauge, bar chart, pie chart, table, text and logs panels, in the dashboard's own grid, colors, units and thresholds. Time range picker, drag on a chart to zoom in, variables, collapsible rows, auto-refresh. Set it up with /grafana setup <url> and a service account token (kept in the Keychain; the plugin never sees it). Paw Agent beside it can read what a dashboard shows.",
+  "author": "Erhan Bağdemir",
+  "license": "MIT",
+  "homepage": "https://github.com/reevik/Paw/tree/main/plugins/grafana",
+  "min_paw": "1.7.0",
+  "permissions": [
+    "commands",
+    "tabs",
+    "network"
+  ],
+  "main": "main.js",
+  "files": [
+    "main.js",
+    "SKILL.md"
+  ],
+  "skill": "SKILL.md",
+  "tools": [
+    {
+      "name": "shown",
+      "description": "What the Grafana tab shows: the dashboard (title, uid, link), its time range, its variables and their values, and its panels (id, title, type) with a summary of each panel's data (per series: last, min, max, mean, with the panel's unit).",
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "panel_data",
+      "description": "One panel's data as the tab has it, for the current time range: per series its name, labels and points ([time ISO, value], at most `points` of them, evenly picked), or a table's rows.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "panel": {
+            "type": "string",
+            "description": "The panel's id or title."
+          },
+          "points": {
+            "type": "integer",
+            "description": "At most this many points per series (default 60, at most 500)."
+          }
+        },
+        "required": [
+          "panel"
+        ]
+      }
+    },
+    {
+      "name": "search",
+      "description": "Search the Grafana instance's dashboards by title: their uid, title, folder and link.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words of the title (empty: all, up to 100)."
+          }
+        }
+      }
+    },
+    {
+      "name": "open",
+      "description": "Show a dashboard in the Grafana tab: by uid, title, or a Grafana link (its time range and variables are taken from the link).",
+      "input": {
+        "type": "object",
+        "properties": {
+          "dashboard": {
+            "type": "string",
+            "description": "A dashboard uid, title or Grafana link."
+          }
+        },
+        "required": [
+          "dashboard"
+        ]
+      },
+      "changes": true
+    },
+    {
+      "name": "set_time",
+      "description": "Change the Grafana tab's time range, as its time picker does. Grafana's syntax (now-6h, now-1d/d, now) or ISO times.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "The start: now-6h, now-7d, now/d, 2025-01-31T10:00:00Z…"
+          },
+          "to": {
+            "type": "string",
+            "description": "The end (default now)."
+          }
+        },
+        "required": [
+          "from"
+        ]
+      },
+      "changes": true
+    }
+  ]
+}

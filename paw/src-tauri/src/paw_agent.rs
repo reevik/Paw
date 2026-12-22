@@ -2368,7 +2368,11 @@ that older process read Paw's sign-ins and keys from the Keychain. Quit Paw from
         read(crate::paths::keychain_service(), account)
     }
 
+    /// Saved anew (the old item deleted first): an item keeps the access list
+    /// of the program that created it, so overwriting one another Paw build
+    /// saved would leave this one unable to read it.
     pub fn set_item(account: &str, value: &str) -> Result<(), String> {
+        let _ = store::delete(crate::paths::keychain_service(), account);
         set_generic_password(crate::paths::keychain_service(), account, value.as_bytes()).map_err(|e| e.to_string())
     }
 

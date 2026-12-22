@@ -74,7 +74,7 @@ fn account(id: &str, name: &str) -> String {
 
 /// `{{secret:name}}` in `text`, filled in with secrets bound to `origin`.
 /// One bound elsewhere, or not saved, is refused.
-pub fn fill_secrets(text: &str, origin: &str, net: &PluginNet, get: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+pub fn fill_secrets(text: &str, origin: &str, net: &PluginNet, get: &dyn Fn(&str) -> Result<String, String>) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find("{{secret:") {
@@ -87,7 +87,7 @@ pub fn fill_secrets(text: &str, origin: &str, net: &PluginNet, get: &dyn Fn(&str
             Some(o) => return Err(format!("The secret “{name}” may only be sent to {o}")),
             None => return Err(format!("No secret “{name}” is saved")),
         }
-        out.push_str(&get(name).ok_or_else(|| format!("No secret “{name}” is saved"))?);
+        out.push_str(&get(name)?);
         rest = &after[j + 2..];
     }
     out.push_str(rest);
@@ -118,7 +118,16 @@ pub async fn request(dir: &Path, id: &str, method: &str, url: &str, headers: &BT
     if body.as_ref().is_some_and(|b| b.len() > BODY_LIMIT) {
         return Err(format!("A request body can be up to {} MB", BODY_LIMIT / 1024 / 1024));
     }
-    let get = |name: &str| crate::paw_agent::keychain::item(&account(id, name));
+    let get = |name: &str| {
+        let acct = account(id, name);
+        crate::paw_agent::keychain::item(&acct).ok_or_else(|| {
+            if crate::paw_agent::keychain::has_item(&acct) {
+                format!("The secret “{name}” is in the Keychain but this Paw may not read it (saved by another build?): run setup again")
+            } else {
+                format!("No secret “{name}” is saved")
+            }
+        })
+    };
     let mut hm = reqwest::header::HeaderMap::new();
     for (k, v) in headers.iter().take(40) {
         if forbidden_header(k) {
@@ -316,7 +325,7 @@ mod tests {
     fn secrets_stay_with_their_origin() {
         let mut net = PluginNet::default();
         net.secrets.insert("token".into(), "https://g.example.com".into());
-        let get = |_: &str| Some("s3cr3t".to_string());
+        let get = |_: &str| Ok("s3cr3t".to_string());
         assert_eq!(fill_secrets("Bearer {{secret:token}}", "https://g.example.com", &net, &get).unwrap(), "Bearer s3cr3t");
         assert!(fill_secrets("Bearer {{secret:token}}", "https://evil.example.com", &net, &get).is_err());
         assert!(fill_secrets("{{secret:other}}", "https://g.example.com", &net, &get).is_err());

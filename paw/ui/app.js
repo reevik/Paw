@@ -1636,6 +1636,13 @@ const AMBIGUOUS = new Set(("make find open say time watch test which help sort k
   "move copy rename build start stop review describe tell can do is are why how please create implement " +
   "refactor summarize compare convert clean format debug deploy search replace rewrite generate document " +
   "analyze optimize improve let lets i we you explain").split(" "));
+// Answers to an agent's question. `yes` is also a command (it prints "y"
+// forever), `go` too; a lone one of these is an answer, and so is a line that
+// starts with an answer word and has nothing of a command line in it ("yes,
+// go ahead", "no thanks"). `yes | head`, `!yes` and Shell mode still run it;
+// so does a tab without an agent (there's no one to answer).
+const ANSWERS = new Set("yes no ok okay sure yep yeah yup nope nah y n continue proceed go done thanks agreed correct right".split(" "));
+const ANSWER_STARTS = new Set("yes no ok okay sure yep yeah yup nope nah".split(" "));
 // Punctuation that almost never appears in a natural-language request.
 const SHELL_SYNTAX = /[|&;<>`$*=]|(^|\s)--?[\w-]|(^|\s)(\.{0,2}\/|~\/)|\w\.\w+(\s|$)/;
 
@@ -1654,6 +1661,11 @@ function classify(raw, S = curS()) {
   if (first.startsWith("/") && isKnownCommand(first, S)) return { shell: true, command: text };
   if (!isKnownCommand(first, S)) return { shell: false };
   const rest = words.slice(1).join(" ");
+  if (!S?.terminalOnly) {
+    const word = first.toLowerCase();
+    if (words.length === 1 && ANSWERS.has(word)) return { shell: false };
+    if (ANSWER_STARTS.has(word) && !SHELL_SYNTAX.test(rest)) return { shell: false };
+  }
   if (words.length === 1 || SHELL_SYNTAX.test(rest) || /^[\d\s%:.-]+$/.test(rest)) return { shell: true, command: text };
   // "Yes start", "Run the tests": commands are lowercase, sentences start capitalised.
   if (/^[A-Z][a-z]+[,.!]?$/.test(first) && words.length > 1) return { shell: false };

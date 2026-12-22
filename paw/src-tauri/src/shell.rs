@@ -71,6 +71,32 @@ fn kill_shell(s: &mut Shell) {
     let _ = s.child.kill();
 }
 
+/// Chunks read but not parsed yet, at most. A command that prints faster than
+/// its lines are handled (`yes`, `cat` of a huge file) then waits, as it would
+/// on a terminal, instead of piling up output in memory: unbounded, what came
+/// after a Ctrl-C (the end of the command) sat behind gigabytes of it, and the
+/// command looked as if it couldn't be stopped.
+const CHUNKS_QUEUED: usize = 16;
+
+/// The terminal's output, read on a thread of its own (reading blocks), in chunks.
+fn spawn_reader(mut reader: Box<dyn Read + Send>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (chunks_tx, chunks) = std::sync::mpsc::sync_channel::<Vec<u8>>(CHUNKS_QUEUED);
+    thread::spawn(move || {
+        let mut buf = [0u8; 16384];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if chunks_tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    chunks
+}
+
 #[derive(Clone, Serialize)]
 struct OutputEvent {
     id: u32,
@@ -505,11 +531,15 @@ impl Parser {
 
     fn step_line(&mut self, out: &mut Vec<Item>) -> bool {
         let nl = self.pending.iter().position(|&b| b == b'\n');
-        let mk = find(&self.pending, MARK);
-        let alt = if self.ready { find_any(&self.pending, &ALT_ENTER) } else { None };
+        // Only what comes before the line's end counts (none of these sequences
+        // holds a newline), so only the line is searched: searching all that's
+        // pending for every line made a chunk of many short lines quadratic.
+        let line = &self.pending[..nl.unwrap_or(self.pending.len())];
+        let mk = find(line, MARK);
+        let alt = if self.ready { find_any(line, &ALT_ENTER) } else { None };
         let first = |x: Option<usize>| x.unwrap_or(usize::MAX);
 
-        let clear = if self.ready { find_any(&self.pending, &CLEAR) } else { None };
+        let clear = if self.ready { find_any(line, &CLEAR) } else { None };
         if let Some((c, len)) = clear {
             if c < first(mk) && c < first(nl) && c < alt.map_or(usize::MAX, |(a, _)| a) {
                 // What came before it on this line is cleared too.
@@ -666,20 +696,7 @@ pub fn shell_open(app: AppHandle, state: State<'_, ShellManager>, cwd: String, s
     let shells = state.shells.clone();
     // Reading blocks, so it has a thread of its own; the parser wakes up now
     // and then without output too, to notice a shell whose startup waits.
-    let (chunks_tx, chunks) = std::sync::mpsc::channel::<Vec<u8>>();
-    thread::spawn(move || {
-        let mut buf = [0u8; 16384];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if chunks_tx.send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    let chunks = spawn_reader(reader);
     thread::spawn(move || {
         use std::sync::mpsc::RecvTimeoutError;
         let mut parser = Parser::new();
@@ -1286,6 +1303,69 @@ mod echo_tests {
         let got = until(&done);
         assert_eq!(got, vec!["after"]);
         let _ = child.kill();
+    }
+}
+
+#[cfg(test)]
+mod interrupt_tests {
+    use super::*;
+
+    /// A flood of output (`yes`) stops at Ctrl-C, in bash and in zsh set up
+    /// as Paw sets them up. `cargo test ctrl_c_stops -- --nocapture`
+    #[test]
+    fn ctrl_c_stops_a_command_that_floods_the_output() {
+        for shell in ["/bin/bash", "/bin/zsh"] {
+            if !std::path::Path::new(shell).exists() {
+                continue;
+            }
+            let pair = native_pty_system().openpty(PtySize { rows: 50, cols: 160, pixel_width: 0, pixel_height: 0 }).unwrap();
+            let mut cmd = CommandBuilder::new(shell);
+            if shell.ends_with("bash") {
+                cmd.args(["--norc", "--noprofile", "-i"]);
+            } else {
+                cmd.args(["-l", "-i"]);
+                cmd.env("ZDOTDIR", prepare_zdotdir().unwrap());
+            }
+            cmd.env("TERM", "xterm-256color");
+            let mut child = pair.slave.spawn_command(cmd).unwrap();
+            drop(pair.slave);
+            let master = pair.master;
+            // As Paw reads it: the reader thread, and a parser taking its chunks.
+            let chunks = spawn_reader(master.try_clone_reader().unwrap());
+            let mut writer = master.take_writer().unwrap();
+            if shell.ends_with("bash") {
+                writer.write_all(bash_setup_line().as_bytes()).unwrap();
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let mut p = Parser::new();
+                while let Ok(c) = chunks.recv() {
+                    for it in p.feed(&c) { if matches!(it, Item::Line(_)) { continue; } let _ = tx.send(it); }
+                    let _ = tx.send(Item::Line(String::new())); // a chunk was parsed
+                }
+            });
+            let wait = |what: &str, secs: u64, stop: &dyn Fn(&Item) -> bool| -> usize {
+                let end = std::time::Instant::now() + Duration::from_secs(secs);
+                let mut lines = 0;
+                while std::time::Instant::now() < end {
+                    if let Ok(it) = rx.recv_timeout(Duration::from_millis(100)) {
+                        if matches!(it, Item::Line(_)) { lines += 1; }
+                        if stop(&it) { return lines; }
+                    }
+                }
+                panic!("{shell}: no {what} within {secs}s ({lines} lines)");
+            };
+            wait("ready", 15, &|it| matches!(it, Item::Ready(_)));
+            echo_off(&*master);
+            writer.write_all(format!("__paw_run {}\n", sq(&with_echo("yes"))).as_bytes()).unwrap();
+            wait("output", 5, &|it| matches!(it, Item::Line(_)));
+            thread::sleep(Duration::from_millis(300));
+            writer.write_all(b"\x03").unwrap();
+            writer.flush().unwrap();
+            let after = wait("end of the command", 5, &|it| matches!(it, Item::Done(..)));
+            println!("{shell}: stopped; {after} chunks parsed after Ctrl-C");
+            let _ = child.kill();
+        }
     }
 }
 

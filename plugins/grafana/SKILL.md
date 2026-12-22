@@ -12,6 +12,9 @@ shows (a spike, a value, an error rate), or to bring up a dashboard.
   points (the default 60) unless you need more.
 - `grafana__search` finds dashboards by title; `grafana__open` shows one (a
   uid from search, a title, or a Grafana link the user pasted).
+- Several Grafana instances can be set up; `grafana__shown` lists them
+  (`instances`) and says which is current. `grafana__search` and
+  `grafana__open` take `instance` to switch (a pasted link picks its own).
 - `grafana__set_time` changes the time range: Grafana's syntax (`now-6h`,
   `now-7d`, `now/d` for today, `now-1d/d` for yesterday) or ISO times. Say
   what you changed.

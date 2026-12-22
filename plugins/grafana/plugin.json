@@ -1,8 +1,8 @@
 {
   "id": "grafana",
   "name": "Grafana",
-  "version": "1.3.1",
-  "description": "Your Grafana dashboards in a Paw tab, drawn as Grafana draws them: time series, stat, gauge, bar gauge, bar chart, pie chart, table, text and logs panels, in the dashboard's own grid, colors, units and thresholds. Time range picker, drag on a chart to zoom in, variables, collapsible rows, auto-refresh. Zoom (in, out, 100 %, fit to the tab), a layout for crowded dashboards (wrap, scroll sideways or squeeze), chart proportions kept as panels grow or shrink, and chart styles (series colors and lines; the rest follows Paw's theme), under ⚙. Set it up with /grafana setup <url> and a service account token (kept in the Keychain; the plugin never sees it). Paw Agent beside it can read what a dashboard shows.",
+  "version": "1.4.0",
+  "description": "Your Grafana dashboards in a Paw tab, drawn as Grafana draws them: time series, stat, gauge, bar gauge, bar chart, pie chart, table, text and logs panels, in the dashboard's own grid, colors, units and thresholds. Time range picker, drag on a chart to zoom in, variables, collapsible rows, auto-refresh. Zoom (in, out, 100 %, fit to the tab), a layout for crowded dashboards (wrap, scroll sideways or squeeze), chart proportions kept as panels grow or shrink, and chart styles (series colors and lines; the rest follows Paw's theme), under ⚙. Set it up with /grafana setup <url> (several instances: --name, then /grafana use <name> or the instance menu in the tab) and a service account token (kept in the Keychain; the plugin never sees it). Paw Agent beside it can read what a dashboard shows.",
   "author": "Erhan Bağdemir",
   "license": "MIT",
   "homepage": "https://github.com/reevik/Paw/tree/main/plugins/grafana",
@@ -25,7 +25,8 @@
       "input": {
         "type": "object",
         "properties": {}
-      }
+      },
+      "parameters": null
     },
     {
       "name": "panel_data",
@@ -45,11 +46,12 @@
         "required": [
           "panel"
         ]
-      }
+      },
+      "parameters": null
     },
     {
       "name": "search",
-      "description": "Search the Grafana instance's dashboards by title: their uid, title, folder and link.",
+      "description": "Search the Grafana instance's dashboards by title: their uid, title, folder and link. Several instances: `instance` picks one (and makes it the tab's).",
       "input": {
         "type": "object",
         "properties": {
@@ -58,7 +60,8 @@
             "description": "Words of the title (empty: all, up to 100)."
           }
         }
-      }
+      },
+      "parameters": null
     },
     {
       "name": "open",
@@ -75,7 +78,8 @@
           "dashboard"
         ]
       },
-      "changes": true
+      "changes": true,
+      "parameters": null
     },
     {
       "name": "set_time",
@@ -96,7 +100,8 @@
           "from"
         ]
       },
-      "changes": true
+      "changes": true,
+      "parameters": null
     }
   ]
 }

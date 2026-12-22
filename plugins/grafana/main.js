@@ -5,9 +5,13 @@
 //                               token in its own field (kept in the Keychain,
 //                               sent only to that host; this plugin never sees it)
 //   /grafana setup <url> --no-token   an instance that lets anyone in
+//   /grafana setup <url> --name prod  several instances: each has a name
+//                               (default: from the host) and its own token
+//   /grafana instances          the instances; /grafana use <name> switches
 //   /grafana                    the dashboards, in the Grafana tab
-//   /grafana <words | uid | link>   find one and show it
-//   /grafana logout             forget the token
+//   /grafana <words | uid | link>   find one and show it (a link picks its
+//                               instance; <name>:<dashboard> picks one too)
+//   /grafana logout [name]      forget an instance and its token
 //
 // Requests go through paw.http (Paw's backend makes them: no CORS, http and
 // localhost work too). A dashboard: GET /api/dashboards/uid/<uid>; each panel's
@@ -16,7 +20,7 @@
 // time series, stat, gauge, bar gauge, bar chart, pie chart, table, text, logs;
 // anything else gets a placeholder with its type.
 
-const SECRET = "token";
+const SECRET = "token"; // the first instance's (and 1.3's) token; others: token-<name>
 const FONT = "-apple-system, system-ui, sans-serif";
 const CELL = 30, GAP = 8;               // Grafana's grid: 30px rows, 8px margins
 const PAD = 10, BAR = 34;               // around the grid; the variables bar
@@ -24,11 +28,65 @@ const ZOOMS = [0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
 // ---------- settings and requests ----------
 
-let config = null; // { url, auth }
+// Instances: { name: { url, auth, secret } }, one of them current. `config`
+// is the current one ({ name, url, auth, secret }) or null.
+let instances = null, current = null, config = null;
 async function loadConfig() {
-  if (!config) config = (await paw.storage.get("config")) || null;
+  if (instances) return config;
+  instances = (await paw.storage.get("instances")) || null;
+  current = (await paw.storage.get("current")) || null;
+  if (!instances) {
+    instances = {};
+    const old = await paw.storage.get("config"); // 1.3: one instance
+    if (old && old.url) {
+      current = nameFor(old.url);
+      instances[current] = { url: old.url, auth: !!old.auth, secret: SECRET };
+      await saveInstances();
+      await paw.storage.set("config", null);
+    }
+  }
+  pickCurrent(current);
   return config;
 }
+function pickCurrent(name) {
+  if (!instances[name]) name = Object.keys(instances)[0] || null;
+  current = name;
+  config = name ? { name, ...instances[name] } : null;
+}
+async function saveInstances() {
+  await paw.storage.set("instances", instances);
+  await paw.storage.set("current", current);
+}
+/** A name from a URL's host: grafana.example.com → grafana-example-com (first label if that's unique enough). */
+function nameFor(url) {
+  const host = new URL(url).hostname.toLowerCase();
+  const n = host.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || "grafana";
+  return n;
+}
+function cleanName(n) {
+  const s = String(n || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
+  if (!s) throw new Error("An instance's name is letters, digits, - and _");
+  return s;
+}
+/** The instance a name, or a link to it, means. */
+function instanceFor(what) {
+  const s = String(what || "").trim();
+  if (!s || !instances) return null;
+  if (instances[s.toLowerCase()]) return s.toLowerCase();
+  if (/^https?:\/\//i.test(s)) {
+    const hits = Object.entries(instances).filter(([, i]) => s.toLowerCase().startsWith(i.url.toLowerCase()));
+    hits.sort((a, b) => b[1].url.length - a[1].url.length);
+    if (hits.length) return hits[0][0];
+  }
+  return null;
+}
+async function useInstance(name) {
+  if (name === current) return;
+  pickCurrent(name);
+  await saveInstances();
+  for (const t of tabs) { t.list = null; t.filter = ""; t.st.uid = null; t.start(); }
+}
+const instanceList = () => Object.entries(instances || {}).map(([name, i]) => ({ name, url: i.url, current: name === current }));
 
 // Feather's folder outline on the canvas, size px wide, in color.
 const FOLDER_PATH = "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z";
@@ -84,9 +142,9 @@ async function api(path, opts = {}) {
   const c = await loadConfig();
   if (!c) throw new GrafanaError("Grafana isn't set up: run /grafana setup <url>");
   const headers = { Accept: "application/json", ...(opts.headers || {}) };
-  if (c.auth) headers.Authorization = "Bearer {{secret:" + SECRET + "}}";
+  if (c.auth) headers.Authorization = "Bearer {{secret:" + (c.secret || SECRET) + "}}";
   const r = await paw.http.request(c.url + path, { method: opts.method || "GET", headers, body: opts.body ?? null });
-  if (r.status === 401) throw new GrafanaError("Grafana didn't take the token (401): run /grafana setup " + c.url + " for a new one");
+  if (r.status === 401) throw new GrafanaError("Grafana didn't take the token (401): run /grafana setup " + c.url + " --name " + c.name + " for a new one");
   if (r.status === 403) throw new GrafanaError("The token may not do that (403): " + path.split("?")[0]);
   let data = null;
   try { data = r.text ? JSON.parse(r.text) : null; } catch {}
@@ -493,6 +551,7 @@ class GrafanaTab {
     this.size(ctx);
     this.theme = ctx.theme || {};
     const st = ctx.state || {};
+    this.instance = st.instance || null;
     this.st = { uid: st.uid || null, from: st.from || "now-6h", to: st.to || "now", vars: st.vars || {}, refresh: st.refresh || "", collapsed: st.collapsed || {}, zoom: st.zoom ?? 1 };
     this.scrollX = 0;
     this.dashTime = !st.from; // no range of its own yet: the dashboard's
@@ -549,12 +608,13 @@ class GrafanaTab {
 
   save() {
     const { uid, from, to, vars, refresh, collapsed, zoom } = this.st;
-    this.ctx.setState({ uid, from, to, vars, refresh, collapsed, zoom });
+    this.ctx.setState({ uid, from, to, vars, refresh, collapsed, zoom, instance: current });
   }
 
   async start() {
     try {
       await loadConfig();
+      if (this.instance) { const n = this.instance; this.instance = null; if (instances[n] && n !== current) { pickCurrent(n); await saveInstances(); } }
       if (!config) { this.error = "Grafana isn't set up.\nRun /grafana setup <url> in a terminal tab: Paw asks for a service account token."; this.chrome(); return this.draw(); }
       if (this.st.uid) await this.load(); else await this.showList();
     } catch (e) { this.fail(e); }
@@ -759,7 +819,7 @@ class GrafanaTab {
     const c = this.ctx;
     if (this.dash) {
       c.setActions([
-        { id: "list", label: "Dashboards", icon: ICONS.folder, title: "All dashboards" },
+        { id: "list", label: Object.keys(instances || {}).length > 1 ? current : "Dashboards", icon: ICONS.folder, title: "All dashboards on " + (config ? config.url : "") },
         { id: "range", label: rangeText(this.st.from, this.st.to), icon: ICONS.clock, title: "Time range" },
         { id: "back", label: "‹", title: "Earlier (by the range's length)" },
         { id: "fwd", label: "›", title: "Later", disabled: this.st.to === "now" },
@@ -774,7 +834,8 @@ class GrafanaTab {
       const n = this.panels.filter((x) => x.error).length;
       c.setStatus(this.loading ? "Loading…" : n ? `${n} panel${n > 1 ? "s" : ""} failed` : this.loadedAt ? "Updated " + fmtDate(this.loadedAt, false, true) : "");
     } else {
-      c.setActions(config ? [{ id: "search", label: this.filter || "Search", icon: ICONS.search, title: "Search dashboards" }, { id: "reload-list", label: "Refresh" }, { id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" }] : [{ id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" }]);
+      const pickInst = Object.keys(instances || {}).length > 1 ? [{ id: "instance", label: current, title: "Grafana instance" }] : [];
+      c.setActions(config ? [...pickInst, { id: "search", label: this.filter || "Search", icon: ICONS.search, title: "Search dashboards" }, { id: "reload-list", label: "Refresh" }, { id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" }] : [{ id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" }]);
       c.setStatus(this.loading ? "Loading…" : this.list ? `${this.list.length} dashboards` : "");
     }
     c.setCursor(this.loading && !this.panels.some((x) => x.data) ? "progress" : "default");
@@ -784,6 +845,11 @@ class GrafanaTab {
     try {
       if (id === "list") return this.showList("");
       if (id === "reload-list") return this.showList();
+      if (id === "instance") {
+        const pick = await paw.ui.menu(instanceList().map((i) => ({ id: i.name, label: i.name, sub: i.url.replace(/^https?:\/\//, ""), check: i.current })), { x: 10, y: 0 });
+        if (pick) await useInstance(pick);
+        return;
+      }
       if (id === "search") {
         const q = await paw.ui.input({ x: Math.max(10, this.w - 330), y: 8, width: 300, height: 24, value: this.filter, select: [0, this.filter.length] });
         if (q != null) return this.showList(q);
@@ -1217,12 +1283,20 @@ class GrafanaTab {
 
   // ---------- Paw Agent's tools ----------
 
+  async switchTo(instance) {
+    const n = instanceFor(instance);
+    if (!n) throw new Error(`No Grafana instance “${instance}”: ${instanceList().map((i) => i.name).join(", ")}`);
+    await useInstance(n);
+  }
+
   tools() {
     const c = this.ctx;
     c.tool("shown", () => {
       if (!config) return { note: "Grafana isn't set up: the user runs /grafana setup <url> in a terminal tab." };
-      if (!this.dash) return { instance: config.url, dashboards: (this.list || []).slice(0, 100).map((d) => ({ uid: d.uid, title: d.title, folder: d.folder })), note: this.error || "No dashboard is open: grafana__open shows one." };
+      const others = instanceList().length > 1 ? { instances: instanceList() } : {};
+      if (!this.dash) return { instance: config.name, url: config.url, ...others, dashboards: (this.list || []).slice(0, 100).map((d) => ({ uid: d.uid, title: d.title, folder: d.folder })), note: this.error || "No dashboard is open: grafana__open shows one." };
       return {
+        instance: config.name, ...others,
         dashboard: this.dash.title, uid: this.st.uid, link: dashLink(this.st.uid),
         time: { from: this.st.from, to: this.st.to, shown: rangeText(this.st.from, this.st.to), fromISO: this.range && new Date(this.range.from).toISOString(), toISO: this.range && new Date(this.range.to).toISOString() },
         refresh: this.st.refresh || "off",
@@ -1249,12 +1323,16 @@ class GrafanaTab {
       if (x.data.logs.length) return { panel: x.p.title, type: x.p.type, lines: x.data.logs.slice(0, n).map((l) => ({ time: new Date(l.time).toISOString(), line: l.line.slice(0, 500) })) };
       return { panel: x.p.title, type: x.p.type, tables: x.data.tables.slice(0, 5).map((t) => ({ name: t.name, columns: t.fields.map((f) => f.name), rows: rowsOf(t).slice(0, n) })) };
     });
-    c.tool("search", async ({ query }) => {
+    c.tool("search", async ({ query, instance }) => {
       await loadConfig();
+      if (instance) await this.switchTo(instance);
       const hits = await search(query || "");
-      return { instance: config.url, dashboards: hits.map((d) => ({ uid: d.uid, title: d.title, folder: d.folder, tags: d.tags, link: d.url })) };
+      return { instance: config.name, url: config.url, dashboards: hits.map((d) => ({ uid: d.uid, title: d.title, folder: d.folder, tags: d.tags, link: d.url })) };
     });
-    c.tool("open", async ({ dashboard }) => {
+    c.tool("open", async ({ dashboard, instance }) => {
+      await loadConfig();
+      if (instance) await this.switchTo(instance);
+      else { const i = instanceFor(dashboard); if (i) await useInstance(i); }
       try { return await this.open(dashboard); } catch (e) {
         if (e.hits) return { error: e.message, candidates: e.hits.slice(0, 20).map((d) => ({ uid: d.uid, title: d.title, folder: d.folder })) };
         throw e;
@@ -1779,41 +1857,78 @@ async function openTab(state) {
   await paw.openTab("dashboard", { state: state?.link ? (await resolveDashboard(state.link)) : state, title: "Grafana", split: "right" });
 }
 
-paw.command("grafana", { description: "your Grafana dashboards in a tab: /grafana setup <url>, /grafana [dashboard]", usage: "[setup <url> | logout | <dashboard, uid or link>]" }, async (args) => {
-  const a = String(args || "").trim();
+paw.command("grafana", { description: "your Grafana dashboards in a tab: /grafana setup <url> [--name n], /grafana use <name>, /grafana [dashboard]", usage: "[setup <url> [--name n] | instances | use <name> | logout [name] | [name:]<dashboard, uid or link>]" }, async (args) => {
+  let a = String(args || "").trim();
   const [cmd, ...rest] = a.split(/\s+/);
+  await loadConfig();
   if (cmd === "setup") {
     const noToken = rest.includes("--no-token");
-    const url = normalizeUrl(rest.filter((x) => x !== "--no-token").join(" "));
+    const ni = rest.indexOf("--name");
+    const given = ni >= 0 ? rest[ni + 1] : null;
+    if (ni >= 0 && !given) throw new Error("--name needs a name: /grafana setup <url> --name prod");
+    const url = normalizeUrl(rest.filter((x, k) => x !== "--no-token" && (ni < 0 || (k !== ni && k !== ni + 1))).join(" "));
+    // The same URL again: that instance, its name kept (unless renamed).
+    const same = Object.entries(instances).find(([, i]) => i.url === url)?.[0];
+    const name = given ? cleanName(given) : same || nameFor(url);
+    if (instances[name] && instances[name].url !== url && !given) throw new Error(`An instance “${name}” is at ${instances[name].url}: give this one a name with --name`);
+    const prev = instances[name];
+    const secret = prev?.secret || (Object.keys(instances).length ? "token-" + name : SECRET);
+    if (Object.values(instances).some((i) => i !== prev && i.secret === secret)) throw new Error("Choose another name");
     if (!noToken) {
-      const ok = await paw.http.askSecret(SECRET, url, {
-        label: "Grafana service account token",
+      const ok = await paw.http.askSecret(secret, url, {
+        label: `Grafana service account token (${name})`,
         detail: "In Grafana: Administration › Users and access › Service accounts › Add service account (Viewer is enough) › Add service account token.",
       });
       if (!ok) return "Grafana isn't set up: no token was given. (For an instance anyone can read: `/grafana setup " + url + " --no-token`.)";
-    } else await paw.http.forgetSecret(SECRET).catch(() => {});
-    const old = config;
-    config = { url, auth: !noToken };
+    } else await paw.http.forgetSecret(secret).catch(() => {});
+    const oldCur = current;
+    instances[name] = { url, auth: !noToken, secret };
+    if (same && same !== name) delete instances[same];
+    pickCurrent(name);
     try {
       const health = await api("/api/health").catch(() => null);
       const hits = await search("", 5000);
-      await paw.storage.set("config", config);
-      for (const t of tabs) t.start();
-      return `✓ **Grafana** at ${url}${health?.version ? ` (version ${health.version})` : ""}: ${hits.length} dashboards. \`/grafana\` shows them.`;
+      await saveInstances();
+      for (const t of tabs) { t.list = null; t.filter = ""; t.st.uid = null; t.start(); }
+      const n = Object.keys(instances).length;
+      return `✓ **Grafana** “${name}” at ${url}${health?.version ? ` (version ${health.version})` : ""}: ${hits.length} dashboards. \`/grafana\` shows them.` + (n > 1 ? ` ${n} instances: \`/grafana instances\`, \`/grafana use <name>\`.` : "");
     } catch (e) {
-      config = old;
+      if (prev) instances[name] = prev; else delete instances[name];
+      pickCurrent(oldCur);
       throw new Error(`Couldn't use Grafana at ${url}: ${e.message}`);
     }
   }
-  if (cmd === "logout") {
-    await paw.http.forgetSecret(SECRET).catch(() => {});
-    await paw.storage.set("config", null);
-    config = null;
-    for (const t of tabs) t.start();
-    return "Grafana's token is gone from the Keychain.";
+  if (cmd === "instances") {
+    const l = instanceList();
+    if (!l.length) return "No Grafana instance yet: `/grafana setup https://your-grafana`.";
+    return l.map((i) => `- ${i.current ? "**" + i.name + "** (current)" : i.name}: ${i.url}`).join("\n") + "\n\n`/grafana use <name>` switches.";
   }
-  await loadConfig();
+  if (cmd === "use") {
+    const n = instanceFor(rest.join(" "));
+    if (!n) return `No instance “${rest.join(" ")}”. ` + (instanceList().length ? "There are: " + instanceList().map((i) => "`" + i.name + "`").join(", ") : "");
+    await useInstance(n);
+    if (!tabs.size) await openTab(null);
+    return `Grafana: **${n}** (${instances[n].url}).`;
+  }
+  if (cmd === "logout") {
+    const n = rest.length ? instanceFor(rest.join(" ")) : current;
+    if (!n) return rest.length ? `No instance “${rest.join(" ")}”.` : "No Grafana instance is set up.";
+    await paw.http.forgetSecret(instances[n].secret || SECRET).catch(() => {});
+    delete instances[n];
+    pickCurrent(current === n ? null : current);
+    await saveInstances();
+    for (const t of tabs) { t.list = null; t.st.uid = null; t.start(); }
+    return `Grafana “${n}” and its token are gone.` + (config ? ` Now: **${config.name}**.` : "");
+  }
   if (!config) return "Grafana isn't set up yet: `/grafana setup https://your-grafana` (Paw asks for a service account token, keeps it in the Keychain and only sends it to that host).";
+  // name:dashboard, or a link to one of the instances.
+  const pre = /^([a-z0-9_-]+):(?!\/\/)(.*)$/i.exec(a);
+  if (pre && instances[pre[1].toLowerCase()]) { await useInstance(pre[1].toLowerCase()); a = pre[2].trim(); }
+  else if (/^https?:/i.test(a)) {
+    const n = instanceFor(a);
+    if (!n) return `That link isn't on a Grafana instance Paw knows: \`/grafana setup ${normalizeUrl(a)} --name <name>\` first.`;
+    await useInstance(n);
+  }
   if (!a) { await openTab(null); return ""; }
   try {
     const r = await resolveDashboard(a);

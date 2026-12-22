@@ -9,7 +9,7 @@
 
 <h1 align="center">Agentic Terminal Multiplexer</h1>
 <p align="center">
-     One terminal, to rule them all... 
+     An (Maybe?) Terminal which runs VIM and the agents prompts from the same input.
 </p>
 
 

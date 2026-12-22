@@ -386,4 +386,5 @@ I18N.add("tr", {
   "It shows a web page of its own in its tabs, in a sandbox: no network, and nothing of Paw's beyond what's listed.": "Sekmelerinde kendi web sayfasını gösterir, bir korumalı alanda: ağ erişimi yok ve Paw'dan listelenenler dışında hiçbir şeye erişemez.",
   "Click to read all of it": "Tamamını okumak için tıkla",
   "Click to show less": "Daha azını göstermek için tıkla",
+  "Monospaced": "Eş aralıklı",
 });

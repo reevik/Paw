@@ -1265,8 +1265,13 @@ function renderFont() {
     pv.setProperty("--pv-fg", theme.foreground);
   } catch { /* defaults */ }
 }
-function fillFontList() {
-  $("ap-font-list").innerHTML = KNOWN_FONTS.filter(fontInstalled).map((f) => `<option value="${esc(f)}"></option>`).join("");
+/** Every font family on this computer (monospaced ones first: they suit a
+ *  terminal, and say so); without that list, the known ones that are installed. */
+async function fillFontList() {
+  let list;
+  try { list = await invoke("font_families"); } catch { list = null; }
+  if (!list?.length) list = KNOWN_FONTS.filter(fontInstalled).map((name) => ({ name, mono: true }));
+  $("ap-font-list").innerHTML = list.map((f) => `<option value="${esc(f.name)}"${f.mono ? ` label="${esc(tx("Monospaced"))}"` : ""}></option>`).join("");
 }
 $("ap-font").addEventListener("input", (e) => { ap().font_family = e.target.value; renderFont(); save(); });
 $("ap-font").addEventListener("change", (e) => { ap().font_family = e.target.value.trim(); renderFont(); save(); });

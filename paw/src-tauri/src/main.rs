@@ -15,6 +15,7 @@ mod stats;
 mod plugins;
 mod plugin_http;
 mod files;
+mod fonts;
 mod images;
 mod menubar;
 mod notify;
@@ -730,6 +731,7 @@ fn main() {
             open_about,
             about_info,
             pick_theme_file,
+            fonts::font_families,
             open_url,
             attachments::pick_attachments,
             attachments::save_pasted_image,

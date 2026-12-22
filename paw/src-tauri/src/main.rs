@@ -732,6 +732,7 @@ fn main() {
             about_info,
             pick_theme_file,
             fonts::font_families,
+            fonts::font_faces,
             open_url,
             attachments::pick_attachments,
             attachments::save_pasted_image,

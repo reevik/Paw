@@ -3756,6 +3756,20 @@ function applyFonts() {
     S.term.term.options.fontSize = fontSize();
     if (S.raw) requestAnimationFrame(() => fitTerm(S));
   }
+  // A font installed in ~/Library/Fonts (or /Library/Fonts): the page loads
+  // its files first (fonts.js); then the terminals measure it again.
+  const family = String(settings.appearance?.font_family ?? "").trim();
+  if (family && !PawFonts.available(family)) {
+    PawFonts.ensure(family).then((ok) => {
+      if (!ok) return;
+      for (const S of sessions.values()) {
+        if (!S.term) continue;
+        S.term.term.options.fontFamily = "monospace";
+        S.term.term.options.fontFamily = fontFamilyCss();
+        if (S.raw) requestAnimationFrame(() => fitTerm(S));
+      }
+    });
+  }
 }
 
 let fontSaveTimer = null, toastTimer = null;

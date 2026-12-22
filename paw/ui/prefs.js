@@ -1231,12 +1231,6 @@ const FONT_DEFAULT = 12.5;
 const KNOWN_FONTS = ["SF Mono", "Menlo", "Monaco", "JetBrains Mono", "Fira Code", "Cascadia Code", "Source Code Pro",
   "IBM Plex Mono", "Hack", "Iosevka", "Roboto Mono", "Ubuntu Mono", "Victor Mono", "Geist Mono", "Commit Mono",
   "Monaspace Neon", "Berkeley Mono", "Input Mono", "Courier New"];
-/** Installed? A font that isn't renders like the fallback in both a mono and a serif setting. */
-function fontInstalled(name) {
-  const c = (fontInstalled.ctx ??= document.createElement("canvas").getContext("2d"));
-  const w = (f) => { c.font = `40px ${f}`; return c.measureText("mmmmmmmmmlli10OO@@%").width; };
-  return ["monospace", "serif"].some((base) => w(`"${name}", ${base}`) !== w(base));
-}
 const MONO = 'ui-monospace, "SF Mono", Menlo, monospace';
 function renderFont() {
   const a = ap();
@@ -1249,11 +1243,19 @@ function renderFont() {
   $("ap-line-height").value = lh;
   $("ap-line-height-val").textContent = lh.toFixed(2).replace(/0$/, "");
   $("ap-line-height").style.setProperty("--fill", `${((lh - 1.2) / 1.0) * 100}%`);
-  const ok = !name.trim() || fontInstalled(name.trim());
-  $("ap-font-hint").textContent = ok
-    ? tx("For the transcript, the prompt and the terminal view. Empty: the system's monospace (SF Mono).")
-    : tx("“{name}” isn't installed, so SF Mono is used. Install it, or pick one from the list.", { name: name.trim() });
-  $("ap-font-hint").classList.toggle("warn", !ok);
+  // A font installed in ~/Library/Fonts isn't the page's until its files are
+  // loaded (fonts.js): no warning while they are; one if there's no such font.
+  const want = name.trim();
+  const hint = (ok) => {
+    $("ap-font-hint").textContent = ok
+      ? tx("For the transcript, the prompt and the terminal view. Empty: the system's monospace (SF Mono).")
+      : tx("“{name}” isn't installed, so SF Mono is used. Install it, or pick one from the list.", { name: want });
+    $("ap-font-hint").classList.toggle("warn", !ok);
+  };
+  hint(true);
+  if (want && !PawFonts.available(want)) {
+    PawFonts.ensure(want).then((ok) => { if (String(ap().font_family ?? "").trim() === want) hint(ok); });
+  }
   const pv = $("ap-font-preview").style;
   pv.setProperty("--pv-family", name.trim() ? `"${name.trim().replace(/["\\]/g, "")}", ${MONO}` : MONO);
   pv.setProperty("--pv-size", `${size}px`);
@@ -1270,7 +1272,7 @@ function renderFont() {
 async function fillFontList() {
   let list;
   try { list = await invoke("font_families"); } catch { list = null; }
-  if (!list?.length) list = KNOWN_FONTS.filter(fontInstalled).map((name) => ({ name, mono: true }));
+  if (!list?.length) list = KNOWN_FONTS.filter(PawFonts.available).map((name) => ({ name, mono: true }));
   $("ap-font-list").innerHTML = list.map((f) => `<option value="${esc(f.name)}"${f.mono ? ` label="${esc(tx("Monospaced"))}"` : ""}></option>`).join("");
 }
 $("ap-font").addEventListener("input", (e) => { ap().font_family = e.target.value; renderFont(); save(); });

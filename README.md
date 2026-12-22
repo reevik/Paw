@@ -22,7 +22,7 @@
 
 Paw is a terminal multiplexer built for working with agents. Jump between an agent and your shell without missing a beat.
 
-Paw runs on macOS and on Linux (Ubuntu 22.04 or later, x86_64 and arm64). [The latest release](https://github.com/reevik/Paw/releases/latest) has a DMG for macOS. Linux builds are paused for now, so releases have no Linux files; you can still build Paw for Linux yourself. On Linux, Ctrl does what ⌘ does on macOS (⌘W, close tab, is Ctrl+Shift+W there); [what else differs](docs/linux.md).
+Paw runs on macOS . [The latest release](https://github.com/reevik/Paw/releases/latest) has a DMG for macOS. 
 
 
 ## Main features

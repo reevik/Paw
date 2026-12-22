@@ -20,7 +20,7 @@ const SECRET = "token";
 const FONT = "-apple-system, system-ui, sans-serif";
 const CELL = 30, GAP = 8;               // Grafana's grid: 30px rows, 8px margins
 const PAD = 10, BAR = 34;               // around the grid; the variables bar
-const MIN_PANEL_W = 300;                // narrower than this, a section wraps its panels instead
+const ZOOMS = [0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
 // ---------- settings and requests ----------
 
@@ -28,6 +28,21 @@ let config = null; // { url, auth }
 async function loadConfig() {
   if (!config) config = (await paw.storage.get("config")) || null;
   return config;
+}
+
+// The plugin's settings (⚙ in the tab), for every Grafana tab:
+//  layout: when panels would get narrower than minWidth, "wrap" them onto new
+//          lines, "scroll" (keep the dashboard's grid, wider than the tab, scrolled
+//          sideways), or "grid" (the dashboard's grid squeezed into the tab);
+//  theme:  one of THEMES.
+const DEFAULT_PREFS = { layout: "wrap", minWidth: 300, theme: "paw" };
+let prefs = { ...DEFAULT_PREFS };
+const prefsReady = paw.storage.get("prefs").then((p) => { prefs = { ...DEFAULT_PREFS, ...(p || {}) }; applyTheme(); }).catch((e) => console.error("grafana prefs", e));
+async function setPrefs(change) {
+  prefs = { ...prefs, ...change };
+  applyTheme();
+  await paw.storage.set("prefs", prefs);
+  for (const t of tabs) { t.scrollX = 0; t.draw(); }
 }
 
 function normalizeUrl(u) {
@@ -232,7 +247,7 @@ function formatValue(v, unit, decimals) {
 
 // ---------- colors ----------
 
-const PALETTE = ["#7EB26D", "#EAB839", "#6ED0E0", "#EF843C", "#E24D42", "#1F78C1", "#BA43A9", "#705DA0", "#508642", "#CCA300",
+const CLASSIC = ["#7EB26D", "#EAB839", "#6ED0E0", "#EF843C", "#E24D42", "#1F78C1", "#BA43A9", "#705DA0", "#508642", "#CCA300",
   "#447EBC", "#C15C17", "#890F02", "#0A437C", "#6D1F62", "#584477", "#B7DBAB", "#F4D598", "#70DBED", "#F9BA8F", "#F29191", "#82B5D8", "#E5A8E2", "#AEA2E0"];
 const NAMED = {
   green: "#73BF69", "dark-green": "#37872D", "semi-dark-green": "#56A64B", "light-green": "#96D98D", "super-light-green": "#C8F2C2",
@@ -243,6 +258,25 @@ const NAMED = {
   purple: "#B877D9", "dark-purple": "#8F3BB8", "semi-dark-purple": "#A352CC", "light-purple": "#CA95E5", "super-light-purple": "#DEB6F2",
   text: "#CCCCDC", transparent: "rgba(0,0,0,0)",
 };
+
+// Themes: the tab's colors and how charts are drawn. Unset colors follow Paw's
+// (theme "paw"); `fill` is the area under lines that have none of their own,
+// `lines` scales line widths, `gradient` fades areas downwards, `flat` drops
+// the panels' boxes.
+const THEMES = {
+  paw: { label: "Paw (follows Paw's colors)", palette: CLASSIC },
+  "grafana-dark": { label: "Grafana Dark", dark: true, bg: "#111217", panel: "#181b1f", border: "rgba(204,204,220,0.12)", fg: "#ccccdc", dim: "#8e8e99", palette: CLASSIC },
+  "grafana-light": { label: "Grafana Light", dark: false, bg: "#f4f5f5", panel: "#ffffff", border: "rgba(36,41,46,0.12)", fg: "#24292e", dim: "#6e6e7a", palette: ["#56A64B", "#E0B400", "#3274D9", "#FA6400", "#C4162A", "#8F3BB8", "#1F9E89", "#D4507A", "#5D6E1E", "#2E6B9E", "#B35C00", "#6E3FA3"] },
+  nord: { label: "Nord", dark: true, bg: "#2e3440", panel: "#3b4252", border: "rgba(216,222,233,0.10)", fg: "#e5e9f0", dim: "#9aa5b8", palette: ["#88c0d0", "#a3be8c", "#ebcb8b", "#d08770", "#b48ead", "#81a1c1", "#bf616a", "#8fbcbb", "#5e81ac"], fill: 0.12, gradient: true },
+  solarized: { label: "Solarized Light", dark: false, bg: "#fdf6e3", panel: "#eee8d5", border: "rgba(88,110,117,0.18)", fg: "#073642", dim: "#657b83", palette: ["#268bd2", "#859900", "#b58900", "#cb4b16", "#d33682", "#6c71c4", "#2aa198", "#dc322f"], fill: 0.08 },
+  neon: { label: "Neon", dark: true, bg: "#0a0a12", panel: "#11111c", border: "rgba(140,120,255,0.22)", fg: "#e8e6ff", dim: "#8a86b0", palette: ["#00f5d4", "#f15bb5", "#fee440", "#00bbf9", "#9b5de5", "#ff7a00", "#7cff6b", "#ff3864"], fill: 0.25, gradient: true, lines: 1.8 },
+  pastel: { label: "Pastel", dark: false, bg: "#fbfaf8", panel: "#ffffff", border: "rgba(0,0,0,0.07)", fg: "#3c3a40", dim: "#8b8790", palette: ["#7fb3d5", "#f5b7b1", "#a9dfbf", "#f9e79f", "#d2b4de", "#f8c471", "#76d7c4", "#f1948a"], fill: 0.3, lines: 1.4 },
+  ink: { label: "Ink (minimal)", dark: false, bg: "#ffffff", panel: "#ffffff", border: "rgba(0,0,0,0)", fg: "#111111", dim: "#777777", palette: ["#111111", "#d62728", "#555555", "#1f77b4", "#999999", "#ff7f0e", "#2ca02c"], lines: 1.2, flat: true },
+};
+let THEME = THEMES.paw;
+let PALETTE = CLASSIC;
+function applyTheme() { THEME = THEMES[prefs.theme] || THEMES.paw; PALETTE = THEME.palette || CLASSIC; }
+
 const color = (c, fallback = "#73BF69") => (c ? NAMED[c] || c : fallback);
 const alpha = (hex, a) => {
   const m = /^#([0-9a-f]{6})$/i.exec(hex);
@@ -437,7 +471,8 @@ class GrafanaTab {
     this.size(ctx);
     this.theme = ctx.theme || {};
     const st = ctx.state || {};
-    this.st = { uid: st.uid || null, from: st.from || "now-6h", to: st.to || "now", vars: st.vars || {}, refresh: st.refresh || "", collapsed: st.collapsed || {} };
+    this.st = { uid: st.uid || null, from: st.from || "now-6h", to: st.to || "now", vars: st.vars || {}, refresh: st.refresh || "", collapsed: st.collapsed || {}, zoom: st.zoom ?? 1 };
+    this.scrollX = 0;
     this.dashTime = !st.from; // no range of its own yet: the dashboard's
     this.dash = null;       // the dashboard's JSON
     this.vars = new Map();  // name → { def, values }
@@ -454,13 +489,28 @@ class GrafanaTab {
     ctx.on("resize", (s) => { this.size(s); this.draw(); });
     ctx.on("visible", (v) => { this.shown = v; if (v && this.stale) this.reload(); this.timer(); });
     ctx.on("action", ({ id }) => this.act(id));
-    ctx.on("pointer", (e) => this.pointer(e));
-    ctx.on("wheel", (e) => { this.scroll = Math.max(0, Math.min(this.maxScroll || 0, this.scroll + e.dy)); this.hover = null; this.draw(); });
+    // Pointer positions in view coordinates (the tab's, divided by the zoom).
+    ctx.on("pointer", (e) => this.pointer({ ...e, x: e.x / (this.zf || 1), y: e.y / (this.zf || 1), ox: e.x, oy: e.y }));
+    ctx.on("wheel", (e) => {
+      // ⌘/ctrl + wheel (and a pinch, which macOS sends as ctrl + wheel) zooms.
+      if ((e.ctrl || e.meta) && this.dash) return this.pinchFrom ? undefined : this.setZoom(this.zoomNow() * Math.exp(-e.dy / 300));
+      const z = this.zf || 1, sideways = e.shift && !e.dx ? e.dy : e.dx || 0, down = e.shift && !e.dx ? 0 : e.dy;
+      this.scroll = Math.max(0, Math.min(this.maxScroll || 0, this.scroll + down / z));
+      this.scrollX = Math.max(0, Math.min(this.maxScrollX || 0, (this.scrollX || 0) + sideways / z));
+      this.hover = null; this.draw();
+    });
+    ctx.on("zoom", ({ dir }) => this.dash && this.setZoom(dir > 0 ? "in" : dir < 0 ? "out" : 1));
+    ctx.on("gesture", (e) => {
+      if (!this.dash) return;
+      if (e.type === "start") this.pinchFrom = this.zoomNow();
+      else if (e.type === "change" && this.pinchFrom) this.setZoom(this.pinchFrom * e.scale);
+      else this.pinchFrom = null;
+    });
     ctx.on("key", (k) => this.key(k));
     ctx.on("open", (w) => w && w.dashboard && this.open(w.dashboard));
     ctx.on("close", () => { tabs.delete(this); clearInterval(this.tick); });
     this.tools();
-    this.start();
+    prefsReady.then(() => this.start());
   }
 
   size({ width, height, dpr }) {
@@ -468,15 +518,16 @@ class GrafanaTab {
     this.ctx.canvas.width = Math.max(1, Math.round(width * this.dpr));
     this.ctx.canvas.height = Math.max(1, Math.round(height * this.dpr));
   }
-  get dark() { return this.theme.dark !== false; }
-  get fg() { return this.theme.fg || (this.dark ? "#ccccdc" : "#24292e"); }
-  get dim() { return this.theme.dim || "#8e8e99"; }
-  get line() { return this.dark ? "rgba(204,204,220,0.12)" : "rgba(36,41,46,0.12)"; }
-  get panelBg() { return this.dark ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.025)"; }
+  // Colors: the plugin's theme (settings), else Paw's.
+  get dark() { return THEME.dark ?? this.theme.dark !== false; }
+  get fg() { return THEME.fg || this.theme.fg || (this.dark ? "#ccccdc" : "#24292e"); }
+  get dim() { return THEME.dim || this.theme.dim || "#8e8e99"; }
+  get line() { return THEME.border || (this.dark ? "rgba(204,204,220,0.12)" : "rgba(36,41,46,0.12)"); }
+  get panelBg() { return THEME.panel || (this.dark ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.025)"); }
 
   save() {
-    const { uid, from, to, vars, refresh, collapsed } = this.st;
-    this.ctx.setState({ uid, from, to, vars, refresh, collapsed });
+    const { uid, from, to, vars, refresh, collapsed, zoom } = this.st;
+    this.ctx.setState({ uid, from, to, vars, refresh, collapsed, zoom });
   }
 
   async start() {
@@ -503,9 +554,9 @@ class GrafanaTab {
   /** A dashboard by uid, link or title; changes: true when Paw Agent asked. */
   async open(what) {
     const r = await resolveDashboard(what);
-    this.st = { uid: r.uid, from: r.from || "now-6h", to: r.to || "now", vars: r.vars || {}, refresh: r.refresh || "", collapsed: {} };
+    this.st = { uid: r.uid, from: r.from || "now-6h", to: r.to || "now", vars: r.vars || {}, refresh: r.refresh || "", collapsed: {}, zoom: this.st.zoom ?? 1 };
     this.dashTime = !r.from;
-    this.scroll = 0;
+    this.scroll = 0; this.scrollX = 0;
     await this.load();
     return { dashboard: this.dash?.title, uid: r.uid, link: dashLink(r.uid) };
   }
@@ -693,11 +744,15 @@ class GrafanaTab {
         { id: "zoomout", label: "−", title: "Zoom out (twice the range)" },
         { id: "refresh", label: this.loading ? "Loading…" : "Refresh", disabled: this.loading },
         { id: "auto", label: this.st.refresh ? "⟳ " + this.st.refresh : "⟳ Off", title: "Auto-refresh", on: !!this.st.refresh },
+        { id: "zoom-out", label: "⊖", title: "Zoom out (⌘−)" },
+        { id: "zoom", label: this.st.zoom === "fit" ? `Fit ${Math.round(this.zoomNow() * 100)} %` : `${Math.round(this.zoomNow() * 100)} %`, title: "Zoom: 100 %, fit to the tab…", on: this.st.zoom === "fit" },
+        { id: "zoom-in", label: "⊕", title: "Zoom in (⌘+)" },
+        { id: "settings", label: "⚙", title: "Layout and theme" },
       ]);
       const n = this.panels.filter((x) => x.error).length;
       c.setStatus(this.loading ? "Loading…" : n ? `${n} panel${n > 1 ? "s" : ""} failed` : this.loadedAt ? "Updated " + fmtDate(this.loadedAt, false, true) : "");
     } else {
-      c.setActions(config ? [{ id: "search", label: this.filter ? `🔍 ${this.filter}` : "🔍 Search" }, { id: "reload-list", label: "Refresh" }] : []);
+      c.setActions(config ? [{ id: "search", label: this.filter ? `🔍 ${this.filter}` : "🔍 Search" }, { id: "reload-list", label: "Refresh" }, { id: "settings", label: "⚙", title: "Layout and theme" }] : [{ id: "settings", label: "⚙", title: "Layout and theme" }]);
       c.setStatus(this.loading ? "Loading…" : this.list ? `${this.list.length} dashboards` : "");
     }
     c.setCursor(this.loading && !this.panels.some((x) => x.data) ? "progress" : "default");
@@ -713,6 +768,20 @@ class GrafanaTab {
         return;
       }
       if (id === "refresh") return this.reload();
+      if (id === "zoom-in") return this.setZoom("in");
+      if (id === "zoom-out") return this.setZoom("out");
+      if (id === "zoom") {
+        const cur = this.st.zoom;
+        const pick = await paw.ui.menu([
+          { id: "fit", label: "Fit to the tab", sub: "the whole dashboard, at most 100 %", check: cur === "fit" },
+          { id: "1", label: "Actual size (100 %)", sub: "⌘0", check: cur === 1 },
+          "-",
+          ...ZOOMS.filter((z) => z !== 1).map((z) => ({ id: String(z), label: `${Math.round(z * 100)} %`, check: cur === z })),
+        ], { x: this.w - 200, y: 0 });
+        if (pick) this.setZoom(pick === "fit" ? "fit" : Number(pick));
+        return;
+      }
+      if (id === "settings") return this.settingsMenu();
       if (id === "range") {
         const pick = await paw.ui.menu([...RANGES.map((r) => ({ id: r[0] + "|" + (r[2] || "now"), label: r[1], check: this.st.from === r[0] && this.st.to === (r[2] || "now") })), "-", { id: "custom", label: "Custom…" }], { x: this.w - 260, y: 0 });
         if (pick === "custom") {
@@ -744,8 +813,11 @@ class GrafanaTab {
   key(k) {
     if (k.key === "r" && !k.mod) return this.reload();
     if (k.key === "Escape" && this.dash) return this.showList("");
-    if (k.key === "ArrowDown" || k.key === "PageDown") { this.scroll = Math.min(this.maxScroll || 0, this.scroll + (k.key === "PageDown" ? this.h - 60 : 40)); this.draw(); }
-    if (k.key === "ArrowUp" || k.key === "PageUp") { this.scroll = Math.max(0, this.scroll - (k.key === "PageUp" ? this.h - 60 : 40)); this.draw(); }
+    const vh = this.vh || this.h;
+    if (k.key === "ArrowDown" || k.key === "PageDown") { this.scroll = Math.min(this.maxScroll || 0, this.scroll + (k.key === "PageDown" ? vh - 60 : 40)); this.draw(); }
+    if (k.key === "ArrowUp" || k.key === "PageUp") { this.scroll = Math.max(0, this.scroll - (k.key === "PageUp" ? vh - 60 : 40)); this.draw(); }
+    if (k.key === "ArrowRight") { this.scrollX = Math.min(this.maxScrollX || 0, (this.scrollX || 0) + 60); this.draw(); }
+    if (k.key === "ArrowLeft") { this.scrollX = Math.max(0, (this.scrollX || 0) - 60); this.draw(); }
   }
 
   // ---------- pointer ----------
@@ -787,7 +859,34 @@ class GrafanaTab {
       if (!this.st.collapsed[k]) this.reload(); else this.draw();
       return;
     }
-    if (z?.kind === "var") return this.pickVar(z.v, e.x, e.y);
+    if (z?.kind === "var") return this.pickVar(z.v, e.ox, e.oy);
+  }
+
+  /** ⚙: the plugin's settings, for every Grafana tab. */
+  async settingsMenu() {
+    const L = prefs.layout;
+    const pick = await paw.ui.menu([
+      { id: "h-layout", label: "When charts get too narrow", disabled: true },
+      { id: "layout:wrap", label: "Wrap them onto new lines", check: L === "wrap" },
+      { id: "layout:scroll", label: "Keep the grid, scroll sideways", check: L === "scroll" },
+      { id: "layout:grid", label: "Squeeze them into the tab", check: L === "grid" },
+      { id: "minwidth", label: `Narrowest chart: ${prefs.minWidth} px…` },
+      "-",
+      { id: "h-theme", label: "Theme", disabled: true },
+      ...Object.entries(THEMES).map(([k, t]) => ({ id: "theme:" + k, label: t.label, check: prefs.theme === k })),
+    ], { x: this.w - 260, y: 0 });
+    if (!pick) return;
+    if (pick === "minwidth") {
+      const v = String(prefs.minWidth);
+      const t = await paw.ui.input({ x: Math.max(10, this.w - 200), y: 8, width: 120, height: 24, value: v, select: [0, v.length] });
+      const n = Math.round(Number(t));
+      if (t != null && n >= 120 && n <= 2000) await setPrefs({ minWidth: n });
+      else if (t != null) this.ctx.setStatus("The narrowest chart: 120 to 2000 px");
+    } else {
+      const [k, v] = pick.split(":");
+      await setPrefs({ [k]: v });
+    }
+    for (const t of tabs) t.chrome();
   }
 
   async pickVar(v, x, y) {
@@ -829,12 +928,38 @@ class GrafanaTab {
     this.raf = setTimeout(() => { this.raf = null; this.paint(); }, 0);
   }
 
-  paint() {
-    const g = this.clear();
-    if (this.error) return this.message(this.error, true);
-    if (!this.dash) return this.list ? this.paintList(g) : this.message(this.loading ? "Loading…" : "");
-    let top = PAD;
-    // Variables, as chips at the top.
+  /** The zoom shown: a number, or the one "fit" works out (never above 100 %). */
+  zoomNow() {
+    if (this.st.zoom !== "fit") return Number(this.st.zoom) || 1;
+    if (!this.sections || !this.dash) return 1;
+    const key = `${this.w}x${this.h}:${this.layoutKey()}`;
+    if (this.fitFor?.key === key) return this.fitFor.z;
+    const fits = (z) => this.layout(this.g, this.w / z).h * z <= this.h;
+    let lo = 0.2, hi = 1;
+    if (fits(1)) lo = 1;
+    else for (let i = 0; i < 12; i++) { const m = (lo + hi) / 2; if (fits(m)) lo = m; else hi = m; }
+    this.fitFor = { key, z: lo };
+    return lo;
+  }
+  layoutKey() {
+    return [prefs.layout, prefs.minWidth, this.panels.length, JSON.stringify(this.st.collapsed), [...this.vars.values()].map((v) => v.values.join()).join("|")].join(";");
+  }
+
+  setZoom(z) {
+    if (z === "in" || z === "out") {
+      const cur = this.zoomNow();
+      const next = z === "in" ? ZOOMS.find((x) => x > cur + 0.001) : [...ZOOMS].reverse().find((x) => x < cur - 0.001);
+      z = next ?? cur;
+    }
+    this.st.zoom = z === "fit" ? "fit" : Math.max(0.2, Math.min(3, Number(z) || 1));
+    this.save(); this.chrome(); this.draw();
+  }
+
+  /** Where everything goes on a page `W` wide (content pixels, before zoom and
+   *  scrolling): the variables' chips, the rows, the panels' rects. → { w, h } */
+  layout(g, W) {
+    const out = { chips: [], rows: [] };
+    let top = PAD, contentW = W;
     const shownVars = [...this.vars.values()].filter((v) => v.def.hide !== 2);
     if (shownVars.length) {
       let x = PAD;
@@ -844,70 +969,113 @@ class GrafanaTab {
         const val = v.values.map((x) => (x === "$__all" ? "All" : ((v.def.options || []).find((o) => String(o.value) === x)?.text ?? x))).join(" + ") || "—";
         const lw = label ? g.measureText(label).width + 16 : 0;
         const vw = Math.min(220, g.measureText(val).width + 26);
-        if (x + lw + vw > this.w - PAD && x > PAD) { x = PAD; top += 28; }
-        roundRect(g, x, top - this.scroll, lw + vw, 24, 4);
-        g.strokeStyle = this.line; g.stroke();
-        if (label) { g.fillStyle = this.panelBg; g.fillRect(x + 1, top - this.scroll + 1, lw - 1, 22); g.fillStyle = this.dim; g.fillText(label, x + 8, top - this.scroll + 16); }
-        g.fillStyle = this.fg; g.fillText(ellipsis(g, val, vw - 24), x + lw + 8, top - this.scroll + 16);
-        g.fillStyle = this.dim; g.fillText("▾", x + lw + vw - 14, top - this.scroll + 16);
-        this.zones.push({ kind: "var", v, x: x + lw, y: top - this.scroll, w: vw, h: 24 });
+        if (x + lw + vw > W - PAD && x > PAD) { x = PAD; top += 28; }
+        out.chips.push({ v, label, val, x, y: top, lw, vw });
         x += lw + vw + 8;
       }
       top += BAR;
     }
-    const unit = (this.w - PAD * 2 + GAP) / 24;
+    const gpOf = (x) => x.p.gridPos || { x: 0, y: 0, w: 12, h: 8 };
+    const minW = Math.max(120, Number(prefs.minWidth) || 300);
+    // "scroll": the whole dashboard as wide as its narrowest panel needs.
+    if (prefs.layout === "scroll") {
+      const narrow = Math.min(24, ...this.sections.flatMap((s) => s.panels.map((x) => gpOf(x).w || 24)));
+      contentW = Math.max(W, Math.ceil(((minW + GAP) * 24) / narrow - GAP + PAD * 2));
+    }
+    const unit = (contentW - PAD * 2 + GAP) / 24;
     for (const s of this.sections) {
       if (s.row) {
-        const y = top - this.scroll, col = this.collapsed(s);
-        g.font = `600 14px ${FONT}`;
-        g.fillStyle = this.fg;
-        g.fillText(`${col ? "▸" : "▾"} ${interpolate(s.row.title || "Row", this.vars)}`, PAD, y + 20);
-        if (col) { g.font = `400 12px ${FONT}`; g.fillStyle = this.dim; const tw = g.measureText(`▸ ${s.row.title || "Row"}`).width; g.fillText(`(${s.panels.length} panel${s.panels.length === 1 ? "" : "s"})`, PAD + tw + 26, y + 20); }
-        this.zones.push({ kind: "row", s, x: 0, y, w: this.w, h: CELL });
+        out.rows.push({ s, y: top });
         top += CELL + GAP;
-        if (col) continue;
+        if (this.collapsed(s)) continue;
       }
-      const y0 = Math.min(...s.panels.map((x) => x.p.gridPos?.y ?? 0));
+      if (!s.panels.length) continue;
+      const y0 = Math.min(...s.panels.map((x) => gpOf(x).y ?? 0));
       let bottom = top;
-      const gpOf = (x) => x.p.gridPos || { x: 0, y: 0, w: 12, h: 8 };
-      // The dashboard's own grid while every panel stays at least MIN_PANEL_W
-      // wide; otherwise this section flows: as many equal columns as fit, a
-      // grid row that doesn't fit wraps onto the next line, and the tab scrolls.
-      if (s.panels.every((x) => gpOf(x).w * unit - GAP >= MIN_PANEL_W)) {
+      const squeezed = s.panels.some((x) => gpOf(x).w * unit - GAP < minW);
+      if (prefs.layout !== "wrap" || !squeezed) {
+        // The dashboard's own grid.
         for (const x of s.panels) {
           const gp = gpOf(x);
           x.rect = { x: PAD + gp.x * unit, y: top + (gp.y - y0) * (CELL + GAP), w: gp.w * unit - GAP, h: gp.h * (CELL + GAP) - GAP };
           bottom = Math.max(bottom, x.rect.y + x.rect.h + GAP);
         }
       } else {
-        const avail = this.w - PAD * 2;
-        const cols = Math.max(1, Math.floor((avail + GAP) / (MIN_PANEL_W + GAP)));
+        // Wrapped: as many equal columns as fit, each grid row on new lines.
+        const avail = contentW - PAD * 2;
+        const cols = Math.max(1, Math.floor((avail + GAP) / (minW + GAP)));
         const cw = (avail - (cols - 1) * GAP) / cols;
         const order = s.panels.slice().sort((a, b) => gpOf(a).y - gpOf(b).y || gpOf(a).x - gpOf(b).x);
         let y = top, col = 0, lineH = 0, lastY = null;
         for (const x of order) {
           const gp = gpOf(x);
-          // A new line when this one is full, or the dashboard starts a new grid row.
           if (col > 0 && (col >= cols || gp.y !== lastY)) { y += lineH + GAP; col = 0; lineH = 0; }
           const h = gp.h * (CELL + GAP) - GAP;
           x.rect = { x: PAD + col * (cw + GAP), y, w: cw, h };
           lineH = Math.max(lineH, h); col++; lastY = gp.y;
         }
-        bottom = order.length ? y + lineH + GAP : top;
-      }
-      for (const x of s.panels) {
-        const r = { ...x.rect, y: x.rect.y - this.scroll };
-        if (r.y > this.h || r.y + r.h < 0) continue;
-        this.paintPanel(g, x, r);
+        bottom = y + lineH + GAP;
       }
       top = bottom;
     }
-    this.maxScroll = Math.max(0, top + PAD - this.h);
-    if (this.scroll > this.maxScroll) { this.scroll = this.maxScroll; return this.draw(); }
+    out.w = contentW; out.h = top + PAD;
+    return out;
+  }
+
+  paint() {
+    const g = this.clear();
+    if (THEME.bg) { g.fillStyle = THEME.bg; g.fillRect(0, 0, this.w, this.h); }
+    this.zf = 1; this.vw = this.w; this.vh = this.h;
+    if (this.error) return this.message(this.error, true);
+    if (!this.dash) return this.list ? this.paintList(g) : this.message(this.loading ? "Loading…" : "");
+    const z = this.zoomNow();
+    const vw = this.w / z, vh = this.h / z;   // the view, in content pixels
+    this.zf = z; this.vw = vw; this.vh = vh;
+    const L = this.layout(g, vw);
+    this.maxScroll = Math.max(0, L.h - vh);
+    this.maxScrollX = Math.max(0, L.w - vw);
+    this.scroll = Math.min(this.scroll, this.maxScroll);
+    this.scrollX = Math.min(this.scrollX || 0, this.maxScrollX);
+    const sx = this.scrollX, sy = this.scroll;
+    g.setTransform(this.dpr * z, 0, 0, this.dpr * z, 0, 0);
+    // From here on, view coordinates (content minus scrolling); zones too.
+    g.font = `400 12px ${FONT}`;
+    for (const c of L.chips) {
+      const x = c.x - sx, y = c.y - sy;
+      roundRect(g, x, y, c.lw + c.vw, 24, 4);
+      g.strokeStyle = this.line; g.stroke();
+      if (c.label) { g.fillStyle = this.panelBg; g.fillRect(x + 1, y + 1, c.lw - 1, 22); g.fillStyle = this.dim; g.fillText(c.label, x + 8, y + 16); }
+      g.fillStyle = this.fg; g.fillText(ellipsis(g, c.val, c.vw - 24), x + c.lw + 8, y + 16);
+      g.fillStyle = this.dim; g.fillText("▾", x + c.lw + c.vw - 14, y + 16);
+      this.zones.push({ kind: "var", v: c.v, x: x + c.lw, y, w: c.vw, h: 24 });
+    }
+    for (const { s, y: ry } of L.rows) {
+      const y = ry - sy, col = this.collapsed(s);
+      if (y > vh || y + CELL < 0) continue;
+      g.font = `600 14px ${FONT}`; g.fillStyle = this.fg;
+      g.fillText(`${col ? "▸" : "▾"} ${interpolate(s.row.title || "Row", this.vars)}`, PAD - sx, y + 20);
+      if (col) { g.font = `400 12px ${FONT}`; g.fillStyle = this.dim; const tw = g.measureText(`▸ ${s.row.title || "Row"}`).width; g.fillText(`(${s.panels.length} panel${s.panels.length === 1 ? "" : "s"})`, PAD - sx + tw + 26, y + 20); }
+      this.zones.push({ kind: "row", s, x: 0, y, w: vw, h: CELL });
+    }
+    for (const s of this.sections) {
+      if (s.row && this.collapsed(s)) continue;
+      for (const x of s.panels) {
+        if (!x.rect) continue;
+        const r = { ...x.rect, x: x.rect.x - sx, y: x.rect.y - sy };
+        if (r.y > vh || r.y + r.h < 0 || r.x > vw || r.x + r.w < 0) continue;
+        this.paintPanel(g, x, r);
+      }
+    }
+    // Scroll bars, at the tab's edges.
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    g.fillStyle = this.dark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.18)";
     if (this.maxScroll > 0) {
-      const th = Math.max(30, (this.h * this.h) / (top + PAD));
-      g.fillStyle = this.dark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.18)";
-      roundRect(g, this.w - 6, (this.scroll / this.maxScroll) * (this.h - th), 4, th, 2); g.fill();
+      const th = Math.max(30, (this.h * vh) / L.h);
+      roundRect(g, this.w - 6, (sy / this.maxScroll) * (this.h - th), 4, th, 2); g.fill();
+    }
+    if (this.maxScrollX > 0) {
+      const tw = Math.max(30, (this.w * vw) / L.w);
+      roundRect(g, (sx / this.maxScrollX) * (this.w - tw), this.h - 6, tw, 4, 2); g.fill();
     }
   }
 
@@ -963,7 +1131,7 @@ class GrafanaTab {
     const p = x.p;
     g.save();
     roundRect(g, r.x, r.y, r.w, r.h, 4);
-    if (!p.transparent) { g.fillStyle = this.panelBg; g.fill(); g.strokeStyle = this.line; g.lineWidth = 1; g.stroke(); }
+    if (!p.transparent && !THEME.flat) { g.fillStyle = this.panelBg; g.fill(); g.strokeStyle = this.line; g.lineWidth = 1; g.stroke(); }
     g.clip();
     const title = interpolate(p.title || "", this.vars);
     g.font = `500 13px ${FONT}`; g.fillStyle = this.fg; g.textAlign = "left";
@@ -1182,8 +1350,8 @@ const PAINTERS = {
     for (let i = ss.length - 1; i >= 0; i--) {
       const s = ss[i], v = vals[i], c = cfgs[i].custom || {}, col = colors[i];
       const style = c.drawStyle || (p.type === "graph" ? (p.bars ? "bars" : p.points && !p.lines ? "points" : "line") : "line");
-      const lw = c.lineWidth ?? (p.type === "graph" ? p.linewidth ?? 1 : 1);
-      const fill = (c.fillOpacity ?? (p.type === "graph" ? (p.fill ?? 1) * 10 : 0)) / 100;
+      const lw = (c.lineWidth ?? (p.type === "graph" ? p.linewidth ?? 1 : 1)) * (THEME.lines || 1);
+      const fill = Math.max((c.fillOpacity ?? (p.type === "graph" ? (p.fill ?? 1) * 10 : 0)) / 100, THEME.fill || 0);
       const spanNulls = c.spanNulls === true;
       if (style === "bars") {
         const bw = Math.max(1, (P.w / Math.max(1, v.length)) * 0.8);
@@ -1206,7 +1374,7 @@ const PAINTERS = {
           if (stack && i > 0 && vals[i - 1].length === v.length) for (let k = pts.length - 1; k >= 0; k--) g.lineTo(pts[k][0], Y(vals[i - 1][pts[k][2]] ?? lo));
           else { g.lineTo(pts[pts.length - 1][0], Y(Math.max(lo, 0))); g.lineTo(pts[0][0], Y(Math.max(lo, 0))); }
           g.closePath();
-          if (c.gradientMode === "opacity") { const gr = g.createLinearGradient(0, P.y, 0, P.y + P.h); gr.addColorStop(0, alpha(col, fill)); gr.addColorStop(1, alpha(col, 0)); g.fillStyle = gr; } else g.fillStyle = alpha(col, fill);
+          if (c.gradientMode === "opacity" || THEME.gradient) { const gr = g.createLinearGradient(0, P.y, 0, P.y + P.h); gr.addColorStop(0, alpha(col, fill)); gr.addColorStop(1, alpha(col, 0)); g.fillStyle = gr; } else g.fillStyle = alpha(col, fill);
           g.fill();
         }
       }
@@ -1260,8 +1428,8 @@ const PAINTERS = {
         const lines = shown.map((r) => [r, ellipsis(g, r.name, 220), formatValue(r.v, r.cfg.unit, r.cfg.decimals)]);
         const tw = Math.max(140, ...lines.map(([, n, v]) => g.measureText(n).width + g.measureText(v).width + 40));
         const th = 22 + lines.length * 16 + (rows.length > shown.length ? 14 : 0);
-        let tx = h.x + 14, ty = Math.max(4, Math.min(h.y - th / 2, this.h - th - 4));
-        if (tx + tw > this.w - 4) tx = h.x - tw - 14;
+        let tx = h.x + 14, ty = Math.max(4, Math.min(h.y - th / 2, this.vh - th - 4));
+        if (tx + tw > this.vw - 4) tx = h.x - tw - 14;
         g.save(); g.shadowColor = "rgba(0,0,0,0.3)"; g.shadowBlur = 8;
         g.fillStyle = this.dark ? "#22252b" : "#ffffff"; roundRect(g, tx, ty, tw, th, 5); g.fill(); g.restore();
         g.strokeStyle = this.line; roundRect(g, tx, ty, tw, th, 5); g.stroke();

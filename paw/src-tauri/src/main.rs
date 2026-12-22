@@ -149,8 +149,10 @@ pub(crate) fn show_preferences(app: &AppHandle, tab: Option<&str>) -> tauri::Res
     chrome(WebviewWindowBuilder::new(app, PREFS_LABEL, WebviewUrl::App(url.into())))
         .theme(registry::window_theme(&mode))
         .title(i18n::t("Settings"))
+        // A fixed size, like macOS's own settings windows: its pages scroll.
         .inner_size(820.0, 580.0)
-        .min_inner_size(680.0, 460.0)
+        .resizable(false)
+        .maximizable(false)
         .minimizable(false)
         .center()
         .build()?

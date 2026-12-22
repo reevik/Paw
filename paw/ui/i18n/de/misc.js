@@ -120,4 +120,10 @@ I18N.add("de", {
   "A command is still running in {tab}.": "In {tab} läuft noch ein Befehl.",
   "open the text files you give it and save your changes to them": "die Textdateien öffnen, die du ihm gibst, und deine Änderungen daran sichern",
   "This tab has no file open.": "In diesem Tab ist keine Datei geöffnet.",
+  // tabwindows.js: tabs in windows of their own
+  "Move to New Window": "In neues Fenster verschieben",
+  "Move to Paw's Window": "Zurück in Paws Fenster",
+  "Move back to Paw's window": "Zurück in Paws Fenster verschieben",
+  "Couldn't open a window for this tab: {error}": "Für diesen Tab ließ sich kein Fenster öffnen: {error}",
+  "Couldn't move this tab back: {error}": "Dieser Tab ließ sich nicht zurückverschieben: {error}",
 });

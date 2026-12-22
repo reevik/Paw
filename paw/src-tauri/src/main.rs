@@ -23,6 +23,7 @@ mod factories;
 mod i18n;
 mod transfer;
 mod platform;
+mod tab_windows;
 
 use agents::AgentManager;
 use history::History;
@@ -475,11 +476,22 @@ const MENU_ACTIONS: &[&str] = &[
 ];
 
 /// The focused window, when it's another than the main one (Settings, About): closed.
+/// (A tab's own window closes its tab instead, like the main window.)
 fn close_other_window(app: &AppHandle) -> bool {
-    match app.webview_windows().into_values().find(|w| w.label() != "main" && w.is_focused().unwrap_or(false)) {
+    let other = |w: &tauri::WebviewWindow| w.label() != "main" && !w.label().starts_with(tab_windows::PREFIX);
+    match app.webview_windows().into_values().find(|w| other(w) && w.is_focused().unwrap_or(false)) {
         Some(w) => w.close().is_ok(),
         None => false,
     }
+}
+
+/// Which window the menu's actions go to: a tab's own window when it's in front, else the main one.
+fn menu_target(app: &AppHandle) -> String {
+    app.webview_windows()
+        .into_values()
+        .find(|w| w.label().starts_with(tab_windows::PREFIX) && w.is_focused().unwrap_or(false))
+        .map(|w| w.label().to_string())
+        .unwrap_or_else(|| "main".into())
 }
 
 /// The shortcuts set in Settings › Keys (`keys` in settings.json).
@@ -591,7 +603,8 @@ fn main() {
         .manage(ShellManager::default())
         .manage(History::default())
         .manage(PawAgents::default())
-        .manage(menubar::MenuBar::default());
+        .manage(menubar::MenuBar::default())
+        .manage(tab_windows::TabWindows::default());
     let builder = if daemon_mode { builder } else { builder.menu(build_menu) };
     let app = builder
         .on_menu_event(|app, event| {
@@ -606,7 +619,9 @@ fn main() {
             } else if event.id() == "close-tab" && close_other_window(app) {
                 // ⌘W in Settings or About closes that window, not a tab.
             } else if MENU_ACTIONS.contains(&event.id().as_ref()) {
-                let _ = app.emit_to("main", "ui:menu", event.id().as_ref());
+                // To the window in front: the main one, or a tab's own window
+                // (which hands what only the main window does over to it).
+                let _ = app.emit_to(menu_target(app).as_str(), "ui:menu", event.id().as_ref());
             } else if event.id() == "quit" {
                 // The window quits; the agents keep running in the daemon.
                 app.exit(0);
@@ -734,6 +749,15 @@ fn main() {
             plugins::plugin_storage_set,
             plugins::plugins_folder,
             plugins::plugin_log,
+            tab_windows::tab_window_open,
+            tab_windows::tab_window_tabs,
+            tab_windows::tab_window_state,
+            tab_windows::tab_window_dock,
+            tab_windows::tab_window_gone,
+            tab_windows::tab_window_focus,
+            tab_windows::tab_windows_list,
+            tab_windows::main_window_bounds,
+            tab_windows::main_window_action,
             plugin_http::plugin_http_request,
             plugin_http::plugin_http_allow,
             plugin_http::plugin_http_forget,

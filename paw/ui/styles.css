@@ -1601,3 +1601,16 @@ body.fa-dragging, body.fa-dragging * { cursor: grabbing !important; user-select:
 .img-preview.small .img-frame { min-width: 32px; min-height: 32px; }
 .img-preview.small .img-frame img { max-height: 48px; max-width: 96px; }
 .img-preview.gone .img-frame { display: none; }
+
+/* ---------- Tabs in windows of their own (tabwindows.js) ---------- */
+/* A tab dragged off the bar: a copy follows the pointer, the tab itself fades. */
+.tab-ghost { position: fixed; left: 0; top: 0; z-index: 10000; pointer-events: none; opacity: .92;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .28), 0 0 0 0.5px var(--hair); background: var(--card); color: var(--text); }
+.tab.torn { opacity: .35; }
+body.tab-tearing, body.tab-tearing * { cursor: grabbing !important; }
+/* A tab's own window: its tabs and nothing of the main window's (sidebar,
+   right panel, new tabs, splits); a button puts them back. */
+.tab-plug { display: none; }
+body.detached .tab-plug { display: grid; }
+body.detached .sidebar, body.detached #sidebar-resizer, body.detached #right-panel, body.detached #panel-resizer,
+body.detached .tab-new, body.detached #split-v, body.detached #split-h, body.detached #sidebar-toggle, body.detached #panel-toggle { display: none !important; }

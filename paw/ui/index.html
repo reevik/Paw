@@ -89,6 +89,10 @@
           </button>
         </div>
         <div class="tab-tools">
+          <!-- Only in a tab's own window: back into Paw's window. -->
+          <button id="tab-plug" class="tab-tool tab-plug" title="Move back to Paw's window">
+            <svg viewBox="0 0 20 16"><rect x="1" y="1" width="18" height="14" rx="3"/><path d="M10 4v6.5M7 7.5l3 3 3-3"/><path d="M6 12.5h8"/></svg>
+          </button>
           <button id="split-v" class="tab-tool" title="Split vertically — side by side (⌘D)">
             <svg viewBox="0 0 20 16"><rect x="1" y="1" width="18" height="14" rx="3"/><path d="M10 1v14"/></svg>
           </button>
@@ -260,6 +264,7 @@
   <script src="tasks.js"></script>
   <script src="factories.js"></script>
   <script src="plugins.js"></script>
+  <script src="tabwindows.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

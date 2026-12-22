@@ -1310,11 +1310,11 @@ pub fn window_blur(opacity: f64) -> f64 {
 #[cfg(target_os = "macos")]
 const BLUR_VIEW_TAG: isize = 91376254;
 
-/// Fade the main window's blur (its `Effect::Sidebar` view) to match the
-/// opacity.
+/// Fade the blur of the main window and of tabs in windows of their own
+/// (their `Effect::Sidebar` view) to match the opacity.
 pub fn apply_window_blur(app: &AppHandle, opacity: f64) {
     #[cfg(target_os = "macos")]
-    if let Some(w) = app.get_webview_window("main") {
+    for w in app.webview_windows().into_values().filter(|w| w.label() == "main" || w.label().starts_with(crate::tab_windows::PREFIX)) {
         let alpha = window_blur(opacity);
         let win = w.clone();
         let _ = w.run_on_main_thread(move || {

@@ -35,7 +35,8 @@ const eventHandlers = new Map(); // event → [handler]
 const listen = (event, fn) => {
   if (!eventHandlers.has(event)) eventHandlers.set(event, []);
   eventHandlers.get(event).push(fn);
-  return tauriListen(event, (e) => { noteDseq(event, e.payload); fn(e); });
+  // This window's events and everyone's, not those for another window (tabwindows.js).
+  return tauriListen(event, (e) => { noteDseq(event, e.payload); fn(e); }, { target: MY_WINDOW });
 };
 /** The daemon this window talks to; a tab's process ids only mean something to it. */
 const daemon = { instance: null, last: 0 };
@@ -768,6 +769,13 @@ async function closeSession(sid) {
   const idx = openTabs.indexOf(sid);
   openTabs.splice(idx, 1);
   dropEmptyGroups();
+  afterTabGone(P, idx);
+  // A tab's own window goes with its last tab.
+  if (DETACHED && !openTabs.length) leaveTabWindow();
+}
+
+/** A tab left this window (closed, or moved to another): its pane shows the next one, or goes. */
+function afterTabGone(P, idx) {
   if (P && panes.size > 1) {
     // Closing a session in a split closes its pane.
     P.sid = null;
@@ -3123,7 +3131,8 @@ function trimEvent(text) {
   return t.length <= LINE_KEEP * 2 ? t : null;
 }
 
-function persistableLine(l) {
+/** A line as saved; `moving` (to another window): an approval still waiting stays answerable. */
+function persistableLine(l, moving = false) {
   const out = { stream: l.stream, ts: l.ts };
   if (l.text != null) {
     const t = String(l.text);
@@ -3142,8 +3151,8 @@ function persistableLine(l) {
   if (l.views?.length) out.views = l.views.map(String).slice(0, 8);
   if (l.image) { out.image = l.image; if (l.small) out.small = true; } // /open's preview: made again from the file
   if (l.skills) out.skills = l.skills;
-  if (l.stream === "approval") Object.assign(out, { id: l.id, kind: l.kind, items: l.items, state: l.state === "pending" && l.kind === "paw" ? "expired" : l.state,
-    target: l.target, canAllow: l.canAllow, agentName: l.agentName, tool: l.tool });
+  if (l.stream === "approval") Object.assign(out, { id: l.id, kind: l.kind, items: l.items, state: l.state === "pending" && l.kind === "paw" && !moving ? "expired" : l.state,
+    target: l.target, canAllow: l.canAllow, agentName: l.agentName, tool: l.tool }, moving && l.kind === "paw" ? { proc: l.proc, request: l.request } : {});
   return out;
 }
 
@@ -3152,7 +3161,8 @@ function workspaceSnapshot() {
     version: 1,
     active: Math.max(0, openTabs.indexOf(activeId)),
     groups: [...groups.values()],
-    tabs: openTabs.map((sid) => sessions.get(sid)).filter(Boolean).map(tabSnapshot),
+    // Then the tabs in windows of their own (they open in them again).
+    tabs: openTabs.map((sid) => sessions.get(sid)).filter(Boolean).map((S) => tabSnapshot(S)).concat(tabWindowSnapshots()),
   };
 }
 
@@ -3175,8 +3185,9 @@ function lastActive(S) {
   return S.createdAt ?? Date.now();
 }
 
-/** One tab's state, as session.json keeps it. */
-function tabSnapshot(S) {
+/** One tab's state, as session.json keeps it; `move`: to go on in another
+ *  window now (all of it, waiting approvals still answerable). */
+function tabSnapshot(S, { move = false } = {}) {
   return {
       id: S.pawId,
       summary: sessionSummary(S),
@@ -3195,7 +3206,7 @@ function tabSnapshot(S) {
       turns: (S.turns ?? []).filter((t) => !t.open).slice(-40)
         .map((t) => ({ user: String(t.user).slice(0, 8000), assistant: String(t.assistant).slice(-8000) })),
       history: S.history.slice(-200),
-      lines: S.lines.slice(-WS_LINES).map(persistableLine),
+      lines: (move ? S.lines : S.lines.slice(-WS_LINES)).map((l) => persistableLine(l, move)),
       task: taskSnapshot(S) ?? undefined,
       factory: S.factory ?? undefined,
       stepOf: S.stepOf ?? undefined,
@@ -3215,11 +3226,14 @@ function tabSnapshot(S) {
 }
 
 function saveWorkspaceSoon() {
+  // A tab's own window: the main window keeps its tabs.
+  if (DETACHED) return reportTabWindow();
   if (!wsReady) return;
   clearTimeout(wsTimer);
   wsTimer = setTimeout(() => invoke("save_workspace", { workspace: workspaceSnapshot() }).catch(() => {}), 1500);
 }
 window.addEventListener("beforeunload", () => {
+  if (DETACHED) return reportTabWindow(true);
   if (wsReady) invoke("save_workspace", { workspace: workspaceSnapshot() }).catch(() => {});
 });
 
@@ -3423,6 +3437,8 @@ async function restoreTab(t, note = null) {
   if (t.group) S.group = t.group;
   sessions.set(S.sid, S);
   openTabs.push(S.sid);
+  // Its approval cards keep their ids (another window numbered them).
+  for (const l of S.lines) if (l.stream === "approval" && Number.isInteger(l.id) && l.id >= nextCardId) nextCardId = l.id + 1;
   const procAlive = attach?.procs?.[String(live.proc)];
   if (procAlive) {
     S.proc = live.proc;
@@ -3436,6 +3452,8 @@ async function restoreTab(t, note = null) {
     S.dseq = live.dseq;
     // Its level may differ now (Settings' default changed meanwhile): the agent takes the tab's.
     if (procAlive.paw) invoke("paw_agent_level", { id: S.proc, level: S.approval }).catch(() => {});
+    // From another window: the questions it still asks.
+    if (t.moved) S.waitingApproval = S.lines.filter((l) => l.stream === "approval" && l.kind === "paw" && l.state === "pending").length;
   }
   if (attach?.shells?.includes(live.shell)) {
     S.shell = live.shell;
@@ -3452,8 +3470,8 @@ async function restoreTab(t, note = null) {
     return S;
   }
   if (procAlive || S.shell != null) {
-    dropRestoreNotes(S);
-    S.lines.push({ stream: "system", ts: Date.now(), restore: true,
+    if (!t.moved) dropRestoreNotes(S);
+    if (!t.moved) S.lines.push({ stream: "system", ts: Date.now(), restore: true,
       text: procAlive?.info.status === "running" ? tx("— re-attached · {name} kept running while Paw's window was closed —", { name: S.agent.name }) : tx("— re-attached —") });
     convertedNote();
     // What happened meanwhile, once every tab is back (restoreWorkspace).
@@ -3466,8 +3484,8 @@ async function restoreTab(t, note = null) {
   const resumable = S.agent.continuity === "session" && S.session;
   const replay = S.agent.continuity === "replay" && S.turns.length;
   const how = note ?? tx("restored after restart");
-  dropRestoreNotes(S);
-  S.lines.push({ stream: "system", ts: Date.now(), restore: true,
+  if (!t.moved) dropRestoreNotes(S);
+  if (!t.moved) S.lines.push({ stream: "system", ts: Date.now(), restore: true,
     text: resumable ? tx("— {how} · attached to {name} session {id} (conversation continues) —", { how, name: S.agent.name, id: String(S.session).slice(0, 8) })
       : replay ? tx(S.turns.length > 1 ? "— {how} · {name} gets the {n} earlier turns with your next prompt (conversation continues) —" : "— {how} · {name} gets the {n} earlier turn with your next prompt (conversation continues) —", { how, name: S.agent.name, n: S.turns.length })
       : tx("— {how} · no earlier conversation to continue —", { how }) });
@@ -3483,9 +3501,11 @@ async function restoreTab(t, note = null) {
 /** Recreate the tabs from the last run. Returns true if anything was restored. */
 async function restoreWorkspace() {
   const ws = await invoke("load_workspace").catch(() => null);
-  const tabs = ws?.tabs ?? [];
+  // Tabs that were in windows of their own open in them again.
+  const tabs = (ws?.tabs ?? []).filter((t) => !t.window);
   let restored = 0;
   for (const t of tabs) if (await restoreTab(t)) restored++;
+  const away = await reopenTabWindows((ws?.tabs ?? []).filter((t) => t.window));
   for (const g of ws?.groups ?? []) if (g?.id && GROUP_COLORS[g.color]) groups.set(g.id, { id: g.id, name: g.name ?? "", color: g.color, collapsed: !!g.collapsed, task: g.task });
   relinkTasks();
   // Tasks from before groups get theirs; tabs of groups that are gone leave them.
@@ -3502,7 +3522,8 @@ async function restoreWorkspace() {
   replayEvents(missed);
   for (const T of sessions.values()) if (T.task?.state === "running") taskPump(T);
   if (restored) select(openTabs[Math.min(ws.active ?? 0, openTabs.length - 1)]);
-  return restored > 0;
+  else if (away) select(null);
+  return restored > 0 || away > 0;
 }
 
 // ---------- approval cards ----------
@@ -3843,24 +3864,49 @@ const tabSid = (el) => openTabs.find((sid) => String(sid) === el.dataset.sid);
 function startTabDrag(e, el) {
   if (e.button !== 0 || e.target.closest(".close, input")) return;
   const x0 = e.clientX;
-  let d = null;
+  // A tab dragged away from the bar tears off into a window of its own (tabwindows.js).
+  const S = el.classList.contains("tab") ? sessions.get(tabSid(el)) : null;
+  const tearable = canDetach(S);
+  let d = null, alone = false, tear = null;
   const move = (ev) => {
-    if (!d) {
+    if (tearable && outOfTabBar(ev)) {
+      if (!tear) { tear = beginTear(el, e, d); try { el.setPointerCapture(e.pointerId); } catch {} }
+      tear.at(ev);
+      return;
+    }
+    if (tear) { tear.cancel(); tear = null; }
+    if (!d && !alone) {
       if (Math.abs(ev.clientX - x0) < 5) return;
       d = beginTabDrag(el, x0);
-      if (!d) return stop();
+      // Nothing to change places with: it can still be torn off.
+      if (!d) { alone = true; if (!tearable) return stop(); }
     }
-    dragTabTo(d, ev.clientX);
+    if (d) dragTabTo(d, ev.clientX);
   };
   const stop = () => {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", up);
   };
-  const up = () => { stop(); if (d) endTabDrag(d); };
+  const up = (ev) => {
+    stop();
+    if (d) endTabDrag(d);
+    if (tear && ev.type === "pointerup") {
+      tear.cancel();
+      if (!d) swallowClick();
+      dropTorn(S, ev, tear);
+    } else tear?.cancel();
+  };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
   window.addEventListener("pointercancel", up);
+}
+
+/** The click that ends a drag isn't a click on the tab (or the chip). */
+function swallowClick() {
+  const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+  window.addEventListener("click", swallow, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 300);
 }
 
 /** What can move where: units of elements (a tab, or a group's chip and tabs). */
@@ -3914,10 +3960,7 @@ function dragTabTo(d, x) {
 function endTabDrag(d) {
   for (const u of d.units[d.idx]) { u.style.transform = ""; u.classList.remove("dragging"); }
   document.body.classList.remove("tab-dragging");
-  // The click that ends a drag isn't a click on the tab (or the chip).
-  const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
-  window.addEventListener("click", swallow, { capture: true, once: true });
-  setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 300);
+  swallowClick();
   const members = (gid) => openTabs.filter((sid) => sessions.get(sid)?.group === gid);
   let order;
   if (d.gid) {
@@ -4192,6 +4235,11 @@ function tabMenu(S, x, y) {
   if (!S.task) items.unshift({ label: tx("Rename…"), run: () => renameSession(S) }, "-");
   // A copy of its conversation in a new tab, going its own way from here.
   if (canFork(S)) items.splice(1, 0, { label: tx("Fork Tab"), run: () => forkTab(S) });
+  // Windows of its own (tabwindows.js).
+  const moves = [];
+  if (canDetach(S) && (!DETACHED || openTabs.length > 1)) moves.push({ label: tx("Move to New Window"), run: () => detachTab(S) });
+  if (DETACHED) moves.push({ label: tx("Move to Paw's Window"), run: () => plugBack(S) });
+  if (moves.length) items.push("-", ...moves);
   items.push("-", { label: tx("Close tab"), sub: keyText("⌘W"), run: () => closeSession(S.sid) });
   contextMenu(x, y, items);
 }
@@ -4655,16 +4703,13 @@ function renderHeader() {
 // window keeps Paw running there); picking one shows it.
 let trayTimer = null;
 function trayUpdateSoon() {
+  // A tab's own window: the main window lists its tabs too.
+  if (DETACHED) return reportTabWindow();
   clearTimeout(trayTimer);
   trayTimer = setTimeout(() => {
-    const tabs = openTabs.map((sid) => sessions.get(sid)).filter(Boolean).map((S) => ({
-      id: S.pawId,
-      label: tabLabel(S),
-      state: hasPendingApproval(S) || (S.task && taskNeedsYou(S)) ? "needs"
-        : agentBusy(S) || (S.task && taskDotState(S) === "running") ? "working"
-        : waitingPrompts.some((w) => w.S === S) ? "waiting" : "idle",
-    }));
-    invoke("tray_update", { tabs, working: agentsWorking() }).catch(() => {});
+    const away = otherWindowsTray();
+    const tabs = openTabs.map((sid) => sessions.get(sid)).filter(Boolean).map(trayEntry).concat(away);
+    invoke("tray_update", { tabs, working: agentsWorking() + away.filter((x) => x.state === "working").length }).catch(() => {});
   }, 250);
 }
 
@@ -6791,6 +6836,8 @@ document.addEventListener("keydown", (e) => {
 /** Do what a shortcut or a menu item stands for; false if there was nothing to do. */
 function runAction(id) {
   const S = curS();
+  // In a tab's own window, what only the main window does is done there.
+  if (DETACHED && MAIN_WINDOW_ACTIONS.has(id)) { tauriInvoke("main_window_action", { id }).catch(() => {}); return true; }
   switch (id) {
     case "new-tab": newSession(); return true;
     case "new-tab-with": openMenu(); return true;
@@ -6984,10 +7031,13 @@ function menuState() {
     };
     const key = JSON.stringify(on);
     if (key === menuSent || !window.__TAURI_INTERNALS__) return;
+    // With tabs in windows of their own, the window in front says.
+    if (!document.hasFocus() && (DETACHED || tabWindows.size)) return;
     menuSent = key;
     invoke("menu_state", { enabled: on }).catch(() => {});
   }, 60);
 }
+window.addEventListener("focus", () => { menuSent = ""; menuState(); });
 
 /** Factory menu: what the factory tab you're in does (the same as its buttons). */
 function factoryMenu(S, id) {
@@ -7040,7 +7090,7 @@ function waitForDetections(timeoutMs) {
   invoke("history_list").then((list) => { shellHistory = list; });
   invoke("shell_commands").then((list) => { shellCommands = new Set(list); for (const P of panes.values()) withPane(P, updateGlyph); });
   // A newer Paw on GitHub? (Settings › General › Updates can turn this off.)
-  if (window.__TAURI_INTERNALS__) scheduleUpdateChecks();
+  if (window.__TAURI_INTERNALS__ && !DETACHED) scheduleUpdateChecks();
 
   // Which daemon runs the agents (started now if it wasn't running).
   try {
@@ -7053,6 +7103,16 @@ function waitForDetections(timeoutMs) {
   }
   if (openTabs.length) { wsReady = true; select(openTabs[0]); return; }
 
+  // A tab's own window: only its tabs (tabwindows.js).
+  if (DETACHED) {
+    await bootTabWindow();
+    loadPlugins();
+    listen("plugins:changed", () => loadPlugins());
+    listenToDaemon();
+    return;
+  }
+  listenToTabWindows();
+
   // Bring back last run's tabs (Claude conversations resume).
   const restored = await restoreWorkspace();
   wsReady = true;
@@ -7060,6 +7120,31 @@ function waitForDetections(timeoutMs) {
   loadPlugins();
   listen("plugins:changed", () => loadPlugins());
   trayUpdateSoon();
+  listenToDaemon();
+  initFactories();
+  // This window was started by a click on a notification: show what it was about.
+  if (daemon.open?.target) openNotified(daemon.open.target);
+  // A tab picked in the menu bar (maybe one in a window of its own).
+  listen("tray:open", ({ payload: id }) => {
+    const S = [...sessions.values()].find((x) => x.pawId === id);
+    if (!S) { focusTabWindowOf(id); return; }
+    const g = S.group ? groups.get(S.group) : null;
+    if (g?.collapsed) g.collapsed = false;
+    select(S.sid);
+  });
+  if (restored) { saveWorkspaceSoon(); return; }
+
+  // Like a terminal: open a tab on launch, with the default model (or, with
+  // none yet, as a terminal: see pawStart).
+  select(null);
+  await waitForDetections(15000);
+  // No model yet still opens one: it's a terminal until a provider is connected.
+  if (!sessions.size && defaultAgent()) newSession();
+  else renderWelcome();
+})();
+
+/** The daemon going and coming back, for every tab of this window. */
+function listenToDaemon() {
   // The daemon stopped (Quit Paw in the menu bar quits this window too, so
   // this is a crash): its agents and shells are gone; a new one starts.
   listen("daemon:lost", () => {
@@ -7088,24 +7173,4 @@ function waitForDetections(timeoutMs) {
     }
     saveWorkspaceSoon();
   });
-  initFactories();
-  // This window was started by a click on a notification: show what it was about.
-  if (daemon.open?.target) openNotified(daemon.open.target);
-  // A tab picked in the menu bar.
-  listen("tray:open", ({ payload: id }) => {
-    const S = [...sessions.values()].find((x) => x.pawId === id);
-    if (!S) return;
-    const g = S.group ? groups.get(S.group) : null;
-    if (g?.collapsed) g.collapsed = false;
-    select(S.sid);
-  });
-  if (restored) { saveWorkspaceSoon(); return; }
-
-  // Like a terminal: open a tab on launch, with the default model (or, with
-  // none yet, as a terminal: see pawStart).
-  select(null);
-  await waitForDetections(15000);
-  // No model yet still opens one: it's a terminal until a provider is connected.
-  if (!sessions.size && defaultAgent()) newSession();
-  else renderWelcome();
-})();
+}

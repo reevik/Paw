@@ -120,4 +120,10 @@ I18N.add("tr", {
   "A command is still running in {tab}.": "{tab} içinde hâlâ bir komut çalışıyor.",
   "open the text files you give it and save your changes to them": "ona verdiğiniz metin dosyalarını açmak ve değişikliklerinizi bunlara kaydetmek",
   "This tab has no file open.": "Bu sekmede açık dosya yok.",
+  // tabwindows.js: tabs in windows of their own
+  "Move to New Window": "Yeni Pencereye Taşı",
+  "Move to Paw's Window": "Paw'ın Penceresine Taşı",
+  "Move back to Paw's window": "Paw'ın penceresine geri taşı",
+  "Couldn't open a window for this tab: {error}": "Bu sekme için pencere açılamadı: {error}",
+  "Couldn't move this tab back: {error}": "Bu sekme geri taşınamadı: {error}",
 });

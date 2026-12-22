@@ -30,8 +30,18 @@ async function loadConfig() {
   return config;
 }
 
+// Feather's folder outline on the canvas, size px wide, in color.
+const FOLDER_PATH = "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z";
+function drawFolder(g, x, y, size, color) {
+  if (typeof Path2D === "undefined") return;
+  g.save(); g.translate(x, y); g.scale(size / 24, size / 24);
+  g.strokeStyle = color; g.lineWidth = 2; g.lineJoin = "round"; g.lineCap = "round";
+  g.stroke(new Path2D(FOLDER_PATH)); g.restore();
+}
+
 // Toolbar icons (Feather, MIT).
 const ICONS = {
+  "search": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`,
   "settings": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>`,
   "clock": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>`,
   "folder": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`,
@@ -764,7 +774,7 @@ class GrafanaTab {
       const n = this.panels.filter((x) => x.error).length;
       c.setStatus(this.loading ? "Loading…" : n ? `${n} panel${n > 1 ? "s" : ""} failed` : this.loadedAt ? "Updated " + fmtDate(this.loadedAt, false, true) : "");
     } else {
-      c.setActions(config ? [{ id: "search", label: this.filter ? `🔍 ${this.filter}` : "🔍 Search" }, { id: "reload-list", label: "Refresh" }, { id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" }] : [{ id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" }]);
+      c.setActions(config ? [{ id: "search", label: this.filter || "Search", icon: ICONS.search, title: "Search dashboards" }, { id: "reload-list", label: "Refresh" }, { id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" }] : [{ id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" }]);
       c.setStatus(this.loading ? "Loading…" : this.list ? `${this.list.length} dashboards` : "");
     }
     c.setCursor(this.loading && !this.panels.some((x) => x.data) ? "progress" : "default");
@@ -1125,7 +1135,8 @@ class GrafanaTab {
       if (d.folder !== folder) {
         folder = d.folder;
         g.font = `600 11.5px ${FONT}`; g.fillStyle = this.dim;
-        g.fillText("📁 " + folder, PAD + 6, y + 18);
+        drawFolder(g, PAD + 6, y + 8, 13, this.dim);
+        g.fillText(folder, PAD + 26, y + 18);
         y += 26;
       }
       const hov = this.hover?.z?.uid === d.uid;

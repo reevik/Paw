@@ -4,6 +4,8 @@ body.prefs { display: flex; flex-direction: column; height: 100vh; }
 .toolbar {
   height: 78px; flex-shrink: 0; display: flex; justify-content: center; align-items: flex-end;
   padding-bottom: 8px; border-bottom: 0.5px solid var(--hair);
+  /* Over the frosted blur, tinted in the theme's hue like the main window's sidebar. */
+  background: var(--sidebar-bg, transparent);
 }
 .ptabs { display: flex; gap: 4px; }
 /* Linux: the desktop's title bar is above it; no traffic lights to clear. */

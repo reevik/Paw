@@ -1280,7 +1280,17 @@ listen("settings:changed", ({ payload }) => {
   if (now.font_size !== payload.appearance.font_size) { now.font_size = payload.appearance.font_size; renderFont(); }
 });
 
+/** This window in the colors of the theme in use, as the main window's tab
+ *  bar, sidebar and status bar are (themes.js › applyChrome). */
+function applyWindowTheme() {
+  if (!settings) return;
+  T.applyChrome(document.documentElement, T.activeTheme(settings).theme);
+}
+// The Mac switching between light and dark: the other mode's theme.
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyWindowTheme());
+
 function renderAppearance() {
+  applyWindowTheme();
   renderWindowControls();
   if (!fillFontList.done) { fillFontList(); fillFontList.done = true; }
   renderFont();

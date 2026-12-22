@@ -6,6 +6,9 @@ their own. This folder is the **official catalog**.
 **Settings › Plugins** reads `index.json` from here and installs plugins into
 `~/.paw/plugins/<id>/`.
 
+New to this? [Writing plugins](../docs/plugins.md) builds one step by step. This
+page is the reference.
+
 | Plugin | What it does | Permissions |
 |---|---|---|
 | [Pomodoro](pomodoro) | A focus timer in the status bar (`/pomodoro 25`) | commands, statusbar |
@@ -388,9 +391,11 @@ with esbuild): `npm install && npm run build` writes `editor.js` and
 
 In **Settings › Plugins**, set the catalog to this folder in your checkout
 (for example `~/Developer/Paw/plugins`). Paw then reads `index.json` and the
-plugins from disk: install yours from there, edit it, and click **Update** (or
-reinstall) to load the new version. `/plugins` in a tab lists what's running,
-and errors go to the window's web inspector.
+plugins from disk: install yours from there, edit it, raise its version (in
+`index.json` and `plugin.json`), and click **Reload**, then **Update**, to load
+the new one. `/plugins` in a tab lists what's running and what failed to start.
+[Writing plugins](../docs/plugins.md#debugging) has a quicker way for code
+changes, and how to find errors.
 
 ## Adding one to the official catalog
 

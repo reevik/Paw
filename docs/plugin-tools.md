@@ -1,7 +1,8 @@
 # Plugins that agents can use
 
-**Status: design, not built.** This is the plan for the next version of Paw's
-plugin API. Nothing here exists yet except where it says "today".
+**Status: partly built.** Agent tools (Paw 1.5.0), tools from the whole window
+and page plugins (Paw 1.6.0) are in Paw. [Passive plugins](#passive-plugins)
+are still a plan. To write a plugin, start with [Writing plugins](plugins.md).
 
 ## In short
 

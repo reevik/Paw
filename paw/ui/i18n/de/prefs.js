@@ -384,4 +384,6 @@ I18N.add("de", {
   "Needs a newer Paw": "Braucht ein neueres Paw",
   "open the text files you give it and save your changes to them": "die Textdateien öffnen, die du ihm gibst, und deine Änderungen daran sichern",
   "It shows a web page of its own in its tabs, in a sandbox: no network, and nothing of Paw's beyond what's listed.": "Es zeigt in seinen Tabs eine eigene Webseite, in einer Sandbox: kein Netzwerk und nichts von Paw außer dem Aufgeführten.",
+  "Click to read all of it": "Klicken, um alles zu lesen",
+  "Click to show less": "Klicken, um weniger zu zeigen",
 });

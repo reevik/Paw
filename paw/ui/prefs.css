@@ -358,6 +358,12 @@ html.linux, html.linux body { background: var(--main-solid, Canvas); }
 .pl-title { min-width: 0; }
 .pl-title a { color: var(--accent); text-decoration: none; }
 .pl-desc { color: var(--text-2); font-size: 12.5px; }
+/* What a plugin does: three lines on every card (so the cards are all as tall),
+   cut there when it's longer; a click shows all of it (prefs.js › markLongDescriptions). */
+.pl-about { line-height: 1.45; height: calc(3 * 1.45em); overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.pl-about.long { cursor: pointer; }
+.pl-about.open { height: auto; display: block; -webkit-line-clamp: unset; }
 .pl-bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .pl-perms { display: flex; gap: 4px; flex-wrap: wrap; }
 .pl-perm { font: 10.5px/1 var(--mono, ui-monospace); padding: 3px 6px; border-radius: 4px; background: var(--card-2, rgba(127,127,127,.12)); color: var(--text-2); box-shadow: 0 0 0 0.5px var(--hair); }

@@ -35,6 +35,8 @@ function selectTab(tab) {
   // However it's shown (a click, the page Settings opened on last time, or
   // the main window's /plugins): the plugin lists, loaded once.
   if (tab === "plugins" && !plState.catalog && !plState.loading) loadPluginLists();
+  // Which descriptions are cut can only be measured once they're shown.
+  if (tab === "plugins") markLongDescriptions();
 }
 window.selectTab = selectTab;
 document.title = tx("Settings");
@@ -1480,7 +1482,7 @@ const PERMISSION_TEXT = {
   "files-write": tx("copy, move, rename and make files and folders, and move them to the Trash"),
   text: tx("open the text files you give it and save your changes to them"),
 };
-const plState = { catalog: null, installed: [], net: {}, error: "", loading: false, busy: new Set(), appVersion: "" };
+const plState = { catalog: null, installed: [], net: {}, error: "", loading: false, busy: new Set(), appVersion: "", openDesc: new Set() };
 const older = (a, b) => {
   const p = (v) => String(v ?? "").replace(/^v/, "").split(".").map((x) => parseInt(x, 10) || 0);
   const [x, y] = [p(a), p(b)];
@@ -1543,7 +1545,7 @@ function pluginCard(m, { installed, enabled, update, updateNeeds, needs, gone, t
         ? ` <span class="pl-gone" title="${esc(tx("The catalog doesn't list it (any more), so it gets no updates. Remove it if you don't use it."))}">${esc(tx("Not in the catalog"))}</span>` : ""}</div>
       ${installed ? `<label class="switch" title="${esc(enabled ? tx("On") : tx("Off"))}"><input type="checkbox" data-pl-toggle="${esc(m.id)}" ${enabled ? "checked" : ""} /><span></span></label>` : ""}
     </div>
-    ${m.description ? `<div class="pl-desc">${esc(m.description)}</div>` : ""}
+    <div class="pl-desc pl-about${plState.openDesc.has(m.id) ? " open" : ""}" data-pl-desc="${esc(m.id)}">${esc(m.description ?? "")}</div>
     ${installed && plState.net[m.id]?.origins?.length ? `<div class="pl-desc hint">${esc(tx("Connects to:"))} ${plState.net[m.id].origins.map((o) =>
       `<span class="pl-perm">${esc(o)}</span> <a href="#" data-pl-forget="${esc(m.id)}" data-origin="${esc(o)}">${esc(tx("Take back"))}</a>`).join(" ")}</div>` : ""}
     <div class="pl-bottom"><div class="pl-perms">${permsHtml(m.permissions)}${tools
@@ -1575,7 +1577,20 @@ function renderPlugins() {
       : avail.length
         ? avail.map((m) => pluginCard(m, { installed: false, needs: needsPaw(m) })).join("")
         : `<div class="pl-empty">${esc(cat.size ? tx("Every plugin in the catalog is installed.") : tx("The catalog has no plugins."))}</div>`;
+  markLongDescriptions();
 }
+
+/** Every card is as tall as the others: its description gets three lines.
+ *  One that needs more is cut there; a click on it shows all of it, and again folds it. */
+function markLongDescriptions() {
+  for (const d of document.querySelectorAll(".pl-about")) {
+    const long = d.classList.contains("open") || d.scrollHeight > d.clientHeight + 1;
+    d.classList.toggle("long", long);
+    d.title = long ? (d.classList.contains("open") ? tx("Click to show less") : tx("Click to read all of it")) : "";
+  }
+}
+// The pane's width changes where the lines break.
+window.addEventListener("resize", () => markLongDescriptions());
 
 /** Installs plugin `id` from the catalog; `update` when it replaces an installed version. */
 async function installPlugin(id, update = false) {
@@ -1645,7 +1660,14 @@ document.addEventListener("click", async (e) => {
     return;
   }
   const link = t.closest?.(".pl-card a[data-url]");
-  if (link) { e.preventDefault(); invoke("open_url", { url: link.dataset.url }).catch(() => {}); }
+  if (link) { e.preventDefault(); invoke("open_url", { url: link.dataset.url }).catch(() => {}); return; }
+  const desc = t.closest?.(".pl-about.long");
+  if (desc && !String(window.getSelection?.() ?? "")) {
+    const id = desc.dataset.plDesc;
+    if (plState.openDesc.has(id)) plState.openDesc.delete(id); else plState.openDesc.add(id);
+    desc.classList.toggle("open", plState.openDesc.has(id));
+    markLongDescriptions();
+  }
 });
 document.addEventListener("change", async (e) => {
   const tg = e.target.closest?.("[data-pl-toggle]");

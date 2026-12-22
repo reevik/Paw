@@ -30,6 +30,15 @@ async function loadConfig() {
   return config;
 }
 
+// Toolbar icons (Feather, MIT).
+const ICONS = {
+  "settings": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>`,
+  "clock": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>`,
+  "folder": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`,
+  "zoom-out": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line><line x1="8" y1="11" x2="14" y2="11"></line></svg>`,
+  "zoom-in": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line><line x1="11" y1="8" x2="11" y2="14"></line><line x1="8" y1="11" x2="14" y2="11"></line></svg>`,
+};
+
 // The plugin's settings (⚙ in the tab), for every Grafana tab:
 //  layout: when panels would get narrower than minWidth, "wrap" them onto new
 //          lines, "scroll" (keep the dashboard's grid, wider than the tab, scrolled
@@ -740,22 +749,22 @@ class GrafanaTab {
     const c = this.ctx;
     if (this.dash) {
       c.setActions([
-        { id: "list", label: "Dashboards", title: "All dashboards" },
-        { id: "range", label: "🕘 " + rangeText(this.st.from, this.st.to), title: "Time range" },
+        { id: "list", label: "Dashboards", icon: ICONS.folder, title: "All dashboards" },
+        { id: "range", label: rangeText(this.st.from, this.st.to), icon: ICONS.clock, title: "Time range" },
         { id: "back", label: "‹", title: "Earlier (by the range's length)" },
         { id: "fwd", label: "›", title: "Later", disabled: this.st.to === "now" },
         { id: "zoomout", label: "−", title: "Zoom out (twice the range)" },
         { id: "refresh", label: this.loading ? "Loading…" : "Refresh", disabled: this.loading },
         { id: "auto", label: this.st.refresh ? "⟳ " + this.st.refresh : "⟳ Off", title: "Auto-refresh", on: !!this.st.refresh },
-        { id: "zoom-out", label: "⊖", title: "Zoom out (⌘−)" },
+        { id: "zoom-out", label: "", icon: ICONS["zoom-out"], title: "Zoom out (⌘−)" },
         { id: "zoom", label: this.st.zoom === "fit" ? `Fit ${Math.round(this.zoomNow() * 100)} %` : `${Math.round(this.zoomNow() * 100)} %`, title: "Zoom: 100 %, fit to the tab…", on: this.st.zoom === "fit" },
-        { id: "zoom-in", label: "⊕", title: "Zoom in (⌘+)" },
-        { id: "settings", label: "⚙", title: "Layout and chart style" },
+        { id: "zoom-in", label: "", icon: ICONS["zoom-in"], title: "Zoom in (⌘+)" },
+        { id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" },
       ]);
       const n = this.panels.filter((x) => x.error).length;
       c.setStatus(this.loading ? "Loading…" : n ? `${n} panel${n > 1 ? "s" : ""} failed` : this.loadedAt ? "Updated " + fmtDate(this.loadedAt, false, true) : "");
     } else {
-      c.setActions(config ? [{ id: "search", label: this.filter ? `🔍 ${this.filter}` : "🔍 Search" }, { id: "reload-list", label: "Refresh" }, { id: "settings", label: "⚙", title: "Layout and chart style" }] : [{ id: "settings", label: "⚙", title: "Layout and chart style" }]);
+      c.setActions(config ? [{ id: "search", label: this.filter ? `🔍 ${this.filter}` : "🔍 Search" }, { id: "reload-list", label: "Refresh" }, { id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" }] : [{ id: "settings", label: "", icon: ICONS.settings, title: "Layout and chart style" }]);
       c.setStatus(this.loading ? "Loading…" : this.list ? `${this.list.length} dashboards` : "");
     }
     c.setCursor(this.loading && !this.panels.some((x) => x.data) ? "progress" : "default");

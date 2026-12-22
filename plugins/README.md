@@ -223,6 +223,9 @@ paw.tab("viewer", { label: "My Viewer", placeholder: "Type a name…", files: ["
   ctx.setTitle("photo.png");                 // the tab's name
   ctx.setStatus("1920 × 1080 · 100 %");      // a short text beside it
   ctx.setActions([{ id: "fit", label: "Fit", title: "Fit in the view", on: true }, { id: "in", label: "+" }]);
+  // An action may have an icon (Paw 1.7.0+): an SVG's text, drawn in the button's
+  // text color (as a mask: its shape counts, not its colors). label "" for an icon only.
+  // ctx.setActions([{ id: "in", label: "", title: "Zoom in", icon: "<svg …>…</svg>" }]);
   ctx.setState({ source: "/path/photo.png" }); // JSON, up to 64 KB
   ctx.setPlaceholder("Path or URL…");
   ctx.setCursor("grab");

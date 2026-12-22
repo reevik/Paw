@@ -105,7 +105,7 @@ const PLUGIN_BOOTSTRAP = String.raw`
         setState(state) { ctx.state = state ?? null; set({ state: ctx.state }); },
         setTitle(text) { set({ title: String(text ?? "") }); },
         setStatus(text) { set({ status: String(text ?? "") }); },
-        setActions(list) { set({ actions: (list || []).map((a) => ({ id: String(a.id), label: String(a.label ?? a.id), title: String(a.title ?? ""), primary: !!a.primary, disabled: !!a.disabled, on: !!a.on })) }); },
+        setActions(list) { set({ actions: (list || []).map((a) => ({ id: String(a.id), label: String(a.label ?? a.id), title: String(a.title ?? ""), primary: !!a.primary, disabled: !!a.disabled, on: !!a.on, icon: typeof a.icon === "string" && /^\s*<svg[\s>]/i.test(a.icon) && a.icon.length <= 8000 ? a.icon : "" })) }); },
         setPlaceholder(text) { set({ placeholder: String(text ?? "") }); },
         setCursor(cursor) { set({ cursor: String(cursor ?? "") }); },
         // One of the plugin's tools (plugin.json's tools), answered by this tab:
@@ -1557,6 +1557,14 @@ function renderPluginTab(S, host) {
   renderPluginHead(S);
 }
 
+// A button's icon: the plugin's SVG as a CSS mask (never as markup, so nothing
+// in it runs), filled with the button's text color.
+function actionIcon(svg) {
+  if (!svg) return "";
+  const url = "data:image/svg+xml," + encodeURIComponent(svg);
+  return `<span class="pt-icon" style="--pt-icon:url(&quot;${esc(url)}&quot;)"></span>`;
+}
+
 function renderPluginHead(S) {
   const head = $("task-view")?.querySelector(".pt-head");
   if (!head || !S.plugin) return;
@@ -1565,7 +1573,7 @@ function renderPluginHead(S) {
     (p.status ? `<span class="tk-state pt-status" title="${esc(p.status)}">${esc(p.status)}</span>` : "") +
     (p.changedBy ? `<span class="tk-state pt-agent" title="${esc(tx("{agent} changed what this tab shows. This note goes once you use the tab.", { agent: p.changedBy }))}">${esc(tx("changed by {agent}", { agent: p.changedBy }))}</span>` : "") +
     `<span class="grow"></span>` +
-    (S.view ? (p.actions ?? []).map((a) => `<button type="button" class="tk-btn${a.primary ? " primary" : ""}${a.on ? " on" : ""}" data-pt-act="${esc(a.id)}"${a.title ? ` title="${esc(a.title)}"` : ""}${a.disabled ? " disabled" : ""}>${esc(a.label)}</button>`).join("") : "");
+    (S.view ? (p.actions ?? []).map((a) => `<button type="button" class="tk-btn${a.primary ? " primary" : ""}${a.on ? " on" : ""}" data-pt-act="${esc(a.id)}"${a.title ? ` title="${esc(a.title)}"` : ""}${a.disabled ? " disabled" : ""}>${actionIcon(a.icon)}${a.label ? `<span>${esc(a.label)}</span>` : ""}</button>`).join("") : "");
   if (head.innerHTML === html) return;
   head.innerHTML = html;
   for (const b of head.querySelectorAll("[data-pt-act]")) {

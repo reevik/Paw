@@ -1268,7 +1268,9 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .pane.plugin-tab [data-id="mode-pill"], .pane.plugin-tab [data-id="perm-pill"], .pane.plugin-tab [data-id="sl-sandbox"],
 .pane.plugin-tab [data-id="eof"] { display: none !important; }
 .pt-head { flex-wrap: nowrap; overflow: hidden; }
-.pt-head .tk-btn { padding: 0 10px; }
+.pt-head .tk-btn { padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; }
+.pt-icon { width: 14px; height: 14px; flex: none; background: currentColor;
+  -webkit-mask: var(--pt-icon) center / contain no-repeat; mask: var(--pt-icon) center / contain no-repeat; }
 .pt-head .pt-agent { color: var(--t-accent); white-space: nowrap; }
 .pt-body { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 8px; }
 .pt-body > .tk-viewhost { flex: 1; min-height: 120px; }

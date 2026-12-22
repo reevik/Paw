@@ -3867,10 +3867,13 @@ function startTabDrag(e, el) {
   // A tab dragged away from the bar tears off into a window of its own (tabwindows.js).
   const S = el.classList.contains("tab") ? sessions.get(tabSid(el)) : null;
   const tearable = canDetach(S);
+  // Where on the tab it was taken: the torn-off copy keeps the pointer there.
+  const at0 = el.getBoundingClientRect();
+  const grab = { gx: e.clientX - at0.left, gy: e.clientY - at0.top };
   let d = null, alone = false, tear = null;
   const move = (ev) => {
     if (tearable && outOfTabBar(ev)) {
-      if (!tear) { tear = beginTear(el, e, d); try { el.setPointerCapture(e.pointerId); } catch {} }
+      if (!tear) { tear = beginTear(el, grab, ev, d); try { el.setPointerCapture(e.pointerId); } catch {} }
       tear.at(ev);
       return;
     }

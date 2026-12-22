@@ -234,7 +234,8 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
       cloneNode: () => clone,
       querySelector: (q) => (q === ".label" ? { textContent: "Build" } : q === ".dot" ? { bg: "rgb(0, 200, 0)" } : null),
     });
-    const t = w.api.beginTear(el, { clientX: 130, clientY: 20, screenX: 530, screenY: 120 }, null);
+    // Taken 30px into the tab, then slid along the bar (it changed places) before being pulled down.
+    const t = w.api.beginTear(el, { gx: 30, gy: 12 }, { clientX: 130, clientY: 20, screenX: 530, screenY: 120 }, null);
     await tick();
     const [show] = calls(w, "tab_ghost_show");
     ok(show && show.look.label === "Build" && show.look.bg === "rgb(40, 40, 44)" && show.look.dot === "rgb(0, 200, 0)", "it's drawn in a window of its own, looking like the tab");
@@ -246,8 +247,17 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
     t.cancel();
     await tick();
     ok(calls(w, "tab_ghost_hide").length === 1 && clone.removed, "let go: it goes");
+    const slid = makeWindow(null);
+    // The tab slid two places left in the bar: it's at 100 now, the pointer at 520 (taken 30px in).
+    const t3 = slid.api.beginTear(el, { gx: 30, gy: 12 }, { clientX: 130, clientY: 70, screenX: 920, screenY: 170 }, null);
+    t3.at({ clientX: 130, clientY: 90, screenX: 920, screenY: 190 });
+    await tick();
+    const [show3] = calls(slid, "tab_ghost_show");
+    ok(show3 && show3.x === 890 && show3.y === 158 && same(calls(slid, "tab_ghost_move").pop(), { x: 890, y: 178 }),
+      "after sliding along the bar first, the pointer stays where it took the tab");
+    t3.cancel();
     const early = makeWindow(null);
-    const t2 = early.api.beginTear(Object.assign(el, {}), { clientX: 130, clientY: 20, screenX: 530, screenY: 120 }, null);
+    const t2 = early.api.beginTear(el, { gx: 30, gy: 12 }, { clientX: 130, clientY: 20, screenX: 530, screenY: 120 }, null);
     t2.cancel();
     await tick();
     ok(calls(early, "tab_ghost_hide").length === 1, "let go before its window is up: it goes when it comes");

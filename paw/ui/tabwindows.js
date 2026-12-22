@@ -260,8 +260,10 @@ function outOfTabBar(ev) {
 /** The tab, lifted off the bar: a copy follows the pointer. It's drawn in a
  *  little window of its own (tab_windows.rs › tab_ghost_show), so it can go
  *  past this window's edge; until that window is up, or without one, a copy
- *  in the page does. `d` is the reordering under way, if any. */
-function beginTear(el, e0, d) {
+ *  in the page does. `grab`: where on the tab the pointer took it (when
+ *  pressed: the tab may have changed places since); `ev`: the pointer now;
+ *  `d`: the reordering under way, if any. */
+function beginTear(el, grab, ev, d) {
   if (d) { for (const u of d.units[d.idx]) u.style.transform = ""; d.shift = 0; }
   const box = el.getBoundingClientRect();
   const ghost = el.cloneNode(true);
@@ -271,7 +273,7 @@ function beginTear(el, e0, d) {
   document.body.appendChild(ghost);
   el.classList.add("torn");
   document.body.classList.add("tab-tearing");
-  const gx = e0.clientX - box.left, gy = e0.clientY - box.top;
+  const { gx, gy } = grab;
   let native = false, gone = false, last = null, frame = 0;
   const css = (node, prop) => (node ? getComputedStyle(node)[prop] : "");
   const label = el.querySelector(".label");
@@ -282,7 +284,7 @@ function beginTear(el, e0, d) {
     dot: css(el.querySelector(".dot"), "backgroundColor"),
     font: css(label, "font"),
   };
-  const sx = e0.screenX - gx, sy = e0.screenY - gy;
+  const sx = ev.screenX - gx, sy = ev.screenY - gy;
   tauriInvoke("tab_ghost_show", { look, x: sx, y: sy, w: box.width, h: box.height }).then(() => {
     if (gone) return tauriInvoke("tab_ghost_hide").catch(() => {});
     native = true;

@@ -257,7 +257,10 @@ function outOfTabBar(ev) {
   return ev.clientY > bar.bottom + 36 || ev.clientY < -8 || ev.clientX < -8 || ev.clientX > innerWidth + 8 || ev.clientY > innerHeight + 8;
 }
 
-/** The tab, lifted off the bar: a copy follows the pointer. `d` is the reordering under way, if any. */
+/** The tab, lifted off the bar: a copy follows the pointer. It's drawn in a
+ *  little window of its own (tab_windows.rs › tab_ghost_show), so it can go
+ *  past this window's edge; until that window is up, or without one, a copy
+ *  in the page does. `d` is the reordering under way, if any. */
 function beginTear(el, e0, d) {
   if (d) { for (const u of d.units[d.idx]) u.style.transform = ""; d.shift = 0; }
   const box = el.getBoundingClientRect();
@@ -269,10 +272,46 @@ function beginTear(el, e0, d) {
   el.classList.add("torn");
   document.body.classList.add("tab-tearing");
   const gx = e0.clientX - box.left, gy = e0.clientY - box.top;
+  let native = false, gone = false, last = null, frame = 0;
+  const css = (node, prop) => (node ? getComputedStyle(node)[prop] : "");
+  const label = el.querySelector(".label");
+  const look = {
+    label: label?.textContent ?? "",
+    bg: css(ghost, "backgroundColor"),
+    fg: css(ghost, "color"),
+    dot: css(el.querySelector(".dot"), "backgroundColor"),
+    font: css(label, "font"),
+  };
+  const sx = e0.screenX - gx, sy = e0.screenY - gy;
+  tauriInvoke("tab_ghost_show", { look, x: sx, y: sy, w: box.width, h: box.height }).then(() => {
+    if (gone) return tauriInvoke("tab_ghost_hide").catch(() => {});
+    native = true;
+    ghost.style.visibility = "hidden";
+    if (last) move(last);
+  }, () => {});
+  // One move per frame: the window follows the pointer, it doesn't queue up behind it.
+  const move = (ev) => {
+    last = { screenX: ev.screenX, screenY: ev.screenY };
+    if (!native || frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      tauriInvoke("tab_ghost_move", { x: last.screenX - gx, y: last.screenY - gy }).catch(() => {});
+    });
+  };
   return {
     gx, gy,
-    at(ev) { ghost.style.transform = `translate(${ev.clientX - gx}px, ${ev.clientY - gy}px)`; },
-    cancel() { ghost.remove(); el.classList.remove("torn"); document.body.classList.remove("tab-tearing"); },
+    at(ev) {
+      ghost.style.transform = `translate(${ev.clientX - gx}px, ${ev.clientY - gy}px)`;
+      move(ev);
+    },
+    cancel() {
+      gone = true;
+      if (frame) cancelAnimationFrame(frame);
+      if (native) tauriInvoke("tab_ghost_hide").catch(() => {});
+      ghost.remove();
+      el.classList.remove("torn");
+      document.body.classList.remove("tab-tearing");
+    },
   };
 }
 

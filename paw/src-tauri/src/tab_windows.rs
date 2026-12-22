@@ -205,6 +205,87 @@ pub fn main_window_action(app: AppHandle, id: String) -> Result<(), String> {
     app.emit_to("main", "ui:menu", id).map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------------------
+// The tab being dragged out: drawn in a window of its own, so it follows the
+// pointer past the edge of the window it came from (the page can't draw there).
+// ---------------------------------------------------------------------------
+
+/// Not "tab-…": menus, blur and permissions go by that prefix, and this window needs none.
+const GHOST: &str = "drag-ghost";
+
+/// How the dragged tab looks: its text and colors (CSS colors, as the page computed them).
+#[derive(Deserialize)]
+pub struct GhostLook {
+    label: String,
+    bg: String,
+    fg: String,
+    dot: String,
+    font: String,
+}
+
+/// Percent-encode a value for ghost.html's query.
+fn query_value(v: &str) -> String {
+    v.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The space around the tab in its window, for its shadow (ghost.css has the same).
+const GHOST_PAD: f64 = 12.0;
+
+/// Show the dragged tab at (x, y) on the screen (its top-left corner), w × h big.
+#[tauri::command]
+pub fn tab_ghost_show(app: AppHandle, look: GhostLook, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
+    if let Some(old) = app.get_webview_window(GHOST) {
+        let _ = old.destroy();
+    }
+    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    let url = format!(
+        "ghost.html?label={}&bg={}&fg={}&dot={}&font={}",
+        query_value(&cut(&look.label, 200)),
+        query_value(&cut(&look.bg, 80)),
+        query_value(&cut(&look.fg, 80)),
+        query_value(&cut(&look.dot, 80)),
+        query_value(&cut(&look.font, 200)),
+    );
+    let (w, h) = (w.clamp(40.0, 600.0) + 2.0 * GHOST_PAD, h.clamp(16.0, 120.0) + 2.0 * GHOST_PAD);
+    let win = WebviewWindowBuilder::new(&app, GHOST, WebviewUrl::App(url.into()))
+        .title("")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .inner_size(w, h)
+        .position(x - GHOST_PAD, y - GHOST_PAD)
+        .build()
+        .map_err(|e| e.to_string())?;
+    // The pointer goes through it (the drop is the tab's window's to handle).
+    let _ = win.set_ignore_cursor_events(true);
+    Ok(())
+}
+
+/// Move the dragged tab with the pointer.
+#[tauri::command]
+pub fn tab_ghost_move(app: AppHandle, x: f64, y: f64) {
+    if let Some(w) = app.get_webview_window(GHOST) {
+        let _ = w.set_position(tauri::LogicalPosition::new(x - GHOST_PAD, y - GHOST_PAD));
+    }
+}
+
+/// The drag is over: the dragged tab goes.
+#[tauri::command]
+pub fn tab_ghost_hide(app: AppHandle) {
+    if let Some(w) = app.get_webview_window(GHOST) {
+        let _ = w.destroy();
+    }
+}
+
 fn window_bounds(w: &WebviewWindow) -> Option<Bounds> {
     let k = w.scale_factor().ok()?;
     let p = w.outer_position().ok()?;
@@ -215,6 +296,13 @@ fn window_bounds(w: &WebviewWindow) -> Option<Bounds> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ghost_s_query_is_encoded() {
+        assert_eq!(query_value("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
+        assert_eq!(query_value("rgb(1, 2, 3)"), "rgb%281%2C%202%2C%203%29");
+        assert!(!GHOST.starts_with(PREFIX), "the ghost isn't a tab window");
+    }
 
     #[test]
     fn new_windows_get_a_usable_size() {

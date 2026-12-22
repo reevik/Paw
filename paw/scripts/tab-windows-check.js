@@ -50,11 +50,13 @@ function makeWindow(win, { tabs = [], openWindows = [], failOpen = false, mainBo
     tabLabel: (S) => S.title ?? S.pawId, curS: () => sessions.get(env.openTabs[0]),
     hasPendingApproval: () => false, taskNeedsYou: () => 0, agentBusy: (S) => !!S.busy, taskDotState: () => "idle",
     tx: (s, v = {}) => s.replace(/\{(\w+)\}/g, (_, k) => v[k]),
-    document: { querySelector: (q) => (q === ".tabbar" ? { getBoundingClientRect: () => ({ top: 0, bottom: 44 }) } : null), body: { classList: { add() {}, remove() {} } } },
+    document: { querySelector: (q) => (q === ".tabbar" ? { getBoundingClientRect: () => ({ top: 0, bottom: 44 }) } : null), body: { classList: { add() {}, remove() {} }, appendChild() {} } },
+    getComputedStyle: (n) => ({ backgroundColor: n.bg ?? "", color: "rgb(1, 2, 3)", font: "13px sans-serif" }),
+    requestAnimationFrame: (fn) => { fn(); return 0; }, cancelAnimationFrame: () => {},
     $: () => ({}),
   };
   vm.createContext(env);
-  vm.runInContext(src + "\n;this.api = { WIN, DETACHED, MY_WINDOW, tabWindows, canDetach, releaseTab, adoptTabs, detachTab, plugBack, leaveTabWindow, tabWindowSnapshots, reopenTabWindows, listenToTabWindows, focusTabWindowOf, bootTabWindow, outOfTabBar, dropTorn, otherWindowsTray, MAIN_WINDOW_ACTIONS, get leaving() { return leavingWindow; } };", env);
+  vm.runInContext(src + "\n;this.api = { WIN, DETACHED, MY_WINDOW, tabWindows, canDetach, releaseTab, adoptTabs, detachTab, plugBack, leaveTabWindow, tabWindowSnapshots, reopenTabWindows, listenToTabWindows, focusTabWindowOf, bootTabWindow, outOfTabBar, dropTorn, beginTear, otherWindowsTray, MAIN_WINDOW_ACTIONS, get leaving() { return leavingWindow; } };", env);
   const add = (S) => { S.sid = nextSid++; sessions.set(S.sid, S); env.openTabs.push(S.sid); return S; };
   return { env, api: env.api, invoked, listeners, add, fire: (ev, payload) => listeners.get(ev)({ payload }) };
 }
@@ -217,6 +219,38 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
     await hidden.api.bootTabWindow();
     await hidden.api.dropTorn([...hidden.env.sessions.values()][1], { screenX: 400, screenY: 300 }, { gx: 0, gy: 0 });
     ok(calls(hidden, "tab_window_open").length === 1 && !calls(hidden, "tab_window_dock").length, "with the main window hidden, one of several tabs gets a window of its own");
+  }
+
+  // ---------- the dragged tab follows the pointer past the window's edge ----------
+  {
+    const w = makeWindow(null);
+    const fake = () => {
+      const node = { style: {}, classList: { add() {}, remove() {} }, remove() { node.removed = true; } };
+      return node;
+    };
+    const clone = Object.assign(fake(), { bg: "rgb(40, 40, 44)" });
+    const el = Object.assign(fake(), {
+      getBoundingClientRect: () => ({ left: 100, top: 8, width: 200, height: 30 }),
+      cloneNode: () => clone,
+      querySelector: (q) => (q === ".label" ? { textContent: "Build" } : q === ".dot" ? { bg: "rgb(0, 200, 0)" } : null),
+    });
+    const t = w.api.beginTear(el, { clientX: 130, clientY: 20, screenX: 530, screenY: 120 }, null);
+    await tick();
+    const [show] = calls(w, "tab_ghost_show");
+    ok(show && show.look.label === "Build" && show.look.bg === "rgb(40, 40, 44)" && show.look.dot === "rgb(0, 200, 0)", "it's drawn in a window of its own, looking like the tab");
+    ok(show && show.x === 500 && show.y === 108 && show.w === 200 && show.h === 30, "where the tab was, as big");
+    ok(clone.style.visibility === "hidden", "once that window is up, the copy in the page hides (it can't leave the window)");
+    t.at({ clientX: 1400, clientY: 300, screenX: 1800, screenY: 400 });
+    await tick();
+    ok(same(calls(w, "tab_ghost_move").pop(), { x: 1770, y: 388 }), "and follows the pointer, out of the window too");
+    t.cancel();
+    await tick();
+    ok(calls(w, "tab_ghost_hide").length === 1 && clone.removed, "let go: it goes");
+    const early = makeWindow(null);
+    const t2 = early.api.beginTear(Object.assign(el, {}), { clientX: 130, clientY: 20, screenX: 530, screenY: 120 }, null);
+    t2.cancel();
+    await tick();
+    ok(calls(early, "tab_ghost_hide").length === 1, "let go before its window is up: it goes when it comes");
   }
 
   // ---------- app.js: a moved tab keeps its waiting approvals ----------

@@ -35,7 +35,11 @@ async function loadConfig() {
 //          lines, "scroll" (keep the dashboard's grid, wider than the tab, scrolled
 //          sideways), or "grid" (the dashboard's grid squeezed into the tab);
 //  theme:  one of THEMES.
-const DEFAULT_PREFS = { layout: "wrap", minWidth: 300, theme: "paw" };
+//  aspect: true keeps panels' proportions as the dashboard has them at REF_W
+//          wide (heights grow and shrink with widths); false: Grafana's fixed
+//          30 px grid rows, whatever the width.
+const DEFAULT_PREFS = { layout: "wrap", minWidth: 300, theme: "paw", aspect: true };
+const REF_W = 1600;
 let prefs = { ...DEFAULT_PREFS };
 const prefsReady = paw.storage.get("prefs").then((p) => { prefs = { ...DEFAULT_PREFS, ...(p || {}) }; applyTheme(); }).catch((e) => console.error("grafana prefs", e));
 async function setPrefs(change) {
@@ -259,19 +263,18 @@ const NAMED = {
   text: "#CCCCDC", transparent: "rgba(0,0,0,0)",
 };
 
-// Themes: the tab's colors and how charts are drawn. Unset colors follow Paw's
-// (theme "paw"); `fill` is the area under lines that have none of their own,
-// `lines` scales line widths, `gradient` fades areas downwards, `flat` drops
-// the panels' boxes.
+// Chart styles: only how the data is drawn (series colors, line widths, the
+// area under lines). Background, text, fonts and panel boxes always follow
+// Paw's theme. `fill` is the area under lines that have none of their own,
+// `lines` scales line widths, `gradient` fades areas downwards. Colors a
+// dashboard sets itself (fixed colors, thresholds) are kept.
 const THEMES = {
-  paw: { label: "Paw (follows Paw's colors)", palette: CLASSIC },
-  "grafana-dark": { label: "Grafana Dark", dark: true, bg: "#111217", panel: "#181b1f", border: "rgba(204,204,220,0.12)", fg: "#ccccdc", dim: "#8e8e99", palette: CLASSIC },
-  "grafana-light": { label: "Grafana Light", dark: false, bg: "#f4f5f5", panel: "#ffffff", border: "rgba(36,41,46,0.12)", fg: "#24292e", dim: "#6e6e7a", palette: ["#56A64B", "#E0B400", "#3274D9", "#FA6400", "#C4162A", "#8F3BB8", "#1F9E89", "#D4507A", "#5D6E1E", "#2E6B9E", "#B35C00", "#6E3FA3"] },
-  nord: { label: "Nord", dark: true, bg: "#2e3440", panel: "#3b4252", border: "rgba(216,222,233,0.10)", fg: "#e5e9f0", dim: "#9aa5b8", palette: ["#88c0d0", "#a3be8c", "#ebcb8b", "#d08770", "#b48ead", "#81a1c1", "#bf616a", "#8fbcbb", "#5e81ac"], fill: 0.12, gradient: true },
-  solarized: { label: "Solarized Light", dark: false, bg: "#fdf6e3", panel: "#eee8d5", border: "rgba(88,110,117,0.18)", fg: "#073642", dim: "#657b83", palette: ["#268bd2", "#859900", "#b58900", "#cb4b16", "#d33682", "#6c71c4", "#2aa198", "#dc322f"], fill: 0.08 },
-  neon: { label: "Neon", dark: true, bg: "#0a0a12", panel: "#11111c", border: "rgba(140,120,255,0.22)", fg: "#e8e6ff", dim: "#8a86b0", palette: ["#00f5d4", "#f15bb5", "#fee440", "#00bbf9", "#9b5de5", "#ff7a00", "#7cff6b", "#ff3864"], fill: 0.25, gradient: true, lines: 1.8 },
-  pastel: { label: "Pastel", dark: false, bg: "#fbfaf8", panel: "#ffffff", border: "rgba(0,0,0,0.07)", fg: "#3c3a40", dim: "#8b8790", palette: ["#7fb3d5", "#f5b7b1", "#a9dfbf", "#f9e79f", "#d2b4de", "#f8c471", "#76d7c4", "#f1948a"], fill: 0.3, lines: 1.4 },
-  ink: { label: "Ink (minimal)", dark: false, bg: "#ffffff", panel: "#ffffff", border: "rgba(0,0,0,0)", fg: "#111111", dim: "#777777", palette: ["#111111", "#d62728", "#555555", "#1f77b4", "#999999", "#ff7f0e", "#2ca02c"], lines: 1.2, flat: true },
+  paw: { label: "Grafana classic", palette: CLASSIC },
+  nord: { label: "Nord", palette: ["#88c0d0", "#a3be8c", "#ebcb8b", "#d08770", "#b48ead", "#81a1c1", "#bf616a", "#8fbcbb", "#5e81ac"], fill: 0.12, gradient: true },
+  solarized: { label: "Solarized", palette: ["#268bd2", "#859900", "#b58900", "#cb4b16", "#d33682", "#6c71c4", "#2aa198", "#dc322f"], fill: 0.08 },
+  neon: { label: "Neon", palette: ["#00f5d4", "#f15bb5", "#fee440", "#00bbf9", "#9b5de5", "#ff7a00", "#7cff6b", "#ff3864"], fill: 0.25, gradient: true, lines: 1.8 },
+  pastel: { label: "Pastel", palette: ["#7fb3d5", "#f5b7b1", "#a9dfbf", "#f9e79f", "#d2b4de", "#f8c471", "#76d7c4", "#f1948a"], fill: 0.3, lines: 1.4 },
+  ink: { label: "Ink (thin, few colors)", palette: ["#8c8c8c", "#d62728", "#1f77b4", "#ff7f0e", "#2ca02c", "#bcbd22"], lines: 0.8 },
 };
 let THEME = THEMES.paw;
 let PALETTE = CLASSIC;
@@ -518,12 +521,12 @@ class GrafanaTab {
     this.ctx.canvas.width = Math.max(1, Math.round(width * this.dpr));
     this.ctx.canvas.height = Math.max(1, Math.round(height * this.dpr));
   }
-  // Colors: the plugin's theme (settings), else Paw's.
-  get dark() { return THEME.dark ?? this.theme.dark !== false; }
-  get fg() { return THEME.fg || this.theme.fg || (this.dark ? "#ccccdc" : "#24292e"); }
-  get dim() { return THEME.dim || this.theme.dim || "#8e8e99"; }
-  get line() { return THEME.border || (this.dark ? "rgba(204,204,220,0.12)" : "rgba(36,41,46,0.12)"); }
-  get panelBg() { return THEME.panel || (this.dark ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.025)"); }
+  // Colors around the charts: always Paw's theme.
+  get dark() { return this.theme.dark !== false; }
+  get fg() { return this.theme.fg || (this.dark ? "#ccccdc" : "#24292e"); }
+  get dim() { return this.theme.dim || "#8e8e99"; }
+  get line() { return this.dark ? "rgba(204,204,220,0.12)" : "rgba(36,41,46,0.12)"; }
+  get panelBg() { return this.dark ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.025)"; }
 
   save() {
     const { uid, from, to, vars, refresh, collapsed, zoom } = this.st;
@@ -747,12 +750,12 @@ class GrafanaTab {
         { id: "zoom-out", label: "⊖", title: "Zoom out (⌘−)" },
         { id: "zoom", label: this.st.zoom === "fit" ? `Fit ${Math.round(this.zoomNow() * 100)} %` : `${Math.round(this.zoomNow() * 100)} %`, title: "Zoom: 100 %, fit to the tab…", on: this.st.zoom === "fit" },
         { id: "zoom-in", label: "⊕", title: "Zoom in (⌘+)" },
-        { id: "settings", label: "⚙", title: "Layout and theme" },
+        { id: "settings", label: "⚙", title: "Layout and chart style" },
       ]);
       const n = this.panels.filter((x) => x.error).length;
       c.setStatus(this.loading ? "Loading…" : n ? `${n} panel${n > 1 ? "s" : ""} failed` : this.loadedAt ? "Updated " + fmtDate(this.loadedAt, false, true) : "");
     } else {
-      c.setActions(config ? [{ id: "search", label: this.filter ? `🔍 ${this.filter}` : "🔍 Search" }, { id: "reload-list", label: "Refresh" }, { id: "settings", label: "⚙", title: "Layout and theme" }] : [{ id: "settings", label: "⚙", title: "Layout and theme" }]);
+      c.setActions(config ? [{ id: "search", label: this.filter ? `🔍 ${this.filter}` : "🔍 Search" }, { id: "reload-list", label: "Refresh" }, { id: "settings", label: "⚙", title: "Layout and chart style" }] : [{ id: "settings", label: "⚙", title: "Layout and chart style" }]);
       c.setStatus(this.loading ? "Loading…" : this.list ? `${this.list.length} dashboards` : "");
     }
     c.setCursor(this.loading && !this.panels.some((x) => x.data) ? "progress" : "default");
@@ -871,8 +874,9 @@ class GrafanaTab {
       { id: "layout:scroll", label: "Keep the grid, scroll sideways", check: L === "scroll" },
       { id: "layout:grid", label: "Squeeze them into the tab", check: L === "grid" },
       { id: "minwidth", label: `Narrowest chart: ${prefs.minWidth} px…` },
+      { id: "aspect", label: "Keep charts' proportions (heights follow widths)", check: prefs.aspect !== false },
       "-",
-      { id: "h-theme", label: "Theme", disabled: true },
+      { id: "h-theme", label: "Chart style", disabled: true },
       ...Object.entries(THEMES).map(([k, t]) => ({ id: "theme:" + k, label: t.label, check: prefs.theme === k })),
     ], { x: this.w - 260, y: 0 });
     if (!pick) return;
@@ -882,6 +886,8 @@ class GrafanaTab {
       const n = Math.round(Number(t));
       if (t != null && n >= 120 && n <= 2000) await setPrefs({ minWidth: n });
       else if (t != null) this.ctx.setStatus("The narrowest chart: 120 to 2000 px");
+    } else if (pick === "aspect") {
+      await setPrefs({ aspect: prefs.aspect === false });
     } else {
       const [k, v] = pick.split(":");
       await setPrefs({ [k]: v });
@@ -942,7 +948,7 @@ class GrafanaTab {
     return lo;
   }
   layoutKey() {
-    return [prefs.layout, prefs.minWidth, this.panels.length, JSON.stringify(this.st.collapsed), [...this.vars.values()].map((v) => v.values.join()).join("|")].join(";");
+    return [prefs.layout, prefs.minWidth, prefs.aspect, this.panels.length, JSON.stringify(this.st.collapsed), [...this.vars.values()].map((v) => v.values.join()).join("|")].join(";");
   }
 
   setZoom(z) {
@@ -978,11 +984,19 @@ class GrafanaTab {
     const gpOf = (x) => x.p.gridPos || { x: 0, y: 0, w: 12, h: 8 };
     const minW = Math.max(120, Number(prefs.minWidth) || 300);
     // "scroll": the whole dashboard as wide as its narrowest panel needs.
+    let needW = 0;
     if (prefs.layout === "scroll") {
       const narrow = Math.min(24, ...this.sections.flatMap((s) => s.panels.map((x) => gpOf(x).w || 24)));
-      contentW = Math.max(W, Math.ceil(((minW + GAP) * 24) / narrow - GAP + PAD * 2));
+      needW = Math.ceil(((minW + GAP) * 24) / narrow - GAP + PAD * 2);
+      contentW = Math.max(W, needW);
     }
     const unit = (contentW - PAD * 2 + GAP) / 24;
+    const refUnit = (REF_W - PAD * 2 + GAP) / 24;
+    // Height per grid row: scaled with the width so panels keep their shape.
+    // Scaled with the tab's width at 100 % (not the zoomed view's), so zoom
+    // scales the whole page alike and "fit" can fit.
+    const unit100 = (Math.max(this.w || W, needW) - PAD * 2 + GAP) / 24;
+    const pitch = prefs.aspect === false ? CELL + GAP : (CELL + GAP) * (unit100 / refUnit);
     for (const s of this.sections) {
       if (s.row) {
         out.rows.push({ s, y: top });
@@ -997,7 +1011,7 @@ class GrafanaTab {
         // The dashboard's own grid.
         for (const x of s.panels) {
           const gp = gpOf(x);
-          x.rect = { x: PAD + gp.x * unit, y: top + (gp.y - y0) * (CELL + GAP), w: gp.w * unit - GAP, h: gp.h * (CELL + GAP) - GAP };
+          x.rect = { x: PAD + gp.x * unit, y: top + (gp.y - y0) * pitch, w: gp.w * unit - GAP, h: Math.max(40, gp.h * pitch - GAP) };
           bottom = Math.max(bottom, x.rect.y + x.rect.h + GAP);
         }
       } else {
@@ -1010,7 +1024,8 @@ class GrafanaTab {
         for (const x of order) {
           const gp = gpOf(x);
           if (col > 0 && (col >= cols || gp.y !== lastY)) { y += lineH + GAP; col = 0; lineH = 0; }
-          const h = gp.h * (CELL + GAP) - GAP;
+          const h = prefs.aspect === false ? gp.h * (CELL + GAP) - GAP
+            : Math.max(40, (gp.h * (CELL + GAP) - GAP) * (cw / Math.max(1, gp.w * refUnit - GAP)));
           x.rect = { x: PAD + col * (cw + GAP), y, w: cw, h };
           lineH = Math.max(lineH, h); col++; lastY = gp.y;
         }
@@ -1024,7 +1039,6 @@ class GrafanaTab {
 
   paint() {
     const g = this.clear();
-    if (THEME.bg) { g.fillStyle = THEME.bg; g.fillRect(0, 0, this.w, this.h); }
     this.zf = 1; this.vw = this.w; this.vh = this.h;
     if (this.error) return this.message(this.error, true);
     if (!this.dash) return this.list ? this.paintList(g) : this.message(this.loading ? "Loading…" : "");
@@ -1131,7 +1145,7 @@ class GrafanaTab {
     const p = x.p;
     g.save();
     roundRect(g, r.x, r.y, r.w, r.h, 4);
-    if (!p.transparent && !THEME.flat) { g.fillStyle = this.panelBg; g.fill(); g.strokeStyle = this.line; g.lineWidth = 1; g.stroke(); }
+    if (!p.transparent) { g.fillStyle = this.panelBg; g.fill(); g.strokeStyle = this.line; g.lineWidth = 1; g.stroke(); }
     g.clip();
     const title = interpolate(p.title || "", this.vars);
     g.font = `500 13px ${FONT}`; g.fillStyle = this.fg; g.textAlign = "left";

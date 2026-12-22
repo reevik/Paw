@@ -20,6 +20,7 @@ const SECRET = "token";
 const FONT = "-apple-system, system-ui, sans-serif";
 const CELL = 30, GAP = 8;               // Grafana's grid: 30px rows, 8px margins
 const PAD = 10, BAR = 34;               // around the grid; the variables bar
+const MIN_PANEL_W = 300;                // narrower than this, a section wraps its panels instead
 
 // ---------- settings and requests ----------
 
@@ -587,7 +588,12 @@ class GrafanaTab {
       return d ? { uid: d.uid, type: d.type } : { uid: s };
     }
     const uid = interpolate(r.uid ?? "", this.vars);
-    if (!r.type && uid) { const d = (await this.datasources()).find((x) => x.uid === uid || x.name === uid); if (d) return { uid: d.uid, type: d.type }; }
+    if (uid) {
+      // A variable may hold the datasource's name rather than its uid.
+      const list = await this.datasources();
+      const d = list.find((x) => x.uid === uid) || list.find((x) => x.name === uid);
+      if (d) return { ...r, uid: d.uid, type: d.type };
+    }
     return { ...r, uid };
   }
 
@@ -863,14 +869,32 @@ class GrafanaTab {
       }
       const y0 = Math.min(...s.panels.map((x) => x.p.gridPos?.y ?? 0));
       let bottom = top;
-      for (const x of s.panels) {
-        const gp = x.p.gridPos || { x: 0, y: 0, w: 12, h: 8 };
-        const r = { x: PAD + gp.x * unit, y: top + (gp.y - y0) * (CELL + GAP), w: gp.w * unit - GAP, h: gp.h * (CELL + GAP) - GAP };
-        if (this.w < 560) { r.x = PAD; r.w = this.w - PAD * 2; }
-        x.rect = r;
-        bottom = Math.max(bottom, r.y + r.h + GAP);
+      const gpOf = (x) => x.p.gridPos || { x: 0, y: 0, w: 12, h: 8 };
+      // The dashboard's own grid while every panel stays at least MIN_PANEL_W
+      // wide; otherwise this section flows: as many equal columns as fit, a
+      // grid row that doesn't fit wraps onto the next line, and the tab scrolls.
+      if (s.panels.every((x) => gpOf(x).w * unit - GAP >= MIN_PANEL_W)) {
+        for (const x of s.panels) {
+          const gp = gpOf(x);
+          x.rect = { x: PAD + gp.x * unit, y: top + (gp.y - y0) * (CELL + GAP), w: gp.w * unit - GAP, h: gp.h * (CELL + GAP) - GAP };
+          bottom = Math.max(bottom, x.rect.y + x.rect.h + GAP);
+        }
+      } else {
+        const avail = this.w - PAD * 2;
+        const cols = Math.max(1, Math.floor((avail + GAP) / (MIN_PANEL_W + GAP)));
+        const cw = (avail - (cols - 1) * GAP) / cols;
+        const order = s.panels.slice().sort((a, b) => gpOf(a).y - gpOf(b).y || gpOf(a).x - gpOf(b).x);
+        let y = top, col = 0, lineH = 0, lastY = null;
+        for (const x of order) {
+          const gp = gpOf(x);
+          // A new line when this one is full, or the dashboard starts a new grid row.
+          if (col > 0 && (col >= cols || gp.y !== lastY)) { y += lineH + GAP; col = 0; lineH = 0; }
+          const h = gp.h * (CELL + GAP) - GAP;
+          x.rect = { x: PAD + col * (cw + GAP), y, w: cw, h };
+          lineH = Math.max(lineH, h); col++; lastY = gp.y;
+        }
+        bottom = order.length ? y + lineH + GAP : top;
       }
-      if (this.w < 560) { let y = top; for (const x of s.panels) { x.rect.y = y; y += x.rect.h + GAP; } bottom = y; }
       for (const x of s.panels) {
         const r = { ...x.rect, y: x.rect.y - this.scroll };
         if (r.y > this.h || r.y + r.h < 0) continue;

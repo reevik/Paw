@@ -100,7 +100,7 @@
       "author": "Erhan Bağdemir",
       "license": "MIT",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/grafana",
-      "min_paw": "1.9.0",
+      "min_paw": "1.7.0",
       "permissions": [
         "commands",
         "tabs",

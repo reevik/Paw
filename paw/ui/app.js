@@ -1061,6 +1061,8 @@ function helpHtml(S) {
     row("/factory delete <name>", tx("delete a factory (asks first; it goes to the Trash)")),
     row("/factory export [name]", tx("save one factory, or all, to a file")),
     row("/factory import", tx("bring factories in from a file (their triggers come in paused)")),
+    row("/event <topic> [json or text]", tx("send an event on a topic: factories with that topic trigger start, plugins listening hear it")),
+    row("/event [pattern]", tx("the recent events: all, a topic, or team/* (/event <topic> {} sends an empty event)")),
     row("/sessions", tx("list stored sessions, open and closed; click one to reopen it in a new tab")),
     row("/stats [day|week|month]", tx("tokens, queries, plans and time per model: today, this week, this month")),
     row("/clear", tx("clear the screen ({key})", { key: kl("clear") })),
@@ -1146,6 +1148,38 @@ function learnNote(S, ev) {
       ? tx("— Stopped. {saved} memories saved so far; /learn goes on from there.", { saved: ev.saved })
       : tx("— Done: {saved} memories saved, {deleted} deleted. New sessions start with what's remembered; /memory shows it.", { saved: ev.saved, deleted: ev.deleted }));
   }
+}
+
+const TOPIC_RE = /^[a-z0-9._-]+(\/[a-z0-9._-]+)*$/;
+
+/** /event <topic> [json|text] sends an event (source "user"); /event [pattern]
+ *  (nothing, a topic, x/* or *) lists the recent ones. */
+async function eventCommand(S, arg) {
+  const m = /^(\S+)(?:\s+([\s\S]+))?$/.exec(arg.trim());
+  const first = m?.[1] ?? "";
+  const bad = () => sys(S, tx("“{topic}” isn't a topic: lowercase a-z 0-9 . _ - parts split by /, like slack or team/alerts.", { topic: first }));
+  // No data: list. A bare topic lists that topic; /event <topic> {} sends an empty event.
+  if (!m?.[2]) {
+    const pattern = !m || first === "list" ? "*" : first;
+    if (pattern !== "*" && !TOPIC_RE.test(pattern.replace(/\/\*$/, ""))) { bad(); return; }
+    try {
+      const list = await invoke("events_recent", { pattern, limit: 20 });
+      if (!list.length) { sys(S, tx("No recent events on {pattern}. /event <topic> [json or text] sends one.", { pattern })); return; }
+      info(S, list.map((e) => {
+        const d = JSON.stringify(e.data);
+        return `<div><b>${esc(e.topic)}</b> <span class="dim">${esc(e.source)} · ${esc(ago(e.time))}</span> ${esc(d.length > 160 ? d.slice(0, 160) + "…" : d)}</div>`;
+      }).join(""));
+    } catch (e) { info(S, `<span class="err">✗ ${esc(e)}</span>`); }
+    return;
+  }
+  if (!TOPIC_RE.test(first)) { bad(); return; }
+  const raw = (m[2] ?? "").trim();
+  let data = null;
+  if (raw) { try { data = JSON.parse(raw); } catch { data = { text: raw }; } }
+  try {
+    const r = await invoke("events_emit", { topic: first, source: "user", data });
+    sys(S, tx("— Sent event #{id} on {topic}.", { id: r.id, topic: first }));
+  } catch (e) { info(S, `<span class="err">✗ ${esc(e)}</span>`); }
 }
 
 async function slashCommand(S, line) {
@@ -1336,6 +1370,12 @@ async function slashCommand(S, line) {
       const f = factoryState.list.find((x) => x.id === want || x.factory?.name?.toLowerCase() === want);
       if (f) { await openFactory(f.id); return true; }
       sys(S, tx("No factory “{arg}”. /factories lists them; /factory new {arg} makes it.", { arg }));
+      return true;
+    }
+    case "/event":
+    case "/events": {
+      echo();
+      await eventCommand(S, arg);
       return true;
     }
     case "/memory":
@@ -1936,6 +1976,7 @@ function slashSpecs(S) {
     { cmd: "/plan", usage: "[what]", desc: tx("make a plan with {name} and run its steps", { name }), args: () => ({ free: tx("what you want done (or leave it out, and describe it in the plan's tab)") }) },
     { cmd: "/plans", desc: tx("the open plans and how far each one is") },
     { cmd: "/factories", desc: tx("your factories and their last runs") },
+    { cmd: "/event", usage: "<topic> [json or text] · [pattern]", desc: tx("send an event on a topic, or list the recent ones"), args: (w) => (w.length ? { free: tx("the event's data: JSON, or text (sent as {\"text\": …})") } : { free: tx("a topic like slack or team/alerts") }) },
     { cmd: "/factory", usage: "<name> · new <name> · run <name> [task] · delete <name> · export [name] · import", desc: tx("open, make, run, delete, export or import factories"), args: (w) => {
       if (!w.length) return { options: [opt("run", tx("start a run in this tab's folder"), true), opt("new", tx("make a new factory"), true), opt("delete", tx("delete a factory"), true), opt("export", tx("save factories to a file"), true), opt("import", tx("bring factories in from a file")), ...factories()] };
       if (w[0] === "export") return w.length === 1 ? { options: [opt("all", tx("every factory")), ...factories()] } : {};

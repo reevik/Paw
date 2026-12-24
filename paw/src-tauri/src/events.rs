@@ -32,7 +32,7 @@ pub struct Event {
     /// Numbered from 1 since the background process started.
     pub id: u64,
     pub topic: String,
-    /// Who sent it: `plugin:<id>`, `http`, `paw`.
+    /// Who sent it: `plugin:<id>`, `http`, `paw`, `user` (/event).
     pub source: String,
     /// When (ms since the epoch).
     pub time: u64,

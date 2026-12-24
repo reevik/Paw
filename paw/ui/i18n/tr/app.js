@@ -609,4 +609,12 @@ I18N.add("tr", {
   "{name} has unsaved changes. Close it and lose them?": "{name} içinde kaydedilmemiş değişiklikler var. Kapatıp bunları kaybetmek istiyor musunuz?",
   "Close without saving": "Kaydetmeden kapat",
   "Unsaved changes": "Kaydedilmemiş değişiklikler",
+  "send an event on a topic: factories with that topic trigger start, plugins listening hear it": "bir konuya olay gönder: o konu tetikleyicisine sahip fabrikalar başlar, dinleyen eklentiler duyar",
+  "the recent events: all, a topic, or team/* (/event <topic> {} sends an empty event)": "son olaylar: tümü, bir konu veya team/* (/event <konu> {} boş bir olay gönderir)",
+  "send an event on a topic, or list the recent ones": "bir konuya olay gönder veya son olayları listele",
+  "the event's data: JSON, or text (sent as {\"text\": …})": "olayın verisi: JSON veya metin ({\"text\": …} olarak gönderilir)",
+  "a topic like slack or team/alerts": "slack veya team/alerts gibi bir konu",
+  "“{topic}” isn't a topic: lowercase a-z 0-9 . _ - parts split by /, like slack or team/alerts.": "“{topic}” bir konu değil: / ile ayrılmış küçük harf a-z 0-9 . _ - parçaları, örn. slack veya team/alerts.",
+  "No recent events on {pattern}. /event <topic> [json or text] sends one.": "{pattern} için yeni olay yok. /event <konu> [json veya metin] bir tane gönderir.",
+  "— Sent event #{id} on {topic}.": "— #{id} olayı {topic} konusuna gönderildi.",
 });

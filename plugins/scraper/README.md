@@ -139,4 +139,4 @@ nodes:
     prompt: Read the Slack message in the trigger and say what to do.
 ```
 
-To check the trigger without Slack: `curl -X POST -d '{"text":"incident!"}' http://127.0.0.1:4747/events/slack`.
+To check the trigger without Slack: `/event slack incident!` in any tab, or `curl -X POST -d '{"text":"incident!"}' http://127.0.0.1:4747/events/slack`.

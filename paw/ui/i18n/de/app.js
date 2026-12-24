@@ -609,4 +609,12 @@ I18N.add("de", {
   "{name} has unsaved changes. Close it and lose them?": "{name} hat ungesicherte Änderungen. Schließen und sie verwerfen?",
   "Close without saving": "Ohne Sichern schließen",
   "Unsaved changes": "Ungesicherte Änderungen",
+  "send an event on a topic: factories with that topic trigger start, plugins listening hear it": "ein Ereignis zu einem Thema senden: Fabriken mit diesem Themen-Auslöser starten, lauschende Plugins hören es",
+  "the recent events: all, a topic, or team/* (/event <topic> {} sends an empty event)": "die letzten Ereignisse: alle, ein Thema oder team/* (/event <thema> {} sendet ein leeres Ereignis)",
+  "send an event on a topic, or list the recent ones": "ein Ereignis zu einem Thema senden oder die letzten auflisten",
+  "the event's data: JSON, or text (sent as {\"text\": …})": "die Daten des Ereignisses: JSON oder Text (gesendet als {\"text\": …})",
+  "a topic like slack or team/alerts": "ein Thema wie slack oder team/alerts",
+  "“{topic}” isn't a topic: lowercase a-z 0-9 . _ - parts split by /, like slack or team/alerts.": "„{topic}“ ist kein Thema: Kleinbuchstaben a-z 0-9 . _ - in Teilen getrennt durch /, wie slack oder team/alerts.",
+  "No recent events on {pattern}. /event <topic> [json or text] sends one.": "Keine neuen Ereignisse zu {pattern}. /event <thema> [json oder text] sendet eines.",
+  "— Sent event #{id} on {topic}.": "— Ereignis #{id} zu {topic} gesendet.",
 });

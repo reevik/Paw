@@ -28,6 +28,7 @@ const pluginHost = {
   commands: new Map(),  // name → { id, description, usage }
   status: new Map(),    // id → { text, title }
   subs: new Map(),      // event → Set of ids
+  topicSubs: new Map(), // id → Set of topic patterns (paw.events.on)
   calls: new Map(),     // req → { resolve, reject, timer }
   storage: new Map(),   // id → object
   views: new Map(),     // "plugin/name" → { id, name, label }
@@ -73,7 +74,8 @@ const PLUGIN_BOOTSTRAP = String.raw`
     }
   }
   let seq = 0;
-  const pending = new Map(), handlers = new Map(), listeners = new Map();
+  const pending = new Map(), handlers = new Map(), listeners = new Map(), topicFns = new Map();
+  const topicMatches = (p, t) => p === "*" || p === t || (p.endsWith("/*") && (t === p.slice(0, -2) || t.startsWith(p.slice(0, -1))));
   const post = (m) => postMessage(m);
   const call = (m) => new Promise((resolve, reject) => { const req = ++seq; pending.set(req, { resolve, reject }); post({ ...m, req }); });
   const tabId = (t) => (t && typeof t === "object" ? t.id : t ?? null);
@@ -90,6 +92,11 @@ const PLUGIN_BOOTSTRAP = String.raw`
         const out = h ? await h(m.args, m.tab) : "";
         post({ type: "done", req: m.req, value: out == null ? "" : typeof out === "string" ? out : JSON.stringify(out, null, 2) });
       } catch (err) { post({ type: "done", req: m.req, error: String(err && err.message || err) }); }
+    } else if (m.type === "topic-event") {
+      for (const [p, fns] of topicFns) {
+        if (!topicMatches(p, m.event.topic)) continue;
+        for (const fn of [...fns]) { try { await fn(m.event); } catch (err) { console.error(err); } }
+      }
     } else if (m.type === "event") {
       for (const fn of listeners.get(m.event) || []) { try { await fn(m.data); } catch (err) { console.error(err); } }
     } else if (m.type === "view-open") {
@@ -177,6 +184,28 @@ const PLUGIN_BOOTSTRAP = String.raw`
       if (!listeners.has(event)) { listeners.set(event, []); post({ type: "subscribe", event }); }
       listeners.get(event).push(fn);
     },
+    /** Topics (needs "events"): events that plugins, Paw and anything on this
+     *  Mac (POST 127.0.0.1:4747/events/<topic>) send, and that factories
+     *  (trigger: { topic }) and plugins hear. A topic is like "slack" or
+     *  "scraper/team-chat"; a pattern also "slack/*" or "*". */
+    events: Object.freeze({
+      /** Send an event; data is JSON (64 KB at most). Resolves to its id. */
+      emit(topic, data) { return call({ type: "events-emit", topic: String(topic), data: data === undefined ? null : data }); },
+      /** Hear the events on a pattern: fn({ id, topic, source, time, data }).
+       *  Only what comes while the plugin runs. Returns a function to stop. */
+      on(pattern, fn) {
+        pattern = String(pattern);
+        if (!topicFns.has(pattern)) { topicFns.set(pattern, []); post({ type: "events-on", pattern }); }
+        topicFns.get(pattern).push(fn);
+        return () => {
+          const l = topicFns.get(pattern) || [];
+          const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1);
+          if (!l.length) { topicFns.delete(pattern); post({ type: "events-off", pattern }); }
+        };
+      },
+      /** The newest events on a pattern (default "*"), oldest first. */
+      recent(pattern, limit) { return call({ type: "events-recent", pattern: String(pattern || "*"), limit: +limit || 50 }); },
+    }),
     /** Text in the status bar ("" removes it). */
     status(text, opts) { post({ type: "status", text: String(text == null ? "" : text), title: (opts && opts.title) || "" }); },
     /** Markdown in a tab's transcript. */
@@ -287,6 +316,9 @@ const PLUGIN_BOOTSTRAP = String.raw`
     ui: Object.freeze({
       /** A menu: items { id, label, sub (a key, greyed), check, disabled } or
        *  "-" (a line). Resolves to the id picked, or null. */
+      /** Open an http(s) or mailto link in the desktop's browser (mail app).
+       *  For a link the user clicked: resolves when it's handed over. */
+      openLink(url) { return call({ type: "ui-open-link", url: String(url) }); },
       menu(items, opts) { return call({ type: "ui-menu", items: [].concat(items), tab: tabId(opts && opts.tab), x: +((opts && opts.x) || 0), y: +((opts && opts.y) || 0) }); },
       /** "Are you sure?" with the question, Yes (opts.yes: its words) and No.
        *  Resolves to true or false. */
@@ -354,6 +386,7 @@ function stopPlugins() {
   pluginHost.commands.clear();
   pluginHost.status.clear();
   pluginHost.subs.clear();
+  pluginHost.topicSubs.clear();
   pluginHost.calls.clear();
 }
 
@@ -565,6 +598,26 @@ async function pluginMessage(entry, m) {
       pluginHost.commands.set(name, { id, description: String(m.description ?? ""), usage: String(m.usage ?? "") });
       return;
     }
+    case "events-emit": {
+      if (!need("events")) return;
+      try { reply(entry, m.req, (await invoke("events_emit", { topic: String(m.topic ?? ""), source: `plugin:${id}`, data: m.data ?? null })).id); }
+      catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
+      return;
+    }
+    case "events-recent": {
+      if (!need("events")) return;
+      try { reply(entry, m.req, await invoke("events_recent", { pattern: String(m.pattern || "*"), limit: Math.min(+m.limit || 50, 500) })); }
+      catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
+      return;
+    }
+    case "events-on": case "events-off": {
+      if (!need("events")) return;
+      const p = String(m.pattern ?? "");
+      if (!topicPatternOk(p)) return pluginLog(id, `can't listen to “${p}”: not a topic pattern`);
+      if (!pluginHost.topicSubs.has(id)) pluginHost.topicSubs.set(id, new Set());
+      pluginHost.topicSubs.get(id)[m.type === "events-on" ? "add" : "delete"](p);
+      return;
+    }
     case "subscribe":
       if (m.event === "task") { if (!need("tasks")) return; }
       else if (!need("events")) return;
@@ -764,6 +817,14 @@ async function pluginMessage(entry, m) {
       try { reply(entry, m.req, await folderViewCd(T, String(m.path ?? ""))); } catch (e) { reply(entry, m.req, null, e.message); }
       return;
     }
+    case "ui-open-link": {
+      if (!need("tabs")) return;
+      const url = String(m.url ?? "");
+      if (!/^(https?:\/\/|mailto:)/i.test(url)) return reply(entry, m.req, null, "Only http(s) and mailto links open");
+      try { await invoke("open_url", { url }); reply(entry, m.req, true); }
+      catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
+      return;
+    }
     case "ui-menu": case "ui-confirm": case "ui-input": {
       if (!need("tabs")) return;
       const S = tabByPluginId(m.tab);
@@ -882,6 +943,25 @@ async function runPluginCommand(S, name, args, echo) {
     sys(S, `✗ ${entry.manifest.name}: ${e.message}`);
   }
   return true;
+}
+
+/** Topic patterns, as events.rs takes them. */
+function topicMatches(pattern, topic) {
+  if (pattern === "*") return true;
+  if (pattern.endsWith("/*")) { const b = pattern.slice(0, -2); return topic === b || topic.startsWith(b + "/"); }
+  return pattern === topic;
+}
+function topicPatternOk(p) {
+  const t = p === "*" ? "x" : p.replace(/\/\*$/, "");
+  return t.length <= 100 && /^[a-z0-9._-]+(\/[a-z0-9._-]+)*$/.test(t);
+}
+
+/** An event on a topic: to each plugin listening to it (its own events too). */
+function pluginTopicEvent(ev) {
+  for (const [id, pats] of pluginHost.topicSubs) {
+    if (![...pats].some((p) => topicMatches(p, ev.topic))) continue;
+    pluginHost.plugins.get(id)?.worker?.postMessage({ type: "topic-event", event: ev });
+  }
 }
 
 /** Tell the plugins that listen. */

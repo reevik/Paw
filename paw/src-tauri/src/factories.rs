@@ -119,6 +119,14 @@ pub struct Trigger {
     /// Start when a file or folder changes.
     #[serde(default)]
     pub file: Option<String>,
+    /// Start a run for each event on this topic (`slack`, `slack/*`, `*`),
+    /// the event as the payload. A plugin, a POST to /events/<topic> or Paw
+    /// (`factory/<id>` when a run ends) sends them.
+    #[serde(default)]
+    pub topic: Option<String>,
+    /// With topic: only events whose JSON matches this regex (case-insensitive).
+    #[serde(default, rename = "match")]
+    pub matches: Option<String>,
 }
 
 /// What a wait node waits until. `wait: "<command>"`: the command succeeds
@@ -569,8 +577,22 @@ pub fn check(f: &Factory) -> Result<(), String> {
         }
     }
     if let Some(t) = &f.trigger {
-        if t.every.is_none() && t.at.is_none() && t.watch.is_none() && t.file.is_none() && webhook_secret(t).is_none() {
-            return Err("The trigger is empty: give it every, at, watch, webhook or file (or remove it).".into());
+        if t.matches.is_some() && t.topic.is_none() {
+            return Err("Trigger match: goes with topic.".into());
+        }
+        if t.every.is_none() && t.at.is_none() && t.watch.is_none() && t.file.is_none() && t.topic.is_none() && webhook_secret(t).is_none() {
+            return Err("The trigger is empty: give it every, at, watch, webhook, file or topic (or remove it).".into());
+        }
+        if let Some(tp) = &t.topic {
+            if !crate::events::valid_pattern(tp.trim()) {
+                return Err(format!("Trigger topic: “{tp}” should be a topic like slack or scraper/team-chat, slack/* (everything under it) or *."));
+            }
+        }
+        if let Some(m) = &t.matches {
+            if t.topic.is_none() {
+                return Err("Trigger match: goes with topic.".into());
+            }
+            regex(m).map_err(|e| format!("Trigger match: {e}"))?;
         }
         if let Some(v) = &t.every {
             match parse_duration(v) {
@@ -940,6 +962,11 @@ nodes:
         assert!(with("  webhook: true").is_ok());
         assert!(with("  webhook: s3cret").is_ok());
         assert!(with("  file: ./inbox").is_ok());
+        assert!(with("  topic: slack").is_ok());
+        assert!(with("  topic: scraper/*\n  match: deploy|incident").is_ok());
+        assert!(with("  topic: Not A Topic").unwrap_err().contains("topic"));
+        assert!(with("  match: x").unwrap_err().contains("goes with topic"));
+        assert!(with("  topic: slack\n  match: \"(\"").unwrap_err().contains("match"));
         assert!(with("  at: \"25:00\"").unwrap_err().contains("times of day"));
         assert!(with("  every: 1s").unwrap_err().contains("at least 5s"));
         assert!(with("  watch: ./x.sh").unwrap_err().contains("needs every"));

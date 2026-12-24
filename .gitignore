@@ -3,3 +3,4 @@ paw/src-tauri/target/
 # Tauri-generated schemas
 paw/src-tauri/gen/
 .DS_Store
+*.log

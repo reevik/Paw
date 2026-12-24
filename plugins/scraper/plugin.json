@@ -1,0 +1,43 @@
+{
+  "id": "scraper",
+  "name": "Scraper",
+  "version": "1.0.0",
+  "description": "New Slack messages, wiki (Confluence) page updates and GitHub pull request review comments in one feed, in a tab: /scrape add <scraper> key=value, /scrape run. Each source keeps a cursor, so a run brings in only what's new. Add your own scrapers: a JSON spec with /scrape define (no code), or a few lines of JavaScript with defineScraper. Tokens are kept in the Keychain and sent only to their host; the plugin never sees them. Paw Agent can list the sources, read and search the feed, and scrape again.",
+  "author": "Erhan Bağdemir",
+  "license": "MIT",
+  "homepage": "https://github.com/reevik/Paw/tree/main/plugins/scraper",
+  "min_paw": "1.9.0",
+  "permissions": ["commands", "tabs", "network", "events"],
+  "main": "main.js",
+  "files": ["main.js", "SKILL.md", "README.md"],
+  "skill": "SKILL.md",
+  "tools": [
+    {
+      "name": "sources",
+      "description": "The Scraper plugin's sources: name, scraper (slack, confluence, github-pr-comments, or a defined one), parameters, how many items each holds, when it last ran and its error if it failed.",
+      "input": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "items",
+      "description": "Items the Scraper plugin collected (Slack messages, wiki updates, PR review comments…), newest first: source, kind, time, author, title, text, url, meta.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "source": { "type": "string", "description": "Only this source (a name from scraper__sources)." },
+          "since": { "type": "string", "description": "Only items from this time on (ISO)." },
+          "query": { "type": "string", "description": "Only items whose title, text, author or kind holds these words." },
+          "limit": { "type": "integer", "description": "At most this many (default 50, at most 200)." }
+        }
+      }
+    },
+    {
+      "name": "run",
+      "description": "Scrape now: one source, or all of them, bringing in what's new since their last run. Says how many new items each got, or why it failed.",
+      "input": {
+        "type": "object",
+        "properties": { "source": { "type": "string", "description": "A source's name (empty: all)." } }
+      },
+      "changes": true
+    }
+  ]
+}

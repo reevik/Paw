@@ -130,7 +130,7 @@ function repeatText(r) {
 function triggerHtml(id, def) {
   const t = def.trigger ?? {};
   const rep = def.repeat && def.repeat !== false ? repeatText(def.repeat) : "";
-  if (!def.trigger && !rep) return `<label class="tk-lbl">${tx("Trigger")}</label><div class="tk-dim">${tx("Manual: Run a task. Add a trigger to the file (every, at, watch, webhook or file) to start runs on their own, or repeat: true to loop.")}</div>`;
+  if (!def.trigger && !rep) return `<label class="tk-lbl">${tx("Trigger")}</label><div class="tk-dim">${tx("Manual: Run a task. Add a trigger to the file (every, at, watch, webhook, file or topic) to start runs on their own, or repeat: true to loop.")}</div>`;
   const st = triggerOf(id);
   const rows = [];
   if (t.watch) rows.push(tx("When <code>{cmd}</code> starts succeeding (checked every {every})", { cmd: esc(t.watch), every: esc(t.every) }));
@@ -138,6 +138,7 @@ function triggerHtml(id, def) {
   if (t.at) rows.push(tx("At {at}", { at: esc(t.at) }));
   if (t.file) rows.push(tx("When {file} changes", { file: esc(st?.watching_file ? tildify(st.watching_file) : t.file) }));
   if (t.webhook !== undefined && t.webhook !== false && t.webhook !== null) rows.push(tx("When its webhook is called"));
+  if (t.topic) rows.push(t.match ? tx("For each event on <code>{topic}</code> matching <code>{match}</code>", { topic: esc(t.topic), match: esc(t.match) }) : tx("For each event on <code>{topic}</code>", { topic: esc(t.topic) }));
   if (rep) rows.push(rep);
   const parts = [`<label class="tk-lbl">${tx("Trigger")}${st?.paused ? ` <span class="fa-paused">${tx("paused")}</span>` : ""}</label><div>${rows.join("<br>")}</div>`];
   // How many runs it may have going at once (the file's parallel), and the ones waiting.
@@ -162,6 +163,10 @@ function triggerHtml(id, def) {
   if (st.last_fired) bits.push(`${fmtWhen(st.last_fired)}: ${st.last_note}`);
   if (bits.length) parts.push(`<div class="tk-dim">${bits.map(esc).join("<br>")}</div>`);
   if (st.last_check?.output?.trim() && !st.last_check.ok) parts.push(`<details class="tk-fold"><summary>${tx("Check output")}</summary><div class="tk-pre">${esc(st.last_check.output.trim())}</div></details>`);
+  if (t.topic) {
+    const port = factoryState.triggers.port || 4747, topic = /^[a-z0-9._/-]+$/.test(t.topic) ? t.topic : "slack";
+    parts.push(`<div class="fa-hook"><div class="tk-dim">${tx("Events come from plugins (paw.events.emit), from Paw (factory/<id> when a run ends), or a POST, for example")}</div><div class="tk-pre">curl -X POST -d '{"text":"hi"}' http://127.0.0.1:${port}/events/${esc(topic.replace(/\/?\*$/, "") || "test")}</div></div>`);
+  }
   if (st.webhook) {
     const token = st.webhook_secret ? ` -H "X-Paw-Token: <secret>"` : "";
     const hookNote = st.webhook_secret ? tx("The body goes to the nodes as the trigger's payload. The secret from the file has to come along (X-Paw-Token, or ?token=).")
@@ -502,6 +507,8 @@ trigger:           # optional: what starts runs on its own (any of these; Paw's 
   watch: "./check.sh"  # a run each time this command STARTS succeeding (it must fail in between); with watch, every is how often it's checked
   webhook: s3cret  # a run when something POSTs to http://127.0.0.1:4747/factories/<file name>; the body reaches the nodes (true: no secret); ?folder=~/path runs it in that project folder
   file: ./inbox    # a run when this file or folder changes
+  topic: slack     # a run per event on this topic (slack/* = slack and everything under it; * = all); the event (topic, source, time, data) reaches the nodes. Plugins send them (the Scraper sends each new item on its scraper's topic: slack, confluence, github-pr-comments; data.source is the source's name), anything POSTs to http://127.0.0.1:4747/events/<topic>, and Paw sends factory/<id> when a run of that factory ends (to chain factories)
+  match: "deploy|incident"   # with topic: only events whose JSON matches this regex (case-insensitive)
 sandbox:           # optional: its nodes' sandbox (without it, Settings › Sandbox decides); a section turns it on unless enabled: false
   write: ["~/.cargo"]       # folders it may also change, besides the one it works in
   run: [git, gh, npm]       # only these programs may run (and their helpers)

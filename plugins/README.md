@@ -17,6 +17,7 @@ page is the reference.
 | [Plan Graph 3D](task-graph-3d) | A plan as a glowing 3D graph on its board (“3D” next to “Graph”) | views |
 | [File Browser](file-browser) | Your tab's folder as icons and thumbnails, like Finder, in a pane beside it (Paw's `/open`), following it as you cd; images in a tab of their own | tabs, images, files, files-write |
 | [Grafana](grafana) | Your Grafana dashboards in a tab, drawn as Grafana draws them (time series, stat, gauge, bar gauge, bar chart, pie, table, text, logs), with a time range picker, variables and auto-refresh (`/grafana setup <url>`) | commands, tabs, network |
+| [Scraper](scraper) | Slack messages, wiki updates and GitHub PR review comments in one feed that Paw Agent can read (`/scrape add slack channel=…`); your own scrapers as a JSON spec or code; new items go out as events factories can trigger on | commands, tabs, network, events |
 
 ### Why images go through Paw
 
@@ -131,7 +132,7 @@ and Paw refuses anything else.
 |---|---|
 | `commands` | add slash commands and print in tabs |
 | `statusbar` | show a short text in the status bar |
-| `events` | hear about prompts sent, agent turns ending (time, tokens) and shell commands |
+| `events` | hear about prompts sent, agent turns ending (time, tokens) and shell commands; send and hear events on topics (`paw.events`) |
 | `prompt` | put text in a tab's prompt, or send it to the tab's agent |
 | `shell` | run commands in a tab's shell (they show in the tab, like typed) |
 | `network` | make HTTP requests through Paw with `paw.http` (only to hosts you allowed, with secrets it never sees; Paw 1.7.0), and use `fetch` and friends (without it they're removed) |
@@ -167,6 +168,15 @@ paw.status("🐾 ready", { title: "shown on hover" });
 paw.on("prompt", ({ tab, text }) => {});
 paw.on("turn", ({ tab, ok, ms, input, output, model, agent }) => {});
 paw.on("command", ({ tab, command, code }) => {});
+
+// Topics (needs "events"): events plugins, Paw and anything on this
+// Mac send, and factories (trigger: { topic }) and plugins hear. A topic is
+// like "slack" or "team/alerts"; a pattern also "slack/*" (it and everything
+// under it) or "*". Data is JSON, 64 KB at most. Paw sends factory/<id> when
+// a run of that factory ends; POST 127.0.0.1:4747/events/<topic> sends one too.
+await paw.events.emit("slack", { channel: "#ops", text: "deploy failed" });
+const stop = paw.events.on("factory/*", ({ id, topic, source, time, data }) => {});
+const recent = await paw.events.recent("slack", 20); // oldest first
 
 // Print in a tab (needs "commands").
 paw.print(tab, "Markdown *here*");

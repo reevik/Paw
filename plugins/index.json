@@ -100,13 +100,30 @@
       "author": "Erhan Bağdemir",
       "license": "MIT",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/grafana",
-      "min_paw": "1.7.0",
+      "min_paw": "1.9.0",
       "permissions": [
         "commands",
         "tabs",
         "network"
       ],
       "path": "grafana"
+    },
+    {
+      "id": "scraper",
+      "name": "Scraper",
+      "version": "1.0.0",
+      "description": "New Slack messages, wiki (Confluence) page updates and GitHub pull request review comments in one feed, in a tab: /scrape add <scraper> key=value, /scrape run. Add your own scrapers with a JSON spec (/scrape define) or in code. Tokens are kept in the Keychain; the plugin never sees them. Paw Agent can read and search the feed. New items go out as events (topic slack, confluence, github-pr-comments) that factories can trigger on.",
+      "author": "Erhan Bağdemir",
+      "license": "MIT",
+      "homepage": "https://github.com/reevik/Paw/tree/main/plugins/scraper",
+      "min_paw": "1.9.0",
+      "permissions": [
+        "commands",
+        "tabs",
+        "network",
+        "events"
+      ],
+      "path": "scraper"
     }
   ]
 }

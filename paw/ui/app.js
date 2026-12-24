@@ -27,6 +27,7 @@ const DAEMON_COMMANDS = new Set([
   "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
   "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level", "paw_agent_plugins", "paw_agent_plugin_result",
   "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
+  "events_emit", "events_recent", "events_topics",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
 ]);
@@ -641,6 +642,8 @@ document.addEventListener("click", async (e) => {
 
 // Paw Agent calls a tool of a plugin tab beside its tab (plugins.js).
 listen("paw:plugin_call", ({ payload: c }) => pluginToolCall(c));
+// An event on a topic (events.rs): to the plugins that listen to it.
+listen("paw:event", ({ payload }) => { if (payload?.event) pluginTopicEvent(payload.event); });
 
 listen("paw:approval", ({ payload: r }) => {
   const S = sessions.get(procToSid.get(r.id));

@@ -24,6 +24,7 @@ mod factories;
 mod i18n;
 mod transfer;
 mod platform;
+mod events;
 mod tab_windows;
 
 use agents::AgentManager;
@@ -641,6 +642,17 @@ fn main() {
                 notify::init(app.handle(), |app, target| daemon::open_window_at(app, target));
                 // Factories run here, whether a window is open or not, and
                 // their triggers (schedules, watches, webhooks, files) start them.
+                // Topics: plugins, webhooks and Paw send events; triggers and plugins hear them.
+                let events = std::sync::Arc::new(events::Events::default());
+                app.manage(events.clone());
+                {
+                    let app = app.handle().clone();
+                    events.listen(move |e| {
+                        if let Some(d) = app.try_state::<daemon::DaemonState>() {
+                            d.server.publish("paw:event", serde_json::json!({ "event": e }));
+                        }
+                    });
+                }
                 let runner = factories::runner::Runner::new(app.handle());
                 app.manage(factories::triggers::Triggers::new(app.handle(), runner.clone()));
                 app.manage(runner);

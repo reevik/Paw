@@ -240,6 +240,9 @@ struct State {
     /// Runs whose latest change hasn't gone to windows yet (log lines wait a bit).
     dirty: HashSet<String>,
     flushing: bool,
+    /// Run ends ("<run>@<ended_at>") that went out as events (factory/<id>);
+    /// a retried run that ends again sends another.
+    announced: HashSet<String>,
 }
 
 pub struct Runner {
@@ -1100,7 +1103,20 @@ impl Runner {
             st.runs.iter().filter(|r| dirty.contains(&r.id)).cloned().collect()
         };
         let daemon = self.app.try_state::<crate::daemon::DaemonState>();
+        let events = self.app.try_state::<Arc<crate::events::Events>>();
         for r in runs {
+            // Its end, once: an event on factory/<id> (other factories can follow it).
+            if let Some(end) = r.ended_at.filter(|_| self.state.lock().unwrap().announced.insert(format!("{}@{}", r.id, r.ended_at.unwrap_or(0)))) {
+                let _ = end;
+                if let Some(ev) = &events {
+                    let result = r.nodes.iter().rev().find(|n| n.state == "done").map(|n| clip_end(n.result.trim(), 4000)).unwrap_or_default();
+                    let _ = ev.emit(
+                        &format!("factory/{}", r.factory),
+                        "paw",
+                        json!({ "run": r.id, "factory": r.factory, "state": r.state, "trigger": r.trigger, "note": r.note, "result": result }),
+                    );
+                }
+            }
             // Kept while it runs too, so a crash or restart doesn't lose it.
             save_run(&r);
             if let Some(d) = &daemon {

@@ -9,6 +9,10 @@
 //!   starts a run; the request's body goes to the nodes as the trigger payload.
 //! - `file: <path>`: a run when the file (or anything in the folder) changes,
 //!   once it has been quiet for a moment.
+//! - `topic: slack` (or `slack/*`, `*`; `match: <regex>` to pick): a run per
+//!   event on the topic (see `events.rs`), the event as its payload. Events
+//!   come from plugins, from `POST /events/<topic>` on the webhook port, and
+//!   from Paw (`factory/<id>` when a run of that factory ends).
 //!
 //! Wait nodes are the other way round: a run waits at one until its event
 //! comes (`POST /factories/<id>/signal/<node>` for a wait on a webhook); what
@@ -56,6 +60,8 @@ pub struct Status {
     pub webhook: Option<String>,
     pub webhook_secret: bool,
     pub watching_file: Option<String>,
+    /// The topic pattern it listens to.
+    pub topic: Option<String>,
     /// Runs it may have going at once (the file's `parallel`, default 1).
     pub parallel: usize,
     /// Runs waiting for their turn.
@@ -233,7 +239,46 @@ impl Triggers {
         });
         let me = t.clone();
         tauri::async_runtime::spawn(async move { me.serve().await });
+        if let Some(events) = app.try_state::<Arc<crate::events::Events>>() {
+            let me = Arc::downgrade(&t);
+            events.listen(move |e| {
+                if let Some(me) = me.upgrade() {
+                    me.on_event(e);
+                }
+            });
+        }
         t
+    }
+
+    /// An event on a topic: each factory listening to it (and not paused)
+    /// gets a run, the event as its payload. A run's own end doesn't start
+    /// its factory again (no loops through `factory/<id>`).
+    fn on_event(self: &Arc<Self>, e: &crate::events::Event) {
+        let text = serde_json::to_string_pretty(&json!({ "topic": e.topic, "source": e.source, "time": e.time, "data": e.data })).unwrap_or_default();
+        let ids: Vec<String> = {
+            let entries = self.entries.lock().unwrap();
+            entries
+                .iter()
+                .filter(|(id, x)| !x.status.paused && e.topic != format!("factory/{id}"))
+                .filter(|(_, x)| {
+                    let Some(t) = &x.trigger else { return false };
+                    t.topic.as_deref().is_some_and(|p| crate::events::matches(p.trim(), &e.topic))
+                        && t.matches.as_deref().map_or(true, |m| regex::RegexBuilder::new(m).case_insensitive(true).build().is_ok_and(|r| r.is_match(&text)))
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let me = self.clone();
+        let why = format!("an event on {}", e.topic);
+        // Not on the producer's thread: starting a run reads files.
+        tauri::async_runtime::spawn(async move {
+            for id in ids {
+                me.fire(&id, Fired { why: why.clone(), payload: Some(text.clone()), own: true, ..Default::default() });
+            }
+        });
     }
 
     /// Read the factory files again; a changed file starts its trigger afresh.
@@ -287,6 +332,7 @@ impl Triggers {
                         trig.at.as_ref().map(|_| "at"),
                         webhook_secret(trig).map(|_| "webhook"),
                         trig.file.as_ref().map(|_| "file"),
+                        trig.topic.as_ref().map(|_| "topic"),
                         repeat_of(def).map(|_| "repeat"),
                     ]
                     .into_iter()
@@ -298,6 +344,7 @@ impl Triggers {
                     last_note: old.as_ref().map(|o| o.status.last_note.clone()).unwrap_or_default(),
                     webhook: webhook_secret(trig).map(|_| format!("http://127.0.0.1:{}/factories/{}", self.port, f.id)),
                     webhook_secret: webhook_secret(trig).is_some_and(|s| !s.is_empty()),
+                    topic: trig.topic.as_ref().map(|t| t.trim().to_string()),
                     watching_file: trig.file.as_ref().map(|p| {
                         let p = p.trim();
                         if p.starts_with('/') || p.starts_with('~') { crate::agents::expand_home(p) } else { folder.join(p) }.to_string_lossy().into_owned()
@@ -563,6 +610,7 @@ impl Triggers {
         let reason = match code {
             202 => "Accepted",
             200 => "OK",
+            400 => "Bad Request",
             401 => "Unauthorized",
             404 => "Not Found",
             405 => "Method Not Allowed",
@@ -579,8 +627,28 @@ impl Triggers {
     fn route(self: &Arc<Self>, method: &str, target: &str, headers: &HashMap<String, String>, body: String) -> (u16, Value) {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+        // POST /events/<topic>: send an event (the body: JSON, or text); GET /events: the recent ones.
+        if parts.first() == Some(&"events") {
+            let Some(events) = self.app.try_state::<Arc<crate::events::Events>>() else {
+                return (500, json!({ "error": "Events aren't running." }));
+            };
+            let topic = parts[1..].join("/");
+            if method == "GET" {
+                let pattern = if topic.is_empty() { "*".to_string() } else { topic };
+                return (200, json!({ "events": events.recent(&pattern, 100), "topics": events.topics() }));
+            }
+            if method != "POST" {
+                return (405, json!({ "error": "Use POST /events/<topic>." }));
+            }
+            let data = serde_json::from_str::<Value>(&body).unwrap_or_else(|_| Value::String(body.clone()));
+            return match events.emit(&topic, "http", data) {
+                Ok(ev) => (202, json!({ "id": ev.id })),
+                Err(e) if e.contains("in a minute") => (429, json!({ "error": e })),
+                Err(e) => (400, json!({ "error": e })),
+            };
+        }
         if parts.first() != Some(&"factories") {
-            return (404, json!({ "error": "Use POST /factories/<id>." }));
+            return (404, json!({ "error": "Use POST /factories/<id> or POST /events/<topic>." }));
         }
         let Some(id) = parts.get(1).filter(|id| valid_id(id)) else {
             // GET /factories: which factories take webhooks.

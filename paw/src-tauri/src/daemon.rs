@@ -40,6 +40,7 @@ pub const COMMANDS: &[&str] = &[
     "tray_update", "daemon_attach",
     "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
     "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
+    "events_emit", "events_recent", "events_topics",
 ];
 
 /// Events kept per process for windows that come back.
@@ -588,6 +589,18 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
         "factory_answer" => ok(factory_runner(&app).answer(&arg::<String>(&a, "run")?, &arg::<String>(&a, "node")?, &arg::<String>(&a, "text")?)?),
         "factory_decide" => ok(factory_runner(&app).decide(&arg::<String>(&a, "run")?, &arg::<String>(&a, "node")?, arg(&a, "approve")?, arg(&a, "text")?)?),
         "factory_conversation" => ok(factory_runner(&app).conversation(&arg::<String>(&a, "run")?, &arg::<String>(&a, "node")?)?),
+        // Topics (events.rs): a plugin sends an event; anyone may look at the recent ones.
+        "events_emit" => {
+            let source: String = arg(&a, "source")?;
+            let ev = app.state::<Arc<crate::events::Events>>().emit(&arg::<String>(&a, "topic")?, &source, arg::<Option<Value>>(&a, "data")?.unwrap_or(Value::Null))?;
+            Ok(json!({ "id": ev.id }))
+        }
+        "events_recent" => {
+            let pattern = arg::<Option<String>>(&a, "pattern")?.unwrap_or_else(|| "*".into());
+            let limit = arg::<Option<usize>>(&a, "limit")?.unwrap_or(50).min(500);
+            ok(app.state::<Arc<crate::events::Events>>().recent(&pattern, limit))
+        }
+        "events_topics" => Ok(app.state::<Arc<crate::events::Events>>().topics()),
         other => Err(format!("The daemon doesn't run “{other}”")),
     }
 }

@@ -488,13 +488,22 @@ html.linux .sidebar-top { height: 12px; }
 /* ---------- Terminal mode (embedded xterm.js) ---------- */
 .xterm-wrap { display: none; flex: 1; min-height: 0; flex-direction: column; padding: 0 0 10px; }
 .terminal.raw .xterm-wrap { display: flex; }
-.terminal.raw .output, .terminal.raw .composer, .terminal.raw .busy { display: none !important; }
+.terminal.raw .output, .terminal.raw .composer, .terminal.raw .busy, .terminal.raw .xterm-away { display: none !important; }
 .xterm-bar {
   display: flex; align-items: center; gap: 8px; padding: 7px 16px 7px 18px;
   font: 11px var(--mono); color: var(--t-dim); border-bottom: 1px solid var(--t-border);
 }
 .xterm-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--t-green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--t-green) 20%, transparent); }
 [data-id="xterm-title"] { color: var(--t-fg); }
+/* Put away while its program runs on: a line above the prompt. */
+.xterm-away {
+  display: flex; align-items: center; gap: 8px; padding: 6px 16px 2px 20px;
+  font: 11px var(--mono); color: var(--t-dim);
+}
+.xterm-away.hidden, .xterm-away .hidden { display: none; }
+.xterm-away .xterm-dot { flex-shrink: 0; }
+.xterm-away .sl-btn { flex-shrink: 0; }
+[data-id="xterm-away-text"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t-fg); }
 .xterm-hosts { flex: 1; min-height: 0; position: relative; padding: 8px 6px 0 14px; }
 .xterm-host { position: absolute; inset: 8px 6px 0 14px; }
 .xterm-host.hidden { display: none; }

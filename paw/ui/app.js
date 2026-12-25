@@ -24,7 +24,7 @@ const tauriInvoke = window.__TAURI__.core.invoke;
 const tauriListen = window.__TAURI__.event.listen;
 const DAEMON_COMMANDS = new Set([
   "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
-  "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
+  "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_end",
   "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level", "paw_agent_plugins", "paw_agent_plugin_result",
   "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
   "events_emit", "events_recent", "events_topics",
@@ -63,6 +63,7 @@ function replayEvents(events) {
 // Ids inside the session view exist once per pane; they resolve inside the
 // pane being rendered (activePane). Everything else is a normal page id.
 const PANE_IDS = new Set(["session", "terminal", "output", "xterm-wrap", "xterm-title", "xterm-int", "xterm-back",
+  "xterm-away", "xterm-away-text", "xterm-show", "xterm-end",
   "xterm-hosts", "busy", "busy-spin", "busy-text", "busy-time", "ac", "prompt-line", "att-tray", "input",
   "attach-btn", "input-wrap", "input-backdrop", "mode-pill", "perm-pill", "task-split", "task-lower", "task-timeline", "sl-left", "sl-sandbox", "sl-path", "sl-path-text", "sl-plugins", "sl-sessions", "eof", "prompt-glyph", "task-view"]);
 let activePane = null;
@@ -226,6 +227,13 @@ document.addEventListener("click", (e) => {
 const isRunning = (S) => S.info?.status === "running";
 const agentBusy = (S) => isRunning(S) && (S.mode === "claude" ? S.busy : S.mode === "oneshot");
 const isBusy = (S) => agentBusy(S) || !!S.shellBusy;
+/** The embedded terminal covers the tab (ssh, vim…). */
+const termShown = (S) => !!S?.raw && !S.termAway;
+/** "Back to prompt" put it away while its program runs on: the prompt then
+ *  talks to the agent, and nothing typed there reaches the program. */
+const termAway = (S) => !!S?.raw && !!S.termAway;
+/** What's typed in the prompt is input for the running command. */
+const feedsCommand = (S) => !!S?.shellBusy && !termAway(S);
 
 function sessionState(S) {
   if (S.plugin) return "idle"; // a plugin's tab
@@ -802,7 +810,7 @@ async function submit(text) {
   text = tokensToRefs(text, S.attachments ?? []);
   // A line typed while a shell command runs is input for it (y/N, a
   // password…): it stays out of history, which is saved and shown by ⌃R.
-  const forRunning = S.shellBusy && !text.startsWith("/");
+  const forRunning = feedsCommand(S) && !text.startsWith("/");
   if (!forRunning && text.trim() && S.history[S.history.length - 1] !== text) S.history.push(text);
   S.histIdx = S.history.length;
   S.draft = "";
@@ -815,7 +823,7 @@ async function submit(text) {
   }
 
   // A shell command is still running: the line is input for it.
-  if (S.shellBusy) {
+  if (feedsCommand(S)) {
     await invoke("shell_write", { id: S.shell, text }).catch((e) => sys(S, `✗ ${e}`));
     return;
   }
@@ -828,6 +836,12 @@ async function submit(text) {
   if (!route.shell && S.terminalOnly && !S.task && !S.factory) {
     sys(S, tx("There's no agent to send this to yet: connect a provider in Settings › Agents. (Your line is back in the prompt.)"));
     inPane(S, () => { $("input").value = text; autosize(); });
+    return;
+  }
+  // The tab's shell is taken by what runs in the terminal put away.
+  if (route.shell && S.shellBusy) {
+    sys(S, shellTaken(S));
+    inPane(S, () => { $("input").value = text; autosize(); updateGlyph(); });
     return;
   }
   const atts = takeAttachments(S);
@@ -1450,11 +1464,15 @@ async function restartShell(S) {
   refresh(S);
 }
 
+/** Why a tab can't run another shell command now. */
+const shellTaken = (S) => tx("{command} is still running in this tab, so its shell can't run another command. Stop it first, or use another tab. The agent can still be asked.", { command: S.shellCmd });
+
 async function runShell(S, command, { raw = false } = {}) {
   command = command.trim();
   if (!command) return;
   closeAc();
   if (await historyBuiltin(S, command)) return;
+  if (S.shellBusy) return sys(S, shellTaken(S));
   recordHistory(command);
   pushLine(S, { stream: "cmd", text: command, ts: Date.now() });
   if (EXEC_SHELL.test(command) && !/[<>|;&]/.test(command)) return restartShell(S);
@@ -1477,8 +1495,9 @@ async function runShell(S, command, { raw = false } = {}) {
 async function interrupt(S) {
   const dropped = dropWaiting(S);
   if (dropped) { sys(S, dropped === 1 ? tx("dropped the waiting prompt") : tx("dropped {n} waiting prompts", { n: dropped })); inPane(S, renderBusy); return; }
-  if (S.raw && S.shell != null) return invoke("shell_write_raw", { id: S.shell, data: "\x03" });
-  if (S.shellBusy && S.shell != null) return invoke("shell_interrupt", { id: S.shell });
+  // (With the terminal put away it's the agent's: the program has its own buttons.)
+  if (termShown(S) && S.shell != null) return invoke("shell_write_raw", { id: S.shell, data: "\x03" });
+  if (feedsCommand(S) && S.shell != null) return invoke("shell_interrupt", { id: S.shell });
   if (isPaw(S.agent)) return isRunning(S) && invoke("paw_agent_cancel", { id: S.proc }).catch(() => {});
   return stopProc(S);
 }
@@ -1893,7 +1912,7 @@ async function updateAutocomplete(full = false) {
   const S = curS();
   const ta = $("input");
   const value = ta.value;
-  if (!S || S.shellBusy || !value.trim() || value.includes("\n") || ta.selectionStart !== value.length) return closeAc();
+  if (!S || feedsCommand(S) || !value.trim() || value.includes("\n") || ta.selectionStart !== value.length) return closeAc();
   // A slash command: its name, then its parameters, while you type.
   if (value.startsWith("/")) return slashAutocomplete(S, value);
   const forced = value.startsWith("!");
@@ -2372,7 +2391,7 @@ function ensureTerm(S) {
 }
 
 function fitTerm(S) {
-  if (!S?.term || !paneOf(S)) return;
+  if (!S?.term || !paneOf(S) || S.termAway) return; // put away, it keeps its size
   try {
     S.term.fit.fit();
     invoke("shell_resize", { id: S.shell, cols: S.term.term.cols, rows: S.term.term.rows }).catch(() => {});
@@ -2383,16 +2402,64 @@ function fitTerm(S) {
 function showTermView() {
   const S = curS();
   const P = activePane;
-  const on = !!S?.raw && !!S.term;
+  const on = termShown(S) && !!S.term;
   $("terminal").classList.toggle("raw", on);
+  renderTermAway(S);
   const hosts = $("xterm-hosts");
   for (const h of [...hosts.children]) if (!on || h !== S.term.host) $("xterm-park").appendChild(h);
   if (on) {
     if (S.term.host.parentElement !== hosts) hosts.appendChild(S.term.host);
     S.term.host.classList.remove("hidden");
     $("xterm-title").textContent = S.rawCmd ? `${tx("Terminal")} · ${S.rawCmd}` : tx("Terminal");
-    requestAnimationFrame(() => { fitTerm(S); if (P === focusedPane) S.term.term.focus(); });
+    requestAnimationFrame(() => {
+      // Put away (or ended) meanwhile: the keys belong to the prompt.
+      if (!termShown(S) || !S.term) return;
+      fitTerm(S);
+      if (P === focusedPane) S.term.term.focus();
+    });
   }
+}
+
+/** Programs that hold a connection: ending them is disconnecting. */
+const CONNECTS = /^(?:\S*\/)?(?:ssh|mosh|telnet|sftp|ftp)(?:\s|$)/;
+
+/** The line above the prompt while a program runs on in the terminal put away. */
+function renderTermAway(S) {
+  const on = termAway(S);
+  $("xterm-away").classList.toggle("hidden", !on);
+  if (!on) return;
+  const connected = CONNECTS.test(S.rawCmd ?? "");
+  $("xterm-away-text").textContent = connected ? tx("Still connected: {command}", { command: S.rawCmd }) : tx("Still running in the terminal: {command}", { command: S.rawCmd || tx("Terminal") });
+  $("xterm-away-text").title = S.rawCmd ?? "";
+  $("xterm-end").textContent = connected ? tx("Disconnect") : tx("Stop it");
+  $("xterm-end").classList.toggle("hidden", !S.shellBusy);
+}
+
+/** "Back to prompt" (the program keeps running) and "Back to terminal". */
+function putTermAway(S, away) {
+  if (!S?.raw) return;
+  S.termAway = away;
+  ensureTerm(S);
+  inPane(S, () => {
+    showTermView(); // back, it takes the focus
+    if (away) $("input").focus();
+    updateGlyph();
+  });
+  refresh(S);
+}
+
+/** "Disconnect" / "Stop it": ends the program; the shell reports its end as always. */
+async function endTermProgram(S) {
+  if (!S?.raw || !S.shellBusy) return;
+  const since = S.shellSince;
+  const connected = CONNECTS.test(S.rawCmd ?? "");
+  const yes = await askSure(connected ? tx("End this connection? ({command})", { command: S.rawCmd }) : tx("Stop {command}?", { command: S.rawCmd }), {
+    S, yes: connected ? tx("Disconnect") : tx("Stop it"),
+    detail: connected ? tx("What you started there stops too, unless it runs in tmux or screen.") : tx("Unsaved work in it may be lost."),
+  });
+  // Meanwhile it may have ended by itself.
+  if (!yes || !S.raw || !S.shellBusy || S.shellSince !== since) return;
+  await invoke("shell_end", { id: S.shell }).catch((e) => sys(S, `✗ ${e}`));
 }
 
 function disposeTerm(S) {
@@ -2415,6 +2482,7 @@ function termTranscript(term) {
 function leaveTermView(S) {
   if (!S.raw) return;
   S.raw = false;
+  S.termAway = false;
   if (S.term && S.rawForced) {
     for (const line of termTranscript(S.term.term)) pushLine(S, { stream: "shell", text: line, ts: Date.now() });
   }
@@ -2433,6 +2501,8 @@ listen("shell:raw", ({ payload: r }) => {
   if (!S) return;
   if (r.on) {
     S.raw = true;
+    S.termAway = false;
+    S.secret = false; // the terminal takes the keys now
     S.rawForced = r.forced;
     // Its startup files wait for an answer (oh-my-zsh's "update? [Y/n]", a
     // passphrase…): what the shell said, to answer here; a command waits.
@@ -3291,6 +3361,8 @@ function tabSnapshot(S, { move = false } = {}) {
         instance: daemon.instance, proc: S.nodeOf ? null : S.proc, shell: S.shell, dseq: S.dseq ?? 0,
         busy: !!S.busy, busySince: S.busySince ?? null, working: !!S.working, turnStarted: S.turnStarted ?? null,
         shellBusy: !!S.shellBusy, shellCmd: S.shellCmd ?? null, shellSince: S.shellSince ?? null,
+        // ssh, vim… in its terminal: the window that starts again shows it again.
+        term: S.raw ? { cmd: S.rawCmd ?? "", forced: !!S.rawForced, away: !!S.termAway } : undefined,
       } : undefined,
   };
 }
@@ -3531,6 +3603,15 @@ async function restoreTab(t, note = null) {
     S.shellBusy = live.shellBusy;
     S.shellCmd = live.shellCmd;
     S.shellSince = live.shellSince;
+    // What was on its screen is gone with the window: a full-screen program
+    // draws it again when it gets its size; for the rest, the next key does.
+    if (live.term) {
+      S.raw = true;
+      S.rawCmd = live.term.cmd;
+      S.rawForced = live.term.forced;
+      S.termAway = live.term.away;
+      ensureTerm(S);
+    }
   }
   // A factory node's tab: its conversation again (live, or as saved).
   if (S.nodeOf) {
@@ -4771,9 +4852,9 @@ function renderHeader() {
     stdin: isRunning(S) ? tx("Write to stdin…") : tx("Process ended — ⏎ restarts it and sends"),
     oneshot: isRunning(S) ? tx("Running… (⌘. to stop)") : tx("Prompt for {name}…", { name: S.agent.name }),
   }[S.mode];
-  $("input").classList.toggle("secret", !!(S.shellBusy && S.secret));
-  $("input").placeholder = S.plugin ? pluginTabPlaceholder(S) : S.shellBusy && S.secret ? tx("Hidden input for the running command: what you type isn't shown  (Ctrl-C interrupts)")
-    : S.shellBusy ? tx("Input for the running command…  (Ctrl-C interrupts)") : S.task ? taskPlaceholder(S) : S.nodeOf ? nodePlaceholder(S)
+  $("input").classList.toggle("secret", feedsCommand(S) && !!S.secret);
+  $("input").placeholder = S.plugin ? pluginTabPlaceholder(S) : feedsCommand(S) && S.secret ? tx("Hidden input for the running command: what you type isn't shown  (Ctrl-C interrupts)")
+    : feedsCommand(S) ? tx("Input for the running command…  (Ctrl-C interrupts)") : S.task ? taskPlaceholder(S) : S.nodeOf ? nodePlaceholder(S)
     : S.terminalOnly ? tx("Type a command… (no agent yet: connect a provider in Settings › Agents)") : ph;
   updateGlyph();
   $("sl-left").textContent = S.plugin ? `${pluginTabName(S)}  ·` : [S.agent.name, S.model || tx("default model")].join("  ·  ") + "  ·";
@@ -5960,8 +6041,10 @@ async function statsHtml(arg) {
 
 function renderBusy() {
   const S = curS();
-  const waiting = !!S && !isBusy(S) && waitingPrompts.find((w) => w.S === S);
-  const busy = !!S && (isBusy(S) || !!waiting) && !S.raw;
+  // A program in the terminal put away has a line of its own.
+  const working = !!S && (agentBusy(S) || feedsCommand(S));
+  const waiting = !!S && !working && waitingPrompts.find((w) => w.S === S);
+  const busy = (working || !!waiting) && !termShown(S);
   $("busy").classList.toggle("hidden", !busy);
   if (!busy) return;
   if (waiting) {
@@ -5971,10 +6054,10 @@ function renderBusy() {
     return;
   }
   $("busy-spin").textContent = SPIN[spinFrame % SPIN.length];
-  $("busy-text").textContent = S.shellBusy ? tx("Running {command}…", { command: S.shellCmd }) : S.waitingApproval ? tx("Waiting for your approval…")
+  $("busy-text").textContent = feedsCommand(S) ? tx("Running {command}…", { command: S.shellCmd }) : S.waitingApproval ? tx("Waiting for your approval…")
     : S.mode === "claude" ? tx("Working…") : tx("Running…");
-  const u = !S.shellBusy && S.turnUsage;
-  $("busy-time").textContent = fmtElapsed(Date.now() - ((S.shellBusy ? S.shellSince : S.busySince) ?? Date.now())) +
+  const u = !feedsCommand(S) && S.turnUsage;
+  $("busy-time").textContent = fmtElapsed(Date.now() - ((feedsCommand(S) ? S.shellSince : S.busySince) ?? Date.now())) +
     (u && (u.input || u.output) ? ` · ↑ ${fmtTokens(u.input)} ↓ ${fmtTokens(u.output)}` : "") +
     // How much of the input came from the provider's cache (cheaper, faster).
     (u?.cached && u.input ? ` · ${tx("{pct}% cached", { pct: Math.round((u.cached / u.input) * 100) })}` : "");
@@ -6242,10 +6325,10 @@ function autosize() {
 function updateGlyph() {
   const S = curS();
   const g = $("prompt-glyph");
-  const shell = S?.shellBusy || routeFor(S, $("input").value).shell;
-  g.textContent = S?.shellBusy ? "›" : shell ? "$" : "❯";
+  const shell = feedsCommand(S) || routeFor(S, $("input").value).shell;
+  g.textContent = feedsCommand(S) ? "›" : shell ? "$" : "❯";
   g.classList.toggle("sh", !!shell);
-  g.title = S?.shellBusy ? tx("Input goes to the running command") : shell ? tx("Runs in the shell") : tx("Goes to the agent");
+  g.title = feedsCommand(S) ? tx("Input goes to the running command") : shell ? tx("Runs in the shell") : tx("Goes to the agent");
 }
 
 // ---------- panes & splits ----------
@@ -6300,7 +6383,7 @@ function focusPane(P, focusInput = true) {
   const S = curS();
   if (S) S.unread = 0;
   if (focusInput) {
-    if (S?.raw && S.term) S.term.term.focus();
+    if (termShown(S) && S.term) S.term.term.focus();
     else focusPrompt(S);
   }
   renderTabs();
@@ -6488,12 +6571,9 @@ function bindPane(P) {
       pushLine(S, { stream: "stdin", text: "/sessions", ts: Date.now(), local: true });
       info(S, await sessionsListHtml().catch((e) => `<span class="err">✗ ${esc(e)}</span>`));
     };
-    $("xterm-back").onclick = () => {
-      const S = curS();
-      if (!S) return;
-      invoke("shell_raw_exit", { id: S.shell }).catch(() => {});
-      leaveTermView(S);
-    };
+    $("xterm-back").onclick = () => putTermAway(curS(), true);
+    $("xterm-show").onclick = () => putTermAway(curS(), false);
+    $("xterm-end").onclick = () => endTermProgram(curS());
     $("xterm-int").onclick = () => {
       const S = curS();
       if (S?.raw) invoke("shell_write_raw", { id: S.shell, data: "\x03" }).catch(() => {});
@@ -6519,7 +6599,7 @@ function bindPane(P) {
       if (!S) return;
       if (!items.length) {
         const text = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
-        if (!S.shellBusy && !S.raw && text.trim() && shouldBadge(text)) {
+        if (!feedsCommand(S) && !termShown(S) && text.trim() && shouldBadge(text)) {
           e.preventDefault();
           const a = pastedAttachment(text.replace(/^\n+|\s+$/g, ""));
           addAttachments(S, [a]);
@@ -7103,8 +7183,8 @@ function menuState() {
       "close-tab": !!S,
       "fork-tab": canFork(S),
       "clear": !!S,
-      "interrupt": !!S && (isBusy(S) || !!S.shellBusy),
-      "attach-files": !!S && !S.shellBusy,
+      "interrupt": !!S && (agentBusy(S) || feedsCommand(S)),
+      "attach-files": !!S && !feedsCommand(S),
       "session-folder": !!S,
       "sandbox-toggle": !!S && !S.nodeOf && isPaw(S.agent),
       "next-tab": openTabs.length > 1,
@@ -7240,7 +7320,8 @@ function listenToDaemon() {
       if (S.proc != null) { procToSid.delete(S.proc); S.proc = null; if (S.info) S.info = { ...S.info, status: "stopped" }; }
       if (S.shell != null) { shellToSid.delete(S.shell); S.shell = null; }
       S.shellBusy = false;
-      S.raw = false;
+      S.secret = false;
+      leaveTermView(S); // what was in its terminal is gone too
       if (isPaw(S.agent)) expirePawCards(S);
       if (S.working || S.busy) {
         S.busy = false;

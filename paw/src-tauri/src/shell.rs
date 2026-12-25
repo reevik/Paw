@@ -34,8 +34,6 @@ struct Shell {
     master: Box<dyn MasterPty + Send>,
     /// Set by the UI before running an interactive command (ssh, python…).
     want_raw: Arc<AtomicBool>,
-    /// Set by the UI to drop back to line mode ("Back to prompt").
-    leave_raw: Arc<AtomicBool>,
     child: Box<dyn Child + Send + Sync>,
     pid: Option<i32>,
     ready: bool,
@@ -677,14 +675,12 @@ pub fn shell_open(app: AppHandle, state: State<'_, ShellManager>, cwd: String, s
     let id = state.next_id.fetch_add(1, Ordering::SeqCst) + 1;
     let pid = child.process_id().map(|p| p as i32);
     let want_raw = Arc::new(AtomicBool::new(false));
-    let leave_raw = Arc::new(AtomicBool::new(false));
     state.shells.lock().unwrap().insert(
         id,
         Shell {
             writer,
             master: pair.master,
             want_raw: want_raw.clone(),
-            leave_raw: leave_raw.clone(),
             child,
             pid,
             ready: false,
@@ -710,9 +706,6 @@ pub fn shell_open(app: AppHandle, state: State<'_, ShellManager>, cwd: String, s
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             let mut items = Vec::new();
-            if leave_raw.swap(false, Ordering::SeqCst) {
-                parser.leave_raw(&mut items);
-            }
             // A command's terminal: once the shell runs commands (one asked for
             // before then waits in the queue until the shell is ready).
             if parser.ready && want_raw.swap(false, Ordering::SeqCst) {
@@ -871,18 +864,53 @@ pub fn shell_resize(state: State<'_, ShellManager>, id: u32, cols: u16, rows: u1
         .map_err(|e| e.to_string())
 }
 
-/// "Back to prompt": leave terminal mode and re-sync with our shell by asking
-/// whatever shell is in the foreground to print the end marker.
+/// How long a program asked to end may take before it's killed.
+const END_WAIT: Duration = Duration::from_millis(1500);
+
+/// The program in the terminal's foreground (its process group), unless
+/// that's the tab's shell itself.
+fn foreground_job(master: &(dyn MasterPty + Send), shell: Option<i32>) -> Option<i32> {
+    master.process_group_leader().filter(|&g| g > 1 && Some(g) != shell)
+}
+
+/// End the program in the terminal (ssh, vim…) as closing a terminal's window
+/// would. Nothing is typed: whatever runs on the far side of ssh would get it.
+/// The shell then reports the end of the command as always. Returns the
+/// program it told to end, to be killed if it's still there after a while.
+fn end_job(master: &(dyn MasterPty + Send), shell: Option<i32>) -> Option<i32> {
+    let job = foreground_job(master, shell)?;
+    unsafe {
+        libc::killpg(job, libc::SIGHUP);
+        libc::killpg(job, libc::SIGCONT); // a stopped one wouldn't notice
+    }
+    Some(job)
+}
+
+/// "Disconnect" / "Stop it": end what runs in the tab's terminal.
 #[tauri::command]
-pub fn shell_raw_exit(state: State<'_, ShellManager>, id: u32) -> Result<(), String> {
-    let mut map = state.shells.lock().unwrap();
-    let s = map.get_mut(&id).ok_or("shell is not running")?;
-    s.leave_raw.store(true, Ordering::SeqCst);
-    let _ = s.master.resize(PtySize { rows: 50, cols: 160, pixel_width: 0, pixel_height: 0 });
-    s.writer
-        .write_all(b"\nprintf '\\033]7770;done;130;%s\\007' \"$PWD\"\n")
-        .and_then(|_| s.writer.flush())
-        .map_err(|e| e.to_string())
+pub fn shell_end(state: State<'_, ShellManager>, id: u32) -> Result<(), String> {
+    let job = {
+        let mut map = state.shells.lock().unwrap();
+        let s = map.get_mut(&id).ok_or("shell is not running")?;
+        if !s.busy {
+            return Ok(());
+        }
+        match end_job(&*s.master, s.pid) {
+            Some(job) => job,
+            // The shell itself is at it (a builtin, a loop): Ctrl-C.
+            None => return s.writer.write_all(b"\x03").and_then(|_| s.writer.flush()).map_err(|e| e.to_string()),
+        }
+    };
+    let shells = state.shells.clone();
+    thread::spawn(move || {
+        thread::sleep(END_WAIT);
+        if let Some(s) = shells.lock().unwrap().get(&id) {
+            if foreground_job(&*s.master, s.pid) == Some(job) {
+                unsafe { libc::killpg(job, libc::SIGKILL) };
+            }
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -1366,6 +1394,83 @@ mod interrupt_tests {
             println!("{shell}: stopped; {after} chunks parsed after Ctrl-C");
             let _ = child.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    use super::*;
+
+    /// "Disconnect" ends a program that has the terminal in raw mode with echo
+    /// off, as ssh does, also one that ignores Ctrl-C and hangups; the shell
+    /// reports the end and runs the next command. In bash and in zsh.
+    #[test]
+    fn ending_the_terminals_program_brings_the_shell_back() {
+        let home = std::env::temp_dir().join(format!("paw-end-test-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        for shell in ["/bin/bash", "/bin/zsh"] {
+            if !std::path::Path::new(shell).exists() {
+                continue;
+            }
+            let pair = native_pty_system().openpty(PtySize { rows: 50, cols: 160, pixel_width: 0, pixel_height: 0 }).unwrap();
+            let mut cmd = CommandBuilder::new(shell);
+            if shell.ends_with("bash") {
+                cmd.args(["--norc", "--noprofile", "-i"]);
+            } else {
+                cmd.args(["-l", "-i"]);
+                cmd.env("ZDOTDIR", prepare_zdotdir().unwrap());
+                // Not this machine's startup files, which may ask something.
+                cmd.env("HOME", &home);
+            }
+            cmd.env("TERM", "xterm-256color");
+            let mut child = pair.slave.spawn_command(cmd).unwrap();
+            let pid = child.process_id().map(|p| p as i32);
+            drop(pair.slave);
+            let master = pair.master;
+            let chunks = spawn_reader(master.try_clone_reader().unwrap());
+            let mut writer = master.take_writer().unwrap();
+            if shell.ends_with("bash") {
+                writer.write_all(bash_setup_line().as_bytes()).unwrap();
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let mut p = Parser::new();
+                while let Ok(c) = chunks.recv() {
+                    for it in p.feed(&c) { let _ = tx.send(it); }
+                }
+            });
+            let wait = |what: &str, stop: &dyn Fn(&Item) -> bool| {
+                let end = std::time::Instant::now() + Duration::from_secs(15);
+                while std::time::Instant::now() < end {
+                    if let Ok(it) = rx.recv_timeout(Duration::from_millis(100)) {
+                        if stop(&it) { return; }
+                    }
+                }
+                panic!("{shell}: no {what}");
+            };
+            wait("ready", &|it| matches!(it, Item::Ready(_)));
+            assert_eq!(foreground_job(&*master, pid), None, "{shell}: the shell itself isn't a job");
+            for (traps, hard) in [("", false), ("trap '' INT HUP TERM; ", true)] {
+                echo_off(&*master);
+                let far = format!("/bin/sh -c {}", sq(&format!("{traps}stty raw -echo; printf 'on\\r\\n'; while :; do sleep 1; done")));
+                writer.write_all(format!("__paw_run {}\n", sq(&with_echo(&far))).as_bytes()).unwrap();
+                wait("start of the program", &|it| matches!(it, Item::Line(l) if l.trim() == "on"));
+                assert_eq!(echo_is_on(&*master), Some(false));
+                let job = end_job(&*master, pid).expect("a job in the foreground");
+                if hard {
+                    thread::sleep(Duration::from_millis(300));
+                    assert_eq!(foreground_job(&*master, pid), Some(job), "{shell}: it ignores the hangup");
+                    unsafe { libc::killpg(job, libc::SIGKILL) };
+                }
+                wait("end of the command", &|it| matches!(it, Item::Done(..)));
+                echo_off(&*master);
+                writer.write_all(format!("__paw_run {}\n", sq(&with_echo("echo next"))).as_bytes()).unwrap();
+                wait("the next command", &|it| matches!(it, Item::Line(l) if l.trim() == "next"));
+                wait("its end", &|it| matches!(it, Item::Done(0, _)));
+            }
+            let _ = child.kill();
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
 

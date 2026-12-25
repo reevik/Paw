@@ -34,7 +34,7 @@ pub const EVENTS: &[&str] = &[
 /// Commands that run in the daemon (the window passes them on).
 pub const COMMANDS: &[&str] = &[
     "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
-    "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_raw_exit",
+    "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_end",
     "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level",
     "paw_agent_plugins", "paw_agent_plugin_result",
     "tray_update", "daemon_attach",
@@ -513,7 +513,7 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
         }
         "shell_write_raw" => ok(shell::shell_write_raw(app.state(), arg(&a, "id")?, arg(&a, "data")?)?),
         "shell_resize" => ok(shell::shell_resize(app.state(), arg(&a, "id")?, arg(&a, "cols")?, arg(&a, "rows")?)?),
-        "shell_raw_exit" => ok(shell::shell_raw_exit(app.state(), arg(&a, "id")?)?),
+        "shell_end" => ok(shell::shell_end(app.state(), arg(&a, "id")?)?),
         "paw_agent_start" => {
             // The window may have changed settings (skills, MCP) since.
             app.state::<crate::registry::Registry>().forget();

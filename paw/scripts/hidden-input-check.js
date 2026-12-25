@@ -44,7 +44,17 @@ const ok = (cond, what) => { console.log(`${cond ? "ok  " : "FAIL"} ${what}`); i
   const keeps = [...src.matchAll(/prev\.draft = (.*?);/g)].map((m) => m[1]);
   ok(keeps.length >= 2 && keeps.every((k) => k.startsWith("prev.secret ? \"\" :")), "a hidden prompt's text isn't kept as the tab's draft");
   // Lines typed for a running command stay out of history.
-  ok(/const forRunning = S\.shellBusy && !text\.startsWith\("\/"\);\s*if \(!forRunning/.test(src), "input for a running command stays out of history");
+  ok(/const forRunning = feedsCommand\(S\) && !text\.startsWith\("\/"\);\s*if \(!forRunning/.test(src), "input for a running command stays out of history");
+  // "Back to prompt" while ssh runs on: nothing typed in the prompt is for it.
+  const rules = src.slice(src.indexOf("const termShown ="), src.indexOf("\n", src.indexOf("const feedsCommand =")));
+  const { termShown, termAway, feedsCommand } = new Function(`${rules}; return { termShown, termAway, feedsCommand };`)();
+  const ssh = { shellBusy: true, shell: 3, raw: true };
+  ok(termShown(ssh) && !termAway(ssh), "ssh runs: its terminal is shown");
+  ssh.termAway = true;
+  ok(!termShown(ssh) && termAway(ssh) && !feedsCommand(ssh), "put away: the prompt isn't input for ssh");
+  await checkEcho(ssh);
+  ok(!ssh.secret, "put away: ssh's echo off doesn't hide the prompt");
+  ok(feedsCommand({ shellBusy: true }) && !feedsCommand({ shellBusy: false }), "a plain running command still gets what's typed");
   console.log(failed ? `${failed} failed` : "all passed");
   process.exit(failed ? 1 : 0);
 })();

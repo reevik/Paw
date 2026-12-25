@@ -192,7 +192,7 @@
               <span class="xterm-dot"></span><span data-id="xterm-title">Terminal</span>
               <span class="grow"></span>
               <button data-id="xterm-int" class="sl-btn" title="Send Ctrl-C">Interrupt ⌃C</button>
-              <button data-id="xterm-back" class="sl-btn" title="Leave terminal mode and return to the prompt">Back to prompt</button>
+              <button data-id="xterm-back" class="sl-btn" title="Show the prompt; the program keeps running in the terminal">Back to prompt</button>
             </div>
             <div data-id="xterm-hosts" class="xterm-hosts"></div>
           </div>
@@ -201,6 +201,12 @@
             <span data-id="busy-spin" class="spin-ch"></span>
             <span data-id="busy-text">Working…</span>
             <span class="dim" data-i18n>(<span data-id="busy-time">0s</span> · ⌘. to stop)</span>
+          </div>
+
+          <div data-id="xterm-away" class="xterm-away hidden">
+            <span class="xterm-dot"></span><span data-id="xterm-away-text" class="grow"></span>
+            <button data-id="xterm-show" class="sl-btn">Back to terminal</button>
+            <button data-id="xterm-end" class="sl-btn"></button>
           </div>
 
           <footer class="composer">

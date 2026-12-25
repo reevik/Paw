@@ -730,7 +730,7 @@ fn main() {
             shell::shell_close,
             shell::shell_write_raw,
             shell::shell_resize,
-            shell::shell_raw_exit,
+            shell::shell_end,
             shell::shell_commands,
             shell::shell_choices,
             shell::command_exists,

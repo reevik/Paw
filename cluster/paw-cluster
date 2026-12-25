@@ -1,0 +1,89 @@
+#!/bin/sh
+# Follow and answer factories on the cluster, until Paw's own window can.
+# Goes through the Kubernetes API, so your kubectl access is what lets you in.
+set -eu
+home="${PAW_CLUSTER_HOME:-$HOME/.paw-cluster}"
+context="${PAW_CLUSTER_CONTEXT:-paw}"
+kubectl="$home/tools/bin/kubectl"; [ -x "$kubectl" ] || kubectl=kubectl
+base="/api/v1/namespaces/paw-system/services/paw-operator:http/proxy"
+
+usage() {
+  cat <<'U'
+paw-cluster factories                        the factories and how they're doing
+paw-cluster run <factory> [task]             start a run (prints its id)
+paw-cluster runs [factory]                   the runs, newest first
+paw-cluster show <run>                       a run's nodes, sandboxes and questions
+paw-cluster watch <run>                      the same, until it ends or needs you
+paw-cluster answer <run> <node> <text>       answer a node's question
+paw-cluster approve <run> <node>             approve a node's answer
+paw-cluster reject <run> <node> <feedback>   send it back (or stop the run)
+paw-cluster allow|deny <run> <node>          a tool call a node asks about
+paw-cluster retry|skip <run> <node>
+paw-cluster stop <run>
+paw-cluster log <run> <node>                 a node's conversation
+paw-cluster result <run> [file]              the run's branch, as a git bundle
+A run can be given by the start of its id, or as "last".
+U
+  exit 2
+}
+call() { # call <command> <json>
+  printf '%s' "$2" | "$kubectl" --context "$context" create --raw "$base/call/$1" -f -
+}
+run_id() {
+  id="$(call factory_list '{}' | jq -r --arg r "$1" '[.runs[] | select($r == "last" or (.id | startswith($r)))][0].id // empty')"
+  [ -n "$id" ] || { echo "There's no run $1." >&2; exit 1; }
+  echo "$id"
+}
+show() {
+  jq -r '
+    def t: if . then (. / 1000 | strflocaltime("%H:%M:%S")) else "" end;
+    "\(.factory) \(.id[0:8]): \(.state)\(if .note != "" then ". " + .note else "" end)",
+    (.sandboxes as $s | .nodes[] |
+      "  \(.id): \(if .gate then "waits for your approval" elif .question then "asks you" elif .approval then "asks before a tool call" else .state end)"
+      + (if .started_at then " (\(.started_at|t) – \(.ended_at|t))" else "" end)
+      + (if (.round // 0) > 1 then ", round \(.round)" else "" end)
+      + (if $s[.id] then "  [\($s[.id].actor): \($s[.id].state)\(if $s[.id].slept > 0 then ", slept \($s[.id].slept)×" else "" end)]" else "" end),
+      (if .question then "      ? \(.question.question)", (.question.choices[]? | "        - \(.)") else empty end),
+      (if .approval then "      ? \(.approval.label // .approval.tool)" else empty end),
+      (if .error then "      ! \(.error)" else empty end),
+      (if .error then ([.log[]? | select(.kind == "error")] | last | select(.) | .text | split("\n")[] | "        " + .[0:400]) else empty end),
+      (if .state == "done" and .result != "" then "      \(.result | gsub("\n+"; " ") | .[0:300])" else empty end)),
+    (if .result then "  result: \(.result.branch // "none")\(if .result.pushed then ", pushed" else "" end) \(.result.files // [] | join(", "))\(if .result.note then " (\(.result.note))" else "" end)" else empty end)'
+}
+
+[ $# -gt 0 ] || usage
+c="$1"; shift
+case "$c" in
+  factories) exec "$kubectl" --context "$context" -n paw get factories ;;
+  run) [ $# -ge 1 ] || usage
+    f="$1"; shift
+    call factory_run "$(jq -n --arg f "$f" --arg p "$*" '{factory:$f, payload:(if $p == "" then null else $p end)}')" | jq -r . ;;
+  runs) call factory_list '{}' | jq -r --arg f "${1:-}" '.runs[] | select($f == "" or .factory == $f) | "\(.id[0:8])  \(.factory)  \(.state)  \(.started_at/1000|strflocaltime("%d %b %H:%M"))"' ;;
+  show) [ $# = 1 ] || usage; call factory_get "{\"run\":\"$(run_id "$1")\"}" | show ;;
+  watch) [ $# = 1 ] || usage; id="$(run_id "$1")"; was=""
+    while :; do
+      j="$(call factory_get "{\"run\":\"$id\"}")"; now="$(printf '%s' "$j" | show)"
+      [ "$now" = "$was" ] || printf '%s\n\n' "$now"
+      was="$now"
+      printf '%s' "$j" | jq -e '.state != "running" or any(.nodes[]; .question or .gate or .approval)' >/dev/null && break
+      sleep 2
+    done ;;
+  answer) [ $# -ge 3 ] || usage; id="$(run_id "$1")"; n="$2"; shift 2
+    call factory_answer "$(jq -n --arg r "$id" --arg n "$n" --arg t "$*" '{run:$r,node:$n,text:$t}')" >/dev/null ;;
+  approve) [ $# = 2 ] || usage
+    call factory_decide "$(jq -n --arg r "$(run_id "$1")" --arg n "$2" '{run:$r,node:$n,approve:true}')" >/dev/null ;;
+  reject) [ $# -ge 3 ] || usage; id="$(run_id "$1")"; n="$2"; shift 2
+    call factory_decide "$(jq -n --arg r "$id" --arg n "$n" --arg t "$*" '{run:$r,node:$n,approve:false,text:$t}')" >/dev/null ;;
+  allow|deny) [ $# = 2 ] || usage
+    d=once; [ "$c" = allow ] || d=deny
+    call paw_agent_approve "$(call factory_get "{\"run\":\"$(run_id "$1")\"}" | jq -e --arg n "$2" --arg d "$d" '.nodes[] | select(.id == $n) | .approval | {id, request, decision:$d}')" >/dev/null ;;
+  retry|skip) [ $# = 2 ] || usage; call "factory_$c" "$(jq -n --arg r "$(run_id "$1")" --arg n "$2" '{run:$r,node:$n}')" >/dev/null ;;
+  stop) [ $# = 1 ] || usage; call factory_stop "{\"run\":\"$(run_id "$1")\"}" >/dev/null ;;
+  log) [ $# = 2 ] || usage
+    call factory_conversation "$(jq -n --arg r "$(run_id "$1")" --arg n "$2" '{run:$r,node:$n}')" | jq -r '.[][] | fromjson | .message.content[]? |
+      if .type == "text" then "• " + .text elif .type == "tool_use" then "→ \(.name) \(.input|tojson|.[0:300])" elif .type == "tool_result" then "  " + ((.content|if type=="string" then . else tojson end)|.[0:300]) else empty end' ;;
+  result) [ $# -ge 1 ] || usage; id="$(run_id "$1")"; to="${2:-paw-$(printf '%.8s' "$id").bundle}"
+    "$kubectl" --context "$context" get --raw "$base/runs/$id/bundle" > "$to"
+    echo "$to: in your project, git fetch $to 'refs/heads/paw/*:refs/heads/paw/*'" ;;
+  *) usage ;;
+esac

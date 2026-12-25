@@ -1,0 +1,4 @@
+# What the operator may do in the atespace `paw`: make, wake, put to sleep and delete sandboxes.
+bindings:
+- role: editor
+  members: ["user:system:serviceaccount:paw-system:paw-operator"]

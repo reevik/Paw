@@ -1,0 +1,6 @@
+[package]
+name = "keyring"
+version = "3.0.0"
+edition = "2021"
+publish = false
+description = "A node's sandbox has no keyring and no keys: the egress gateway puts them in"

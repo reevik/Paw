@@ -1,0 +1,1 @@
+../../../paw/src-tauri/src/registry.rs

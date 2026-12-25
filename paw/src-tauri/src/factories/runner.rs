@@ -1244,7 +1244,7 @@ fn pump_in(r: &mut Run, limit: usize, busy: &mut usize, editing: &mut HashSet<Pa
             });
             continue;
         }
-        if *busy >= limit || (def.edits && editing.contains(&folder)) {
+        if *busy >= limit || (def.edits && !crate::paw_agent::OWN_FOLDERS && editing.contains(&folder)) {
             continue;
         }
         let model = [def.model.trim(), r.def.model.trim(), default_model].into_iter().find(|m| !m.is_empty()).unwrap_or("").to_string();

@@ -1,0 +1,38 @@
+[package]
+name = "paw-node"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "One factory node in its own sandbox: Paw Agent behind a small HTTP API"
+
+[features]
+# Paw's own: the CLI process agents, not here.
+cli-agents = []
+
+[dependencies]
+tauri = { path = "../shims/tauri" }
+tauri-plugin-dialog = { path = "../shims/tauri-plugin-dialog" }
+keyring = { path = "../shims/keyring" }
+trash = { path = "../shims/trash" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+# Paw's own (keep in step with ../paw/src-tauri/Cargo.toml).
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+libc = "0.2"
+base64 = "0.22"
+rig-core = { version = "0.46.0", features = ["reqwest"] }
+rig-agent = "0.46.0"
+rig-tools = "0.46.0"
+rig-reqwest = "0.46.0"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "time", "net", "io-util", "process"] }
+futures = "0.3"
+async-trait = "0.1"
+rmcp = { version = "3.10", features = ["client", "auth", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest"] }
+toml_edit = "0.22"
+http = "1"
+ring = "0.17"
+serde_yaml = "0.9"
+regex = "1"
+rig-rmcp = "0.46.0"
+landlock = "0.4"

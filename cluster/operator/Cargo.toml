@@ -1,0 +1,20 @@
+[package]
+name = "paw-operator"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Runs Paw factories on Kubernetes: the graph here, each node in a Substrate sandbox of its own"
+
+[dependencies]
+tauri = { path = "../shims/tauri" }
+trash = { path = "../shims/trash" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
+libc = "0.2"
+regex = "1"
+ring = "0.17"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "time", "net", "io-util", "process"] }
+landlock = "0.4"

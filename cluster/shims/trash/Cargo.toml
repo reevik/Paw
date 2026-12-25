@@ -1,0 +1,6 @@
+[package]
+name = "trash"
+version = "5.0.0"
+edition = "2021"
+publish = false
+description = "A server has no Trash: the factory's file is written from the cluster's Factory resource"

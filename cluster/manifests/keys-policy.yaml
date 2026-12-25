@@ -1,0 +1,8 @@
+# Which Kubernetes Secrets the gateway may put into the sandboxes' requests:
+# those in the namespace paw-keys, for the atespace paw.
+data:
+  namespace-policy.yaml: |
+    policies:
+    - atespace: paw
+      allowedNamespaces:
+      - paw-keys

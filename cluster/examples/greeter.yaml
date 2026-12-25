@@ -1,0 +1,36 @@
+# Three nodes, three sandboxes: one plans (and asks you something), one writes
+# the code, one checks it and sends it back until it works.
+apiVersion: paw.dev/v1alpha1
+kind: Factory
+metadata:
+  name: greeter
+  namespace: paw
+spec:
+  factory:
+    name: Greeter
+    description: Writes a small greeting program and tests it.
+    model: ollama/gemma4
+    nodes:
+    - id: plan
+      title: Plan
+      edits: false
+      prompt: |
+        A small Python program greet.py is going to be written. It prints one greeting line.
+        First call ask_user to ask the user which name it should greet. Wait for the answer.
+        Then answer with one sentence that says exactly what greet.py must print, including that name.
+    - id: code
+      title: Write the code
+      needs: [plan]
+      prompt: |
+        Write the file greet.py in the current folder, as the plan says. It takes no arguments and
+        prints the greeting. Use the write tool, then run it once with: python3 greet.py
+    - id: check
+      title: Check it
+      needs: [code]
+      prompt: |
+        Run python3 greet.py and write what it printed to the file CHECKED.txt.
+        If the output is what the plan asked for, end your answer with the word PASS. Otherwise say what's wrong and end with FAIL.
+      loop:
+        back_to: code
+        until: { matches: "PASS" }
+        max: 3

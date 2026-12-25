@@ -1,0 +1,59 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: factories.paw.dev
+spec:
+  group: paw.dev
+  scope: Namespaced
+  names: { kind: Factory, plural: factories, singular: factory }
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources: { status: {} }
+    additionalPrinterColumns:
+    - { name: Ready, type: boolean, jsonPath: .status.ready }
+    - { name: Running, type: integer, jsonPath: .status.running }
+    - { name: Waiting for you, type: integer, jsonPath: .status.waitingForYou }
+    - { name: Last run, type: string, jsonPath: .status.lastRun.state }
+    - { name: Message, type: string, jsonPath: .status.message, priority: 1 }
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [factory]
+            properties:
+              factory:
+                description: The factory as Paw writes it (~/.paw/factories/<id>.yaml), as YAML or as text.
+                x-kubernetes-preserve-unknown-fields: true
+              project:
+                type: object
+                description: The project the nodes work on. Without one, each run starts with an empty project.
+                required: [git]
+                properties:
+                  git: { type: string, description: A Git address the operator can read. }
+                  branch: { type: string, description: "Default: the repository's own." }
+                  push: { type: boolean, description: Push a finished run's result as paw/<run>. }
+              egress:
+                type: array
+                description: Hosts the nodes may reach over HTTPS, besides their model's.
+                items: { type: string }
+              sandbox:
+                type: object
+                description: Every node's sandbox.
+                properties: &size
+                  image: { type: string, description: "An image built from the node image, with its digest." }
+                  cpu: { type: integer, description: "CPUs, in thousandths." }
+                  memory: { type: integer, description: Memory in MiB. }
+              nodes:
+                type: object
+                description: Single nodes' sandboxes, by node id.
+                additionalProperties:
+                  type: object
+                  properties: *size
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true

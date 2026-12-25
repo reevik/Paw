@@ -203,6 +203,9 @@ pub struct QuestionRequest {
 
 /// The tool a factory node asks the user with.
 pub const ASK_TOOL: &str = "ask_user";
+/// Does each node have a copy of the project of its own? Not here: they share the
+/// folder, so those that change files take turns (on a cluster, `cluster/`, they do).
+pub const OWN_FOLDERS: bool = false;
 /// Paw Agent's factory tools (tabs, not factory nodes): start a run, see how
 /// runs are doing, pass the user's answer or decision on to a node.
 pub const RUN_FACTORY: &str = "run_factory";

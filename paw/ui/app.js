@@ -6404,6 +6404,7 @@ function focusPane(P, focusInput = true) {
   focusedPane = activePane = P;
   activeId = P.sid;
   for (const p of panes.values()) p.root.classList.toggle("focused", p === P);
+  placePages(); // a plugin's page dims with its pane
   const S = curS();
   if (S) S.unread = 0;
   if (focusInput) {

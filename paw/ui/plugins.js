@@ -482,6 +482,38 @@ function startPagePlugin(m, installed = {}) {
 /** Where a message for one view goes: its frame (a page), else the plugin's worker. */
 const portOf = (entry, vid) => pluginHost.open.get(vid)?.port ?? entry?.worker;
 
+// A frame taken out of the window, or moved in it, loads its page again and
+// loses what was in it. So the frames stay in a layer of their own over the
+// panes, each at its tab's place (the element pageViewElement returns), and
+// out of sight while the tab is.
+let pageTimer = 0;
+function pageLayer() {
+  let l = document.querySelector(".page-layer");
+  if (!l) $("panes").after(l = div("page-layer"));
+  return l;
+}
+
+/** Put every page where its tab is now. */
+function placePages() {
+  const pages = [...pluginHost.open.values()].filter((o) => o.page);
+  let shown = false;
+  const at = pages.length ? pageLayer().getBoundingClientRect() : null;
+  for (const o of pages) {
+    const r = o.el.isConnected ? o.el.getBoundingClientRect() : null;
+    const on = !!r && r.width > 0 && r.height > 0;
+    shown ||= on;
+    const pane = on ? o.el.closest(".pane") : null;
+    const css = on ? `left:${r.left - at.left}px;top:${r.top - at.top}px;width:${r.width}px;height:${r.height}px` : null;
+    // Out of sight it keeps its size: its page needn't lay itself out again.
+    o.frame.classList.toggle("on", on);
+    o.frame.classList.toggle("dimmed", !!pane && !pane.classList.contains("focused") && !!pane.closest(".panes.multi"));
+    if (css && o.css !== css) o.frame.style.cssText = o.css = css;
+  }
+  // Its place can also change with nothing here hearing of it (a bar beside it).
+  if (shown && !pageTimer) pageTimer = setInterval(placePages, 300);
+  else if (!shown && pageTimer) { clearInterval(pageTimer); pageTimer = 0; }
+}
+
 /** A page plugin tab's frame: made once, handed the tab when its page is ready. */
 function pageViewElement(S, key, v, entry) {
   const el = div("tk-viewhost pt-page");
@@ -491,17 +523,21 @@ function pageViewElement(S, key, v, entry) {
   frame.setAttribute("allow", "");
   frame.title = pluginTabName(S);
   frame.src = `pawplugin://${v.id}/?lang=${encodeURIComponent(I18N.lang)}`;
-  el.appendChild(frame);
   const vid = pluginHost.seq++;
   S.view = { key, el, vid, pid: v.id };
   const port = { postMessage: (msg, transfer) => frame.contentWindow?.postMessage(msg, "*", transfer ?? []) };
   const o = { S, key, el, pid: v.id, frame, port, page: true, checked: false, name: v.name };
   pluginHost.open.set(vid, o);
+  pageLayer().appendChild(frame);
   setTimeout(() => {
     if (S.view?.vid !== vid) return;
+    placePages();
     const size = () => { const r = el.getBoundingClientRect(); return { width: Math.max(1, Math.round(r.width)), height: Math.max(1, Math.round(r.height)), dpr: devicePixelRatio || 1 }; };
     o.size = size;
-    o.ro = new ResizeObserver(() => o.checked && port.postMessage({ type: "view-event", vid, event: "resize", data: size() }));
+    o.ro = new ResizeObserver(() => {
+      placePages();
+      if (o.checked && el.isConnected) port.postMessage({ type: "view-event", vid, event: "resize", data: size() });
+    });
     o.ro.observe(el);
     o.io = new IntersectionObserver((es) => o.checked && port.postMessage({ type: "view-event", vid, event: "visible", data: es.some((e) => e.isIntersecting) }));
     o.io.observe(el);
@@ -529,9 +565,11 @@ async function pageMessage(vid, o, m) {
   const entry = pluginHost.plugins.get(o.pid);
   if (!entry || !entry.worker) return;
   if (m.type === "page-hello") {
-    // Only the first, from Paw's own first script in the page (the page's own scripts come after it).
-    if (o.checked || o.helloSeen) return;
+    // From Paw's own first script in the page (the page's own scripts come
+    // after it). Another one: the page loaded again, and gets its tab again.
+    if (o.helloSeen && !o.checked) return;
     o.helloSeen = true;
+    o.checked = o.opened = false;
     const b = m.bridge ?? {};
     const bad = !Array.isArray(b.seen) || b.seen.some((k) => TAURI_GLOBALS.includes(k)) || b.window_readable || b.top_readable || b.origin !== "null";
     if (bad) return pagesUnsafe(o, b);
@@ -1211,6 +1249,7 @@ function closeBoardView(S) {
   const entry = pluginHost.plugins.get(v.pid);
   (o?.port ?? entry?.worker)?.postMessage({ type: "view-event", vid: v.vid, event: "close", data: null });
   v.el.remove();
+  o?.frame?.remove();
 }
 
 /** A task changed: its open view and the plugins following tasks hear it. */
@@ -1650,7 +1689,7 @@ function renderPluginTab(S, host) {
   S.view?.el.remove();
   host.innerHTML = `<div class="tk-head pt-head"></div><div class="pt-body"></div>`;
   const body = host.querySelector(".pt-body");
-  if (el) body.appendChild(el);
+  if (el) { body.appendChild(el); placePages(); }
   else {
     const starting = pluginHost.loading || (pluginTabPlugin(S)?.worker && !pluginTabPlugin(S).error);
     body.innerHTML = `<div class="tk-empty">${starting
@@ -1718,7 +1757,7 @@ function pluginTabDragOver(S, pos) {
 
 /** A drop's position (see dropXY in app.js) on the tab's canvas. */
 function pluginDropPoint(S, pos) {
-  const c = S.view?.el?.querySelector("canvas, iframe"), at = dropXY(pos);
+  const c = pluginHost.open.get(S.view?.vid)?.frame ?? S.view?.el?.querySelector("canvas"), at = dropXY(pos);
   if (!c || !at) return {};
   const r = c.getBoundingClientRect();
   return { x: at.x - r.left, y: at.y - r.top };

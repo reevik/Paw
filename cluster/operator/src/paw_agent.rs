@@ -6,8 +6,8 @@
 
 pub mod sandbox;
 
-use crate::substrate::{self, Failure};
-use crate::{config, project};
+use crate::substrate::{self, Failure, Make};
+use crate::{config, factories, project};
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -31,6 +31,8 @@ const KEPT: Duration = Duration::from_secs(3600);
 const NEW_STARTS: u32 = 2;
 const SHORT: Duration = Duration::from_secs(60);
 const LONG: Duration = Duration::from_secs(280);
+/// How long a node's setup may take (its own timeout counts too).
+const SETUP: Duration = Duration::from_secs(1800);
 
 /// What the runner starts an agent with (Paw's `StartOpts`).
 #[derive(Serialize, Debug, Clone)]
@@ -68,9 +70,12 @@ pub struct StartReply {
 
 /// One node's sandbox in one run.
 pub struct Sandbox {
-    /// Its name in Substrate; another one after a crash.
+    /// Its name in Substrate; another one after a crash, none before it's made.
     actor: Mutex<String>,
     make: Make,
+    /// Run in the project before the agent starts, once in each sandbox.
+    setup: String,
+    ready: AtomicBool,
     factory: String,
     run: String,
     node: String,
@@ -86,26 +91,17 @@ pub struct Sandbox {
     ended: Mutex<Option<Instant>>,
 }
 
-/// What a sandbox is made with.
-struct Make {
-    image: String,
-    cpu: u32,
-    memory: u32,
-    provider: String,
-    hosts: Vec<String>,
-}
-
 impl Sandbox {
     fn actor(&self) -> String {
         self.actor.lock().unwrap().clone()
     }
 
     /// Make it in Substrate, under a new name.
-    async fn make(&self) -> Result<(), String> {
+    async fn make(&self, note: impl Fn(&str)) -> Result<(), String> {
         let actor = actor_name(&self.run, &self.node);
         log(self, &format!("a new sandbox, {actor}"));
-        let m = &self.make;
-        substrate::create(&actor, &m.image, m.cpu, m.memory, &m.provider, &m.hosts).await?;
+        substrate::create(&actor, &self.make, note).await?;
+        self.ready.store(false, Ordering::SeqCst);
         *self.actor.lock().unwrap() = actor;
         *self.state.lock().unwrap() = "new";
         Ok(())
@@ -157,8 +153,26 @@ fn actor_name(run: &str, node: &str) -> String {
     format!("n-{}-{}-{}", n.trim_matches('-'), &run[..8.min(run.len())], b.iter().map(|x| format!("{x:02x}")).collect::<String>())
 }
 
+/// A node's sandbox as its factory and the cluster want it, and what's run in
+/// it before the agent starts.
+fn make_of(factory: &str, def: &factories::Factory, node: &factories::Node, provider: String, offline: bool) -> (Make, String) {
+    let spec = config::spec(factory);
+    let (image, cpu, memory) = spec.sandbox_of(&node.id, config::get());
+    let h = def.harness_for(node);
+    // `network: false` in the factory: only its model.
+    let (hosts, secrets) = if offline { (vec![], vec![]) } else { ([spec.egress, h.egress.unwrap_or_default()].concat(), h.secrets.unwrap_or_default()) };
+    (Make { image, cpu, memory, provider, hosts, packages: h.packages.unwrap_or_default(), secrets }, h.setup.unwrap_or_default())
+}
+
+/// The snapshots with packages that the factories' nodes start from.
+fn wanted_packages() -> Vec<String> {
+    let all = factories::runner::factories_dir().map(|d| factories::load_all(&d)).unwrap_or_default();
+    let defs = all.iter().filter_map(|f| Some((&f.id, f.factory.as_ref()?)));
+    defs.flat_map(|(id, def)| def.nodes.iter().filter_map(|n| substrate::tag_name(&make_of(id, def, n, String::new(), true).0)).collect::<Vec<_>>()).collect()
+}
+
 /// Give a node its sandbox: a new one, or the one it had in an earlier round
-/// of this run.
+/// of this run. A new one is made when its turn starts (`send`).
 pub async fn paw_agent_start(
     app: AppHandle,
     _procs: tauri::State<'_, crate::agents::AgentManager>,
@@ -177,14 +191,15 @@ pub async fn paw_agent_start(
     let sandbox = match had {
         Some(s) => s,
         None => {
-            let spec = config::spec(&factory);
-            let (image, cpu, memory) = spec.sandbox_of(&node, config::get());
-            // `network: false` in the factory: only its model.
+            let r = factories::runner::global().and_then(|r| r.get(&run)).ok_or("The run is gone.")?;
+            let me = r.def.nodes.iter().find(|n| n.id == node).ok_or("The node is gone.")?;
             let offline = opts.sandbox.as_ref().is_some_and(|p| p.network == "off");
-            let hosts = if offline { vec![] } else { spec.egress.clone() };
+            let (make, setup) = make_of(&factory, &r.def, me, provider, offline);
             let s = Arc::new(Sandbox {
                 actor: Mutex::default(),
-                make: Make { image, cpu, memory, provider, hosts },
+                make,
+                setup,
+                ready: AtomicBool::new(false),
                 factory,
                 run,
                 node,
@@ -195,7 +210,6 @@ pub async fn paw_agent_start(
                 turn: Default::default(),
                 ended: Mutex::default(),
             });
-            s.make().await?;
             paw.sandboxes.lock().unwrap().insert(key, s.clone());
             s
         }
@@ -221,18 +235,28 @@ impl PawAgents {
         let app = self.app.lock().unwrap().clone().ok_or("The operator is starting.")?;
         Ok(async move {
             let s = &a.sandbox;
+            let note = |text: &str| {
+                let _ = app.emit("agent:output", json!({ "id": a.id, "seq": 0, "stream": "system", "text": text }));
+            };
             let mut starts = 0;
-            let mut end = work(&app, &a, &prompt).await;
+            let mut end = Ok(());
+            if s.actor().is_empty() {
+                let _turn = s.turn.lock().await;
+                end = s.make(note).await;
+            }
+            if end.is_ok() {
+                end = work(&app, &a, &prompt).await;
+            }
             // What it had done since it started is lost with a crashed sandbox:
             // from the beginning, on the same inputs.
             while end.is_err() && *s.state.lock().unwrap() == "crashed" && starts < NEW_STARTS && !a.stopped.load(Ordering::SeqCst) {
                 starts += 1;
-                let _ = app.emit("agent:output", json!({ "id": a.id, "seq": 0, "stream": "system", "text": "Its sandbox crashed. It starts over in a new one." }));
+                note("Its sandbox crashed. It starts over in a new one.");
                 a.say.lock().unwrap().clear();
                 end = {
                     let _turn = s.turn.lock().await;
                     let _ = substrate::delete(&s.actor()).await;
-                    s.make().await
+                    s.make(note).await
                 };
                 if end.is_ok() {
                     end = work(&app, &a, &prompt).await;
@@ -322,6 +346,10 @@ impl PawAgents {
                 }
             }
         }
+        // Packages nobody starts from: not while a run may go on in its older version.
+        if self.sandboxes.lock().unwrap().values().all(|s| *s.state.lock().unwrap() == "gone") {
+            substrate::sweep_packages(&wanted_packages()).await;
+        }
         // Ones from before the operator started: no run knows them any more.
         let known: Vec<String> = self.sandboxes.lock().unwrap().values().map(|s| s.actor()).collect();
         for (name, _) in substrate::list().await.unwrap_or_default() {
@@ -367,6 +395,10 @@ async fn sleep(s: &Sandbox) -> bool {
 /// Delete a sandbox (its `turn` is held).
 async fn gone(s: &Sandbox) -> bool {
     if *s.state.lock().unwrap() == "gone" {
+        return true;
+    }
+    if s.actor().is_empty() {
+        *s.state.lock().unwrap() = "gone"; // it was never made
         return true;
     }
     match substrate::delete(&s.actor()).await {
@@ -445,6 +477,20 @@ async fn work(app: &AppHandle, a: &Agent, prompt: &str) -> Result<(), String> {
             if !me.edits {
                 return Err(format!("The nodes before it changed the same lines ({}), and this node only reads. Put a node that may edit before it, to merge them.", conflicts.join(", ")));
             }
+        }
+        // Its sign-ins' variables, and once in each sandbox what the factory sets up.
+        if !s.ready.load(Ordering::SeqCst) {
+            if !s.setup.trim().is_empty() {
+                log(s, "sets up the project");
+                let _ = app.emit("agent:output", json!({ "id": a.id, "seq": 0, "stream": "system", "text": format!("Setting up: {}", s.setup.trim()) }));
+            }
+            let body = json!({ "dir": cwd, "env": config::sign_in_env(config::get(), &s.make.secrets), "run": s.setup });
+            let r = substrate::job(&s.actor(), "/setup", body.to_string().into_bytes(), SETUP, || a.stopped.load(Ordering::SeqCst)).await;
+            if a.stopped.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            r.map_err(|e| format!("Its setup failed: {e}"))?;
+            s.ready.store(true, Ordering::SeqCst);
         }
         // The run's shared files.
         let tar = crate::tar_of(&shared).await?;

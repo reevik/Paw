@@ -434,6 +434,8 @@ function deployNotes(p) {
     out.push(m.why === "key" ? tx("⚠ The cluster has no key for {provider}: nodes with its models fail until the Secret {secret} is there.", { provider: m.provider, secret: m.secret })
       : tx("⚠ The cluster isn't set up for {provider}: nodes with its models fail.", { provider: m.provider }));
   }
+  for (const s of p.missing_secrets ?? []) out.push(tx("⚠ The cluster doesn't have the secret {name} yet: requests that need it fail until the Secret {secret} is there.", s));
+  if (p.secrets?.length) out.push(tx("Its nodes may use the cluster's secrets: {names}.", { names: p.secrets.join(", ") }));
   if (p.starts) out.push(tx("⚠ It starts runs by itself, from now on in the cluster too. Pause its trigger here if it should only run there."));
   out.push(p.project ? tx("Its nodes work on {git}.", { git: p.project }) : tx("Each run starts with an empty folder, not with a folder of this Mac."));
   if (p.own) out.push(tx("Your own skills and MCP servers aren't in the cluster: nodes go without them."));
@@ -678,6 +680,11 @@ sandbox:           # optional: its nodes' sandbox (without it, Settings › Sand
   write: ["~/.cargo"]       # folders it may also change, besides the one it works in
   run: [git, gh, npm]       # only these programs may run (and their helpers)
   network: [git, gh]        # only these may use the network (true / false for all)
+harness:           # optional: what its nodes' sandboxes have on a Kubernetes cluster (Deploy to cluster); on this computer nodes use what's installed, so it does nothing here
+  packages: [github-cli, nodejs, npm]   # Alpine packages (pkgs.alpinelinux.org); bash, git, curl, jq, python3 and ripgrep are always there
+  setup: npm ci             # a command run in the project before the agent starts, once per sandbox
+  egress: [registry.npmjs.org, "*.example.com"]   # hosts it may reach over HTTPS (without this only its model); setup needs them too
+  secrets: [github]         # sign-ins the cluster's administrator set up, by name; added to its requests on the way out, the agent never sees them. Never write a secret itself here
 parallel: 1        # optional: how many runs triggers and repeat may have going at once (default 1); Run a task (the view's button) always starts one. Each run has its own execution id (a UUID) and can work in its own project folder
 repeat: true       # optional: start the next run when one finishes (or { after: 10s, on_failure: continue }); a failed run stops the loop unless on_failure: continue
 nodes:             # required; ids use letters, digits, - and _
@@ -692,6 +699,7 @@ nodes:             # required; ids use letters, digits, - and _
     edits: false               # only reads (default true); nodes that change files run one at a time
     approval: auto
     sandbox: { network: false }  # this node's own sandbox, over the factory's (same keys; { enabled: false } turns it off for this node)
+    harness: { packages: [python3, py3-pip] }   # this node's own, over the factory's key by key (secrets: [] = none for this node)
     skills: [name]             # only these skills (default all)
     tools: [read, search, list]  # only these built-in tools: read, edit, write, search, list, shell
     mcp: [server]              # only these MCP servers (default all that are on)
@@ -1976,6 +1984,7 @@ function factorySideHtml(S, plan, f) {
       const p = nodePolicy(def, node);
       parts.push(`<label class="tk-lbl">${tx("Its own sandbox")}</label><div>${p.enabled ? esc(sandboxSummary(p)) : tx("No sandbox")}</div>`);
     }
+    parts.push(harnessHtml(S, def, node));
     if (node.timeout) parts.push(`<div class="tk-dim">${tx("Gives up after {timeout}", { timeout: esc(node.timeout) })}</div>`);
   }
   // The run's side of it.
@@ -2033,7 +2042,19 @@ function clusterSandboxHtml(run, node) {
   const s = clusterDetails(run).sandboxes?.[node.id];
   const state = { working: tx("working"), asleep: tx("asleep"), gone: tx("deleted, its work is done"), crashed: tx("crashed"), new: tx("starting") }[s?.state];
   return `<label class="tk-lbl">${tx("Its own sandbox")}</label><div>${tx("A sandbox of its own in the cluster, new for each run. It sleeps while the node waits for you.")}</div>`
-    + (s ? `<div class="tk-dim"><code>${esc(s.actor)}</code>${state ? ` · ${esc(state)}` : ""}</div>` : "");
+    + (s?.actor ? `<div class="tk-dim"><code>${esc(s.actor)}</code>${state ? ` · ${esc(state)}` : ""}</div>` : "");
+}
+
+/** What a node's sandbox on a cluster has: its harness over the factory's. */
+function harnessHtml(S, def, node) {
+  const h = { ...def.harness, ...node.harness };
+  const list = (label, items) => (items?.length ? `<div class="tk-dim">${label}</div><div>${chips(items)}</div>` : "");
+  const what = list(tx("Packages"), h.packages)
+    + (h.setup?.trim() ? `<div class="tk-dim">${tx("Before the agent starts")}</div><div class="tk-pre">${esc(h.setup.trim())}</div>` : "")
+    + list(tx("Hosts it may reach"), h.egress)
+    + list(tx("Secrets"), h.secrets);
+  if (!what) return "";
+  return `<label class="tk-lbl">${tx("Harness")}</label>${inCluster(S.factory.id) ? "" : `<div class="tk-dim">${tx("For a cluster. Here the node uses what's installed on this computer.")}</div>`}${what}`;
 }
 
 /** A draft you're typing for a node (an answer, an edit), kept across redraws. */

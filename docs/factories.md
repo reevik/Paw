@@ -109,6 +109,7 @@ A wait node with one of these resumes the run when that happens. Only what happe
 | `edits` | `false`: the node only reads (Paw Agent's read-only level). |
 | `approval` | `ask`, `edits`, `auto`, `plan` or `full`. Overrides the factory's level. |
 | `sandbox` | This node's own sandbox, over the factory's. See [Sandbox](#sandbox). |
+| `harness` | What this node's sandbox has on a cluster, over the factory's. See [Harness](#harness). |
 | `skills` | Only these skills, by name. |
 | `tools` | Only these built-in tools: `read`, `edit`, `write`, `search`, `list`, `shell`. `[]` gives none. |
 | `mcp` | Only these MCP servers, by name. |
@@ -143,6 +144,29 @@ When the answer doesn't meet `until`, `back_to`, the looping node and every node
 ### Sandbox
 
 A `sandbox:` section gives the factory's nodes their own [sandbox](sandbox.md): `write` (folders it may also change), `run` (only these programs) and `network` (`true`, `false`, or the programs that may use it). Without it, Settings › Sandbox decides. A node can have a `sandbox:` of its own with the same keys: what it says goes over the factory's, for that node only (`sandbox: { network: false }`, or `sandbox: { enabled: false }` for none). A project's `.paw/sandbox.yaml` can make it stricter.
+
+### Harness
+
+On this computer a node uses what's installed. On a [Kubernetes cluster](../cluster/README.md) its sandbox starts almost empty, and `harness:` says what it needs, for all nodes or for one:
+
+```yaml
+harness:
+  packages: [github-cli, nodejs, npm]   # Alpine packages
+  setup: npm ci                         # run in the project before the agent starts
+  egress: [registry.npmjs.org]          # hosts it may reach over HTTPS
+  secrets: [github]                     # sign-ins, by the name the cluster knows them by
+nodes:
+  - id: review
+    harness: { setup: "", secrets: [] } # this node: no setup, no sign-ins
+```
+
+- **`packages`** come from [Alpine Linux](https://pkgs.alpinelinux.org/packages). `bash`, `git`, `curl`, `jq`, `python3` and `ripgrep` are always there. The cluster installs a list once and starts every later sandbox from that state.
+- **`setup`** runs once in each new sandbox, with `bash`, after the project is there. When it fails, the node fails and shows its output. What it leaves in the project counts as the node's work, unless `.gitignore` covers it.
+- **`egress`** opens hosts: a name (`api.example.com`) or everything one level under it (`*.example.com`). Without it a node reaches only its model. `setup` has the same hosts.
+- **`secrets`** are set up by whoever runs the cluster. The gateway adds them to the requests on their way out; the sandbox has only a placeholder, so an agent can use a sign-in but not read it. Never write a secret itself into the file.
+- **`agent`** is `paw`, the only one so far.
+
+A node's own `harness` goes over the factory's key by key; an empty list means none. `sandbox: { network: false }` leaves a node only its model, also with `egress` and `secrets`.
 
 ### Approvals
 

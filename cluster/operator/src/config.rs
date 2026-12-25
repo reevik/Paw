@@ -25,6 +25,16 @@ pub struct Config {
     pub max_agents: u32,
     #[serde(default)]
     pub sandbox: Size,
+    /// Sign-ins a factory's harness may name (`secrets: [github]`).
+    #[serde(default)]
+    pub secrets: BTreeMap<String, SignIn>,
+    /// Where the harness's packages come from.
+    #[serde(default = "alpine")]
+    pub package_hosts: Vec<String>,
+}
+
+fn alpine() -> Vec<String> {
+    vec!["dl-cdn.alpinelinux.org".into()]
 }
 
 fn ten() -> u32 {
@@ -41,6 +51,58 @@ pub struct Model {
     /// egress gateway reads it; neither the sandbox nor this program does.
     #[serde(default)]
     pub secret: String,
+}
+
+/// A sign-in for the nodes that ask for it: the gateway puts it into their
+/// requests. What the sandbox has instead is in `env`.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SignIn {
+    pub requests: Vec<SignedRequest>,
+    /// Variables for the sandbox, so programs send the header at all
+    /// (`GH_TOKEN`: a placeholder).
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SignedRequest {
+    pub hosts: Vec<String>,
+    #[serde(default = "authorization")]
+    pub header: String,
+    /// What comes before the secret in the header (`Bearer `).
+    #[serde(default)]
+    pub prefix: String,
+    /// The Kubernetes Secret, as `<namespace>/<name>/<key>`.
+    pub secret: String,
+    /// Git talks to these hosts too: it sends the header with every request.
+    #[serde(default)]
+    pub git: bool,
+}
+
+fn authorization() -> String {
+    "Authorization".into()
+}
+
+/// The variables a node's sandbox gets for its sign-ins.
+pub fn sign_in_env(c: &Config, names: &[String]) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    let mut git = 0;
+    for s in names.iter().filter_map(|n| c.secrets.get(n)) {
+        env.extend(s.env.clone());
+        for r in s.requests.iter().filter(|r| r.git) {
+            for h in &r.hosts {
+                env.insert(format!("GIT_CONFIG_KEY_{git}"), format!("http.https://{h}/.extraHeader"));
+                env.insert(format!("GIT_CONFIG_VALUE_{git}"), format!("{}: set-by-the-gateway", r.header));
+                git += 1;
+            }
+        }
+    }
+    if git > 0 {
+        env.insert("GIT_CONFIG_COUNT".into(), git.to_string());
+    }
+    env
 }
 
 /// How big a sandbox is.
@@ -135,4 +197,28 @@ pub fn save_spec(factory: &str, s: &ClusterSpec) -> Result<(), String> {
     let p = spec_path(factory).ok_or("no factories folder")?;
     std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::write(&p, serde_json::to_string_pretty(s).unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_gives_the_sandbox_placeholders_only() {
+        let c: Config = serde_json::from_str(
+            r#"{ "atespace": "paw", "node_image": "i", "workers": {}, "secrets": { "github": {
+                "env": { "GH_TOKEN": "set-by-the-gateway" },
+                "requests": [
+                    { "hosts": ["api.github.com"], "prefix": "Bearer ", "secret": "paw-keys/github/token" },
+                    { "hosts": ["github.com"], "prefix": "Basic ", "secret": "paw-keys/github/basic", "git": true } ] } } }"#,
+        )
+        .unwrap();
+        let env = sign_in_env(&c, &["github".into(), "nothing".into()]);
+        assert_eq!(env["GH_TOKEN"], "set-by-the-gateway");
+        assert_eq!(env["GIT_CONFIG_COUNT"], "1");
+        assert_eq!(env["GIT_CONFIG_KEY_0"], "http.https://github.com/.extraHeader");
+        assert_eq!(env["GIT_CONFIG_VALUE_0"], "Authorization: set-by-the-gateway");
+        assert!(sign_in_env(&c, &[]).is_empty());
+        assert_eq!(c.package_hosts, ["dl-cdn.alpinelinux.org"]);
+    }
 }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Follow and answer factories on the cluster, until Paw's own window can.
+# Follow and answer factories on the cluster from a terminal.
 # Goes through the Kubernetes API, so your kubectl access is what lets you in.
 set -eu
 home="${PAW_CLUSTER_HOME:-$HOME/.paw-cluster}"
@@ -22,6 +22,7 @@ paw-cluster retry|skip <run> <node>
 paw-cluster stop <run>
 paw-cluster log <run> <node>                 a node's conversation
 paw-cluster result <run> [file]              the run's branch, as a git bundle
+paw-cluster secret <name>                    store a token nodes may use (github, anthropic, …)
 A run can be given by the start of its id, or as "last".
 U
   exit 2
@@ -42,7 +43,7 @@ show() {
       "  \(.id): \(if .gate then "waits for your approval" elif .question then "asks you" elif .approval then "asks before a tool call" else .state end)"
       + (if .started_at then " (\(.started_at|t) – \(.ended_at|t))" else "" end)
       + (if (.round // 0) > 1 then ", round \(.round)" else "" end)
-      + (if $s[.id] then "  [\($s[.id].actor): \($s[.id].state)\(if $s[.id].slept > 0 then ", slept \($s[.id].slept)×" else "" end)]" else "" end),
+      + (if $s[.id] and $s[.id].actor != "" then "  [\($s[.id].actor): \($s[.id].state)\(if $s[.id].slept > 0 then ", slept \($s[.id].slept)×" else "" end)]" else "" end),
       (if .question then "      ? \(.question.question)", (.question.choices[]? | "        - \(.)") else empty end),
       (if .approval then "      ? \(.approval.label // .approval.tool)" else empty end),
       (if .error then "      ! \(.error)" else empty end),
@@ -85,5 +86,19 @@ case "$c" in
   result) [ $# -ge 1 ] || usage; id="$(run_id "$1")"; to="${2:-paw-$(printf '%.8s' "$id").bundle}"
     "$kubectl" --context "$context" get --raw "$base/runs/$id/bundle" > "$to"
     echo "$to: in your project, git fetch $to 'refs/heads/paw/*:refs/heads/paw/*'" ;;
+  secret) [ $# = 1 ] || usage; n="$1"
+    printf '%s' "$n" | grep -Eqx '[a-z0-9][a-z0-9-]*' || { echo "A secret's name has small letters, digits and -." >&2; exit 1; }
+    if [ -t 0 ]; then
+      printf 'The token for %s (not shown): ' "$n" >&2
+      trap 'stty echo' EXIT; trap 'exit 130' INT TERM
+      stty -echo; IFS= read -r t; stty echo; echo >&2
+    else IFS= read -r t || true; fi
+    [ -n "$t" ] || { echo "No token given." >&2; exit 1; }
+    # Never as an argument: other programs can see those.
+    s="$(printf '%s' "$t" | jq -Rs --arg n "$n" '{apiVersion:"v1", kind:"Secret", metadata:{name:$n, namespace:"paw-keys"}, data:(
+      if $n == "github" then {token:@base64, basic:("x-access-token:" + . | @base64 | @base64)}
+      elif $n == "anthropic" then {key:@base64} else {token:@base64} end)}')"
+    "$kubectl" --context "$context" -n paw-keys delete secret "$n" --ignore-not-found >/dev/null
+    printf '%s' "$s" | "$kubectl" --context "$context" create -f - ;;
   *) usage ;;
 esac

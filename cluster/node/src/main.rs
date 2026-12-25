@@ -6,6 +6,10 @@
 //! takes everything out; the sandbox itself opens no connection but the ones
 //! its egress policy allows (the model, and what the factory lists).
 //!
+//! What the factory's harness wants is done by `POST /packages` (once, in a
+//! sandbox whose snapshot the nodes then start from) and `POST /setup` (in the
+//! project, before the agent); `GET /job` tells when they're done.
+//!
 //! In order: `PUT /project` (the work of the nodes before, as a git bundle),
 //! `PUT /files` (the run's shared folder, a tar), `POST /start`, then
 //! `GET /events` until the agent's result, `POST /finish` (its commit, as a
@@ -78,6 +82,8 @@ struct Node {
     session: Mutex<Option<(u32, PathBuf)>>,
     /// Files with conflicts from the last `PUT /project`, for the agent to settle.
     conflicts: Mutex<Vec<String>>,
+    /// Packages or setup at work: `None` until it's over, then what went wrong.
+    job: tokio::sync::watch::Sender<Option<Option<String>>>,
 }
 
 type Shared = Arc<Node>;
@@ -109,7 +115,7 @@ async fn serve() -> Result<(), String> {
     app.manage(agents::AgentManager::default());
     app.manage(registry::Registry::default());
     app.manage(PawAgents::default());
-    let node = Arc::new(Node { app: app.clone(), log: Mutex::default(), more: tokio::sync::Notify::new(), session: Mutex::default(), conflicts: Mutex::default() });
+    let node = Arc::new(Node { app: app.clone(), log: Mutex::default(), more: tokio::sync::Notify::new(), session: Mutex::default(), conflicts: Mutex::default(), job: tokio::sync::watch::Sender::new(Some(None)) });
     for event in ["agent:output", "paw:approval", "paw:question"] {
         let n = node.clone();
         app.listen_any(event, move |e| n.record(event, serde_json::from_str(e.payload()).unwrap_or(Value::Null)));
@@ -118,6 +124,9 @@ async fn serve() -> Result<(), String> {
         .route("/healthz", get(|| async { "ok" }))
         .route("/project", put(put_project))
         .route("/files", put(put_files).get(get_files))
+        .route("/packages", post(packages))
+        .route("/setup", post(setup))
+        .route("/job", get(job_end))
         .route("/start", post(start))
         .route("/events", get(events_after))
         .route("/answer", post(answer))
@@ -274,6 +283,90 @@ async fn finish(State(node): State<Shared>, Json(f): Json<Finish>) -> Reply<Resp
 
 fn has_markers(p: &Path) -> bool {
     std::fs::read(p).is_ok_and(|b| String::from_utf8_lossy(&b).lines().any(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> ")))
+}
+
+// ---------- the harness ----------
+
+/// Run a command on its own; `GET /job` has its end. Its output goes to a
+/// file, so something it leaves running doesn't hold it up.
+fn job(node: &Shared, mut command: tokio::process::Command) -> Reply<StatusCode> {
+    if node.job.borrow().is_none() {
+        // The same request again (its answer got lost): that one goes on.
+        return Ok(StatusCode::ACCEPTED);
+    }
+    let path = std::env::temp_dir().join("paw-job.log");
+    let log = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let also = log.try_clone().map_err(|e| e.to_string())?;
+    let mut child = command.stdin(Stdio::null()).stdout(log).stderr(also).spawn().map_err(|e| e.to_string())?;
+    node.job.send_replace(None);
+    let node = node.clone();
+    tokio::spawn(async move {
+        let end = child.wait().await;
+        let said = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).trim().to_string()).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        node.job.send_replace(Some(match end {
+            Ok(s) if s.success() => None,
+            Ok(s) => Some(format!("{s}\n{}", tail(&said, 3000)).trim().to_string()),
+            Err(e) => Some(e.to_string()),
+        }));
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// The end of a long text, from the start of a line where there is one.
+fn tail(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let from = (s.len() - max..s.len()).find(|i| s.is_char_boundary(*i)).unwrap_or(s.len());
+    let t = &s[from..];
+    t.split_once('\n').map_or(t, |(_, rest)| rest)
+}
+
+#[derive(Deserialize)]
+struct Packages {
+    packages: Vec<String>,
+}
+
+async fn packages(State(node): State<Shared>, Json(p): Json<Packages>) -> Reply<StatusCode> {
+    let mut c = tokio::process::Command::new("apk");
+    c.args(["add", "--no-cache", "--no-progress", "--"]).args(p.packages);
+    job(&node, c)
+}
+
+#[derive(Deserialize)]
+struct Setup {
+    dir: PathBuf,
+    /// Variables for it, the agent and what the agent runs.
+    env: std::collections::BTreeMap<String, String>,
+    run: String,
+}
+
+async fn setup(State(node): State<Shared>, Json(s): Json<Setup>) -> Reply<StatusCode> {
+    for (k, v) in &s.env {
+        std::env::set_var(k, v); // nothing else runs here yet
+    }
+    if s.run.trim().is_empty() {
+        return Ok(StatusCode::ACCEPTED);
+    }
+    let mut c = tokio::process::Command::new("bash");
+    c.args(["-eo", "pipefail", "-c", &s.run]).current_dir(&s.dir);
+    job(&node, c)
+}
+
+#[derive(Deserialize)]
+struct Wait {
+    #[serde(default)]
+    wait: u64,
+}
+
+async fn job_end(State(node): State<Shared>, Query(q): Query<Wait>) -> Json<Value> {
+    let mut job = node.job.subscribe();
+    let end = tokio::time::timeout(Duration::from_secs(q.wait.min(30)), job.wait_for(Option::is_some)).await;
+    Json(match end {
+        Ok(Ok(e)) => json!({ "done": true, "error": *e }),
+        _ => json!({ "done": false }),
+    })
 }
 
 // ---------- the run's shared files ----------

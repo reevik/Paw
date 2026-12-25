@@ -13,8 +13,8 @@ apiVersion: v1
 kind: Namespace
 metadata: { name: paw-workers }
 ---
-# The models' API keys. Only the egress gateway reads them, for requests to the
-# model; neither a sandbox nor the operator does.
+# The models' API keys and the sign-ins factories may name. Only the egress
+# gateway reads them, for requests to those hosts; neither a sandbox nor the operator does.
 apiVersion: v1
 kind: Namespace
 metadata: { name: paw-keys }
@@ -65,7 +65,16 @@ data:
       },
       "default_model": "ollama/gemma4",
       "max_agents": 6,
-      "sandbox": { "cpu": 1000, "memory": 512 }
+      "sandbox": { "cpu": 1000, "memory": 512 },
+      "secrets": {
+        "github": {
+          "env": { "GH_TOKEN": "set-by-the-gateway" },
+          "requests": [
+            { "hosts": ["api.github.com", "uploads.github.com"], "prefix": "Bearer ", "secret": "paw-keys/github/token" },
+            { "hosts": ["github.com"], "prefix": "Basic ", "secret": "paw-keys/github/basic", "git": true }
+          ]
+        }
+      }
     }
 ---
 apiVersion: v1

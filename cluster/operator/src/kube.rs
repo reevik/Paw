@@ -120,6 +120,11 @@ fn take_over(dir: &std::path::Path, name: &str, spec: &Value) -> Result<(), Stri
         return Err(format!("spec.nodes names “{n}”, which the factory doesn't have."));
     }
     factories::check_for_cluster(&def)?;
+    for n in &def.nodes {
+        if let Some(s) = def.harness_for(n).secrets.iter().flatten().find(|s| !config::get().secrets.contains_key(*s)) {
+            return Err(format!("“{}” uses the secret “{s}”, which isn't set up on this cluster (ConfigMap paw-config, secrets).", n.id));
+        }
+    }
     // Where the project is in every sandbox; here it stays empty.
     def.folder = format!("/work/{name}");
     std::fs::create_dir_all(&def.folder).map_err(|e| format!("{}: {e}", def.folder))?;

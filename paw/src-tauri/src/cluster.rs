@@ -623,12 +623,61 @@ fn providers(def: &Factory) -> Vec<String> {
     out
 }
 
-/// Which of them the cluster can't use, and why: `unset` (the operator doesn't
-/// know the provider) or `key` (its Secret isn't there). What we may not read
-/// isn't reported.
-async fn missing_models(context: &str, def: &Factory) -> Vec<Value> {
-    let Ok(text) = kubectl(&[&at(context), "-n", "paw-system", "get", "configmap", "paw-config", "-o", "jsonpath={.data.config\\.json}"], None, CALL).await else { return vec![] };
-    let Ok(config) = serde_json::from_str::<Value>(&text) else { return vec![] };
+/// What the operator is set up with; nothing when we may not read it.
+async fn operator_config(context: &str) -> Option<Value> {
+    let text = kubectl(&[&at(context), "-n", "paw-system", "get", "configmap", "paw-config", "-o", "jsonpath={.data.config\\.json}"], None, CALL).await.ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// A Secret (`<namespace>/<name>/<key>`) that isn't there: its namespace and
+/// name. One we may not look at counts as there.
+async fn missing_secret(context: &str, secret: &str) -> Option<String> {
+    let mut parts = secret.split('/');
+    let (ns, name) = (parts.next().filter(|s| !s.is_empty())?, parts.next()?);
+    // As a table: Kubernetes sends the name and age then, not what's in it.
+    let there = kubectl(&[&at(context), "-n", ns, "get", "secret", name, "--no-headers", "--ignore-not-found"], None, CALL).await;
+    there.is_ok_and(|t| t.trim().is_empty()).then(|| format!("{ns}/{name}"))
+}
+
+/// The secrets its nodes' harnesses name.
+fn secrets(def: &Factory) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for s in def.nodes.iter().filter(|n| !n.is_wait()).flat_map(|n| def.harness_for(n).secrets.unwrap_or_default()) {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// The first secret the operator doesn't know: it wouldn't take the factory.
+fn unknown_secret(config: &Value, def: &Factory) -> Option<String> {
+    secrets(def).into_iter().find(|s| !config["secrets"][s].is_object())
+}
+
+/// Those whose Secret isn't in the cluster yet: `{name, secret}`.
+async fn missing_secrets(context: &str, config: &Value, def: &Factory) -> Vec<Value> {
+    let mut out = vec![];
+    for name in secrets(def) {
+        let mut seen: Vec<&str> = vec![];
+        for r in config["secrets"][&name]["requests"].as_array().into_iter().flatten() {
+            let secret = r["secret"].as_str().unwrap_or("");
+            let whole = secret.rsplit_once('/').map_or(secret, |(s, _)| s);
+            if seen.contains(&whole) {
+                continue;
+            }
+            seen.push(whole);
+            if let Some(s) = missing_secret(context, secret).await {
+                out.push(json!({ "name": name, "secret": s }));
+            }
+        }
+    }
+    out
+}
+
+/// Which of the models' providers the cluster can't use, and why: `unset` (the
+/// operator doesn't know the provider) or `key` (its Secret isn't there).
+async fn missing_models(context: &str, config: &Value, def: &Factory) -> Vec<Value> {
     let mut out = vec![];
     for p in providers(def) {
         let m = &config["models"][&p];
@@ -636,12 +685,8 @@ async fn missing_models(context: &str, def: &Factory) -> Vec<Value> {
             out.push(json!({ "provider": p, "why": "unset" }));
             continue;
         }
-        let mut at_secret = m["secret"].as_str().unwrap_or("").split('/');
-        if let (Some(ns), Some(name)) = (at_secret.next().filter(|s| !s.is_empty()), at_secret.next()) {
-            // As a table: Kubernetes sends the name and age then, not what's in it.
-            if kubectl(&[&at(context), "-n", ns, "get", "secret", name, "--no-headers", "--ignore-not-found"], None, CALL).await.is_ok_and(|t| t.trim().is_empty()) {
-                out.push(json!({ "provider": p, "why": "key", "secret": format!("{ns}/{name}") }));
-            }
+        if let Some(s) = missing_secret(context, m["secret"].as_str().unwrap_or("")).await {
+            out.push(json!({ "provider": p, "why": "key", "secret": s }));
         }
     }
     out
@@ -665,6 +710,10 @@ async fn deploy(app: &AppHandle, a: &Value) -> Result<Value, String> {
     let text = std::fs::read_to_string(&found.path).map_err(|e| e.to_string())?;
     let (value, def) = for_cluster(&text, a["model"].as_str())?;
     let name = resource_name(id)?;
+    let config = operator_config(&context).await;
+    if let Some(s) = config.as_ref().and_then(|c| unknown_secret(c, &def)) {
+        return Err(format!("Its harness names the secret “{s}”, which this cluster isn't set up for (ConfigMap paw-config in paw-system, secrets)."));
+    }
     let there = kubectl(&[&at(&context), "-n", NAMESPACE, "get", "factories.paw.dev", &name, "--ignore-not-found", "-o", "json"], None, CALL).await?;
     let mut there: Value = if there.trim().is_empty() { Value::Null } else { serde_json::from_str(&there).map_err(|e| e.to_string())? };
     // Its generation counts what the resource says, not its status (which changes with every run).
@@ -684,7 +733,9 @@ async fn deploy(app: &AppHandle, a: &Value) -> Result<Value, String> {
             "starts": def.trigger.is_some() || factories::repeat_of(&def).is_some(),
             "own": def.nodes.iter().any(|n| n.skills.as_ref().is_some_and(|s| !s.is_empty()) || n.mcp.as_ref().is_some_and(|m| !m.is_empty())),
             "sandbox": def.sandbox.is_some() || def.nodes.iter().any(|n| n.sandbox.is_some()),
-            "models": missing_models(&context, &def).await,
+            "models": match &config { Some(c) => missing_models(&context, c, &def).await, None => vec![] },
+            "secrets": secrets(&def),
+            "missing_secrets": match &config { Some(c) => missing_secrets(&context, c, &def).await, None => vec![] },
         }));
     }
     // You agreed to replace what was there then (or to a new one).
@@ -800,6 +851,12 @@ mod tests {
         // A model of its own stays.
         assert_eq!(for_cluster(&text.replace("name: Ship it", "name: Ship it\nmodel: ollama/x"), Some("a/b")).unwrap().0["model"], "ollama/x");
         // What a cluster can't do is said before anything is sent.
+        // The secrets its harness names, once each; a wait node has none.
+        let (_, def) = for_cluster("name: H\nharness: { secrets: [github] }\nnodes:\n- { id: a, prompt: x }\n- { id: b, prompt: x, harness: { secrets: [github, jira] } }\n- { id: c, prompt: x, harness: { secrets: [] } }\n", None).unwrap();
+        assert_eq!(secrets(&def), ["github", "jira"]);
+        assert_eq!(unknown_secret(&json!({ "secrets": { "github": {} } }), &def).as_deref(), Some("jira"));
+        assert_eq!(unknown_secret(&json!({ "secrets": { "github": {}, "jira": {} } }), &def), None);
+        assert_eq!(unknown_secret(&json!({}), &def).as_deref(), Some("github"), "an operator from before harnesses");
         assert!(for_cluster("name: W\nnodes:\n- id: w\n  wait: test -f x\n", None).unwrap_err().contains("waits for a command"));
         assert!(for_cluster(&format!("{text}trigger: {{ file: ~/in }}\n"), None).unwrap_err().contains("watches"));
         assert_eq!(resource_name("My_Factory-").unwrap(), "my-factory");

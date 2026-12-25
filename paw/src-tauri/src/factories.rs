@@ -55,7 +55,76 @@ pub struct Factory {
     /// (`write`, `run`, `network`); `enabled: false` turns it off.
     #[serde(default)]
     pub sandbox: Option<crate::paw_agent::sandbox::Spec>,
+    /// What its nodes' sandboxes have on a cluster. On this computer nodes use
+    /// what's installed, so it says nothing here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
     pub nodes: Vec<Node>,
+}
+
+/// What an agent works with in its sandbox on a cluster (`cluster/`): which
+/// agent, its programs, what's done before it starts, where it may connect to
+/// and as whom.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Harness {
+    /// The agent: `paw`, the only one so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Alpine packages the sandbox starts with (`github-cli`, `nodejs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packages: Option<Vec<String>>,
+    /// A command run in the project before the agent starts (`npm ci`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
+    /// Hosts it may reach over HTTPS (`registry.npmjs.org`, `*.example.com`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<Vec<String>>,
+    /// Sign-ins the cluster adds to its requests (`github`), by the names the
+    /// operator is set up with. The agent never sees them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<Vec<String>>,
+}
+
+/// Agents a harness may name later: said so, instead of “unknown”.
+const NOT_YET: [&str; 2] = ["claude-code", "codex"];
+
+impl Harness {
+    /// This one's keys over `base`'s.
+    pub fn over(&self, base: &Harness) -> Harness {
+        Harness {
+            agent: self.agent.clone().or_else(|| base.agent.clone()),
+            packages: self.packages.clone().or_else(|| base.packages.clone()),
+            setup: self.setup.clone().or_else(|| base.setup.clone()),
+            egress: self.egress.clone().or_else(|| base.egress.clone()),
+            secrets: self.secrets.clone().or_else(|| base.secrets.clone()),
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        let word = |s: &str, more: &str| s.len() <= 100 && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || more.contains(c));
+        match self.agent.as_deref() {
+            None | Some("paw") => {}
+            Some(a) if NOT_YET.contains(&a) => return Err(format!("its harness names the agent “{a}”, which Paw can't run on a cluster yet. So far it's paw.")),
+            Some(a) => return Err(format!("its harness names the agent “{a}”. It has to be paw.")),
+        }
+        if let Some(p) = self.packages.iter().flatten().find(|p| !word(p, "+-._=~")) {
+            return Err(format!("its harness lists “{p}”, which isn't the name of an Alpine package (pkgs.alpinelinux.org)."));
+        }
+        if self.setup.as_ref().is_some_and(|s| s.len() > 20_000) {
+            return Err("its harness's setup is too long: put it in a script in the project.".into());
+        }
+        for h in self.egress.iter().flatten() {
+            let name = h.strip_prefix("*.").unwrap_or(h);
+            if !name.contains('.') || name.split('.').any(|part| !word(part, "-") || part.ends_with('-')) {
+                return Err(format!("its harness's egress lists “{h}”: write a host's name (api.example.com, *.example.com), without https:// or a path."));
+            }
+        }
+        if let Some(s) = self.secrets.iter().flatten().find(|s| !word(s, "-_")) {
+            return Err(format!("its harness's secrets list “{s}”: write the name the cluster knows it by (github), never the secret itself."));
+        }
+        Ok(())
+    }
 }
 
 pub const PARALLEL_MAX: u32 = 20;
@@ -68,6 +137,11 @@ impl Factory {
             return None;
         }
         Some([&self.sandbox, &node.sandbox].into_iter().flatten().fold(settings(), |p, s| s.over(&p)))
+    }
+    /// What a node's sandbox on a cluster has: its own harness over the factory's.
+    #[allow(dead_code)] // for the cluster's operator, and before deploying there
+    pub fn harness_for(&self, node: &Node) -> Harness {
+        [&self.harness, &node.harness].into_iter().flatten().fold(Harness::default(), |base, h| h.over(&base))
     }
     /// Runs triggers may have going at once.
     pub fn parallel_runs(&self) -> usize {
@@ -266,6 +340,9 @@ pub struct Node {
     /// Settings'); on, unless `enabled: false`. Unset: the factory's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<crate::paw_agent::sandbox::Spec>,
+    /// The node's own harness: what it says over the factory's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
     /// Skills the node may use (by name); unset: all of them.
     #[serde(default)]
     pub skills: Option<Vec<String>>,
@@ -497,6 +574,9 @@ pub fn check(f: &Factory) -> Result<(), String> {
     if let Some(sb) = &f.sandbox {
         sb.check()?;
     }
+    if let Some(h) = &f.harness {
+        h.check().map_err(|e| format!("The factory: {e}"))?;
+    }
     if f.parallel.is_some_and(|p| p == 0 || p > PARALLEL_MAX) {
         return Err(format!("parallel should be 1 to {PARALLEL_MAX} runs."));
     }
@@ -537,6 +617,12 @@ pub fn check(f: &Factory) -> Result<(), String> {
                 return Err(at("sandbox is for agent nodes, not wait nodes (a wait's command runs without one).".into()));
             }
             sb.check().map_err(at)?;
+        }
+        if let Some(h) = &n.harness {
+            if n.wait.is_some() {
+                return Err(at("harness is for agent nodes, not wait nodes.".into()));
+            }
+            h.check().map_err(at)?;
         }
         if n.approve && n.wait.is_some() {
             return Err(at("approve is for agent nodes, not wait nodes.".into()));
@@ -1036,6 +1122,35 @@ nodes:
         assert!(parse("name: x\nnodes:\n  - { id: w, wait: 'true', approve: true }\n").unwrap_err().contains("approve is for agent nodes"));
         assert!(parse(&base("loop: { back_to: fix, until: { matches: x }, max: 0 }")).unwrap_err().contains("1 to 20"));
         assert!(parse(&base("loop: { back_to: fix, until: { matches: x }, on_max: retry }")).unwrap_err().contains("fail or continue"));
+    }
+
+    #[test]
+    fn a_harness_says_what_a_sandbox_on_a_cluster_has() {
+        let with = |top: &str, node: &str| parse(&format!("name: x\n{top}nodes:\n  - {{ id: a, prompt: p{node} }}\n"));
+        let of = |top: &str, node: &str| {
+            let f = with(top, node).unwrap();
+            f.harness_for(&f.nodes[0])
+        };
+        assert_eq!(of("", ""), Harness::default());
+        // Key by key, the node's over the factory's; an empty list is none.
+        let top = "harness: { packages: [github-cli, nodejs=22.1-r0], setup: npm ci, egress: [registry.npmjs.org], secrets: [github] }\n";
+        let h = of(top, ", harness: { packages: [python3], secrets: [] }");
+        assert_eq!((h.packages.unwrap(), h.setup.as_deref(), h.secrets.unwrap()), (vec!["python3".to_string()], Some("npm ci"), vec![]));
+        assert_eq!(h.egress.unwrap(), ["registry.npmjs.org"]);
+        // One without it stays without it when written.
+        assert!(serde_json::to_value(with("", "").unwrap()).unwrap().get("harness").is_none());
+        assert!(with("", ", harness: { agent: paw, egress: ['*.example.com'] }").is_ok());
+        let wrong = |h: &str| with("", &format!(", harness: {h}")).unwrap_err();
+        assert!(wrong("{ agent: claude-code }").contains("yet"));
+        assert!(wrong("{ agent: x }").contains("Node “a”: its harness names"));
+        assert!(wrong("{ packages: ['--allow-untrusted'] }").contains("Alpine package"));
+        assert!(wrong("{ packages: ['jq; ls'] }").contains("Alpine package"));
+        for h in ["https://example.com", "example.com/x", "localhost", "a..b", "'*'", "-x.com"] {
+            assert!(wrong(&format!("{{ egress: [{h}] }}")).contains("a host's name"), "{h}");
+        }
+        assert!(wrong("{ secrets: ['ghp_ABC'] }").contains("never the secret itself"));
+        assert!(with("harness: { image: x }\n", "").is_err());
+        assert!(parse("name: x\nnodes:\n  - { id: w, wait: 'true', harness: {} }\n").unwrap_err().contains("not wait nodes"));
     }
 
     #[test]

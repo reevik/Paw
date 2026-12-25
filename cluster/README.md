@@ -11,8 +11,10 @@ node and run. Paw doesn't have to be open.
   worker until you answer, then goes on where it was.
 - **Files go from node to node with Git.** Each node starts from the commits of
   the nodes it needs. When those conflict, it settles the conflict first.
-- **The network is closed**, except for the model and the hosts in
-  `spec.egress`.
+- **The network is closed**, except for the model and the hosts the factory
+  lists.
+- **What a sandbox has is in the factory**: packages, a setup command, hosts
+  and sign-ins, in its [`harness:`](../docs/factories.md#harness).
 - **A crashed sandbox** is replaced by a new one, twice at most. The node then
   starts over from its inputs.
 
@@ -57,6 +59,28 @@ adds the key to the requests on their way out. The sandbox only has a
 placeholder, and the operator can't read the Secret. A new or changed permission
 in `manifests/keys-policy.yaml` takes about a minute to arrive.
 
+## Secrets for the nodes
+
+A factory names a sign-in (`harness: { secrets: [github] }`), and the ConfigMap
+says what that means: which hosts, which header, and which Secret in `paw-keys`.
+`github` is there already. Give it a token (it asks for it, or reads it from a
+pipe):
+
+```bash
+./paw-cluster secret github
+```
+
+Every node that names it can do what the token can, so make one for just the
+repositories and rights your factories need. For another service, add an entry
+beside `github` in `manifests/operator.yaml`, run `./deploy.sh`, and store its
+token with `./paw-cluster secret <name>` (key `token`).
+
+A node's packages are installed once, in a sandbox that reaches only
+`package_hosts` (Alpine's by default), and kept as a Substrate tag (`pk-…`) that
+the nodes start from. The operator deletes a tag when no factory uses it. They
+aren't updated in between: a new node image, or deleting the tag with
+`kubectl-ate`, installs them again.
+
 ## Run a factory
 
 ```bash
@@ -77,7 +101,7 @@ kubectl --context paw apply -f examples/greeter.yaml
 | | |
 |---|---|
 | `project: {git, branch, push}` | the project to work on; `push` pushes the result as `paw/<run>` |
-| `egress: [host]` | hosts the nodes may reach over HTTPS |
+| `egress: [host]` | hosts the nodes may reach over HTTPS, besides the harness's |
 | `sandbox: {image, cpu, memory}` | every node's sandbox |
 | `nodes: {<id>: {image, cpu, memory}}` | a single node's sandbox |
 
@@ -103,7 +127,10 @@ nodes that name no model get the one they use here.
 - Runs that are working when the operator restarts are interrupted. Retry goes
   on from the node that was working.
 - No waiting for commands or files, and no file triggers.
-- No Git credentials for private repositories.
+- The operator itself has no Git credentials: `project.git` has to be readable
+  without them. Nodes can have some (`secrets: [github]`), but their copy of the
+  project has no `origin`.
+- Paw Agent is the only agent a harness can name.
 - A node's own sandbox settings in Paw (what it may write or run) don't apply here.
 - The operator's API has no sign-in of its own. Access goes through
   Kubernetes, but any pod in the cluster can reach the service.

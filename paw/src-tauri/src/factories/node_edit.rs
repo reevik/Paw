@@ -7,7 +7,7 @@
 //! setting changed. A file written in a way this doesn't follow is left alone,
 //! with a message to edit it yourself.
 
-use super::{check, factory_path, parse, Factory};
+use super::{check, factory_path, parse, Factory, Harness};
 use crate::paw_agent::sandbox::{NetworkSpec, Spec};
 use serde_json::Value;
 
@@ -17,6 +17,7 @@ pub enum Setting {
     Model(Option<String>),
     Approval(Option<String>),
     Sandbox(Option<Spec>),
+    Harness(Option<Harness>),
     /// false: only reads.
     Edits(bool),
     /// true: the run waits for you to approve its answer.
@@ -38,6 +39,15 @@ impl Setting {
             }
             "approval" => Setting::Approval(text(value).map_err(bad)?),
             "sandbox" => Setting::Sandbox(serde_json::from_value(value).map_err(bad)?),
+            "harness" => Setting::Harness(serde_json::from_value::<Option<Harness>>(value).map_err(bad)?.map(|mut h| {
+                // As a block (`setup: |`) reads back: lines end in \n, the last one too.
+                h.setup = h.setup.map(|s| {
+                    let s = s.replace("\r\n", "\n");
+                    let s = s.trim_end().trim_start_matches('\n');
+                    if s.contains('\n') { format!("{s}\n") } else { s.to_string() }
+                });
+                h
+            }).filter(|h| *h != Harness::default())),
             "edits" => Setting::Edits(serde_json::from_value::<Option<bool>>(value).map_err(bad)?.unwrap_or(true)),
             "approve" => Setting::Approve(serde_json::from_value::<Option<bool>>(value).map_err(bad)?.unwrap_or(false)),
             _ => return Err(format!("“{key}” isn't a node setting Paw can change here.")),
@@ -49,6 +59,7 @@ impl Setting {
             Setting::Model(_) => "model",
             Setting::Approval(_) => "approval",
             Setting::Sandbox(_) => "sandbox",
+            Setting::Harness(_) => "harness",
             Setting::Edits(_) => "edits",
             Setting::Approve(_) => "approve",
         }
@@ -59,6 +70,7 @@ impl Setting {
         match self {
             Setting::Model(v) | Setting::Approval(v) => v.as_deref().map(scalar),
             Setting::Sandbox(v) => v.as_ref().map(spec_yaml),
+            Setting::Harness(v) => v.as_ref().map(|h| format!("{{ {} }}", harness_keys(h).into_iter().filter_map(|(k, v)| Some(format!("{k}: {}", v?.0))).collect::<Vec<_>>().join(", "))),
             Setting::Edits(v) => (!v).then(|| "false".into()),
             Setting::Approve(v) => v.then(|| "true".into()),
         }
@@ -70,6 +82,7 @@ impl Setting {
             Setting::Model(v) => n.model = v.unwrap_or_default(),
             Setting::Approval(v) => n.approval = v.unwrap_or_default(),
             Setting::Sandbox(v) => n.sandbox = v,
+            Setting::Harness(v) => n.harness = v,
             Setting::Edits(v) => n.edits = v,
             Setting::Approve(v) => n.approve = v,
         }
@@ -86,8 +99,36 @@ fn scalar(s: &str) -> String {
     if plain { s.to_string() } else { Value::from(s).to_string() }
 }
 
+fn list(v: &[String]) -> String {
+    format!("[{}]", v.iter().map(|x| scalar(x)).collect::<Vec<_>>().join(", "))
+}
+
+/// A harness's keys, in the order they're written, each with its value: on one
+/// line, and as a block when it has lines of its own.
+#[allow(clippy::type_complexity)]
+fn harness_keys(h: &Harness) -> [(&'static str, Option<(String, Option<String>)>); 5] {
+    let one = |v: String| (v, None);
+    let names = |v: &Option<Vec<String>>| v.as_ref().map(|v| one(list(v)));
+    let setup = h.setup.as_ref().map(|s| {
+        // A first line that's indented would need its depth said: quoted then.
+        let block = s.ends_with('\n') && !s.starts_with([' ', '\t']);
+        (scalar(s), block.then(|| s.trim_end().to_string()))
+    });
+    [("agent", h.agent.as_ref().map(|a| one(scalar(a)))), ("packages", names(&h.packages)), ("setup", setup), ("egress", names(&h.egress)), ("secrets", names(&h.secrets))]
+}
+
+/// `key: value` at a column, over lines when the value is a block.
+fn key_lines(col: usize, key: &str, value: &(String, Option<String>)) -> Vec<String> {
+    let pad = " ".repeat(col);
+    match &value.1 {
+        None => vec![format!("{pad}{key}: {}", value.0)],
+        Some(text) => std::iter::once(format!("{pad}{key}: |"))
+            .chain(text.lines().map(|l| if l.trim().is_empty() { String::new() } else { format!("{pad}  {l}") }))
+            .collect(),
+    }
+}
+
 fn spec_yaml(s: &Spec) -> String {
-    let list = |v: &[String]| format!("[{}]", v.iter().map(|x| scalar(x)).collect::<Vec<_>>().join(", "));
     let mut parts = vec![];
     if let Some(e) = s.enabled {
         parts.push(format!("enabled: {e}"));
@@ -132,11 +173,64 @@ pub fn with_setting(text: &str, node: &str, setting: &Setting) -> Result<String,
     // Not a factory any more (approve taken from a loop that needs it): say why.
     check(&want)?;
     let by_hand = || format!("Paw can't change “{node}” safely, the way this file is written. Edit the file, or ask Paw Agent to.");
-    let new = edit(text, i, setting.key(), setting.yaml().as_deref()).ok_or_else(by_hand)?;
-    match parse(&new) {
-        Ok(f) if f == want => Ok(new),
-        _ => Err(by_hand()),
+    let same = |new: &String| parse(new).is_ok_and(|f| f == want);
+    // A harness over several lines: only the keys that change, so its comments stay.
+    if let Setting::Harness(h) = setting {
+        let was = old.nodes[i].harness.clone().unwrap_or_default();
+        if let Some(new) = h.as_ref().and_then(|h| edit_harness(text, i, &was, h)).filter(same) {
+            return Ok(new);
+        }
     }
+    edit(text, i, setting.key(), setting.yaml().as_deref()).filter(same).ok_or_else(by_hand)
+}
+
+/// The harness of a node written over lines, its changed keys only.
+fn edit_harness(text: &str, i: usize, was: &Harness, h: &Harness) -> Option<String> {
+    edit_item(text, i, |lines, from, to, col, flow| {
+        if flow {
+            return None;
+        }
+        let mut to = to;
+        let at = |lines: &[String], to: usize| keys_of(lines, from, to, col).and_then(|k| k.into_iter().find(|k| k.0 == "harness"));
+        if at(lines, to).is_none() {
+            let after = anchor(&keys_of(lines, from, to, col)?)?;
+            let mut new = vec![format!("{}harness:", " ".repeat(col))];
+            new.extend(harness_keys(h).iter().filter_map(|(k, v)| Some(key_lines(col + 2, k, v.as_ref()?))).flatten());
+            lines.splice(after..after, new);
+            return Some(());
+        }
+        // What's added or changed first, so it's never empty in between.
+        let (new, old) = (harness_keys(h), harness_keys(was));
+        let mut changes: Vec<_> = new.iter().zip(&old).filter(|(n, o)| n.1 != o.1).map(|(n, _)| n).collect();
+        changes.sort_by_key(|c| c.1.is_none());
+        for (key, value) in changes {
+            let (_, a, b) = at(lines, to)?;
+            // `harness: { … }` on its line: not this way.
+            let head = &lines[a][col..];
+            if !head[..head.len() - comment_of(head).len()].trim_end().ends_with(':') {
+                return None;
+            }
+            let first = (a + 1..b).find(|&n| !blank(&lines[n]))?;
+            let inner = indent(&lines[first]);
+            let keys = keys_of(lines, first, b, inner)?;
+            let before = lines.len();
+            match (keys.iter().find(|k| k.0 == *key), value) {
+                (Some((_, a, b)), Some(v)) => {
+                    let mut l = key_lines(inner, key, v);
+                    l[0].push_str(comment_of(&lines[*a]));
+                    lines.splice(*a..*b, l);
+                }
+                (Some((_, a, b)), None) => drop(lines.drain(*a..*b)),
+                (None, Some(v)) => {
+                    let end = keys.last()?.2;
+                    lines.splice(end..end, key_lines(inner, key, v));
+                }
+                (None, None) => {}
+            }
+            to = to + lines.len() - before;
+        }
+        Some(())
+    })
 }
 
 fn indent(line: &str) -> usize {
@@ -153,8 +247,22 @@ fn is_dash(rest: &str) -> bool {
     rest == "-" || rest.starts_with("- ")
 }
 
-/// Edit item `i` of the top-level `nodes:` list. None: not written in a way this follows.
+/// Set a key of item `i` of the top-level `nodes:` list. None: not written in a way this follows.
 fn edit(text: &str, i: usize, key: &str, value: Option<&str>) -> Option<String> {
+    edit_item(text, i, |lines, from, to, col, flow| {
+        if flow {
+            let item = edit_flow(&lines[from..to].join("\n"), col, key, value)?;
+            lines.splice(from..to, item.split('\n').map(String::from));
+            Some(())
+        } else {
+            edit_block(lines, from, to, col, key, value)
+        }
+    })
+}
+
+/// Find item `i` of `nodes:` and change its lines (`from..to`), its first key
+/// (or its brace: `flow`) at column `col`.
+fn edit_item(text: &str, i: usize, change: impl FnOnce(&mut Vec<String>, usize, usize, usize, bool) -> Option<()>) -> Option<String> {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let top = lines.iter().position(|l| l.strip_prefix("nodes").is_some_and(|r| r.trim_start().starts_with(':')))?;
@@ -168,13 +276,8 @@ fn edit(text: &str, i: usize, key: &str, value: Option<&str>) -> Option<String> 
 
     let after = &lines[from][at + 1..];
     let col = at + 1 + indent(after);
-    if after.trim_start().starts_with('{') {
-        let item = lines[from..to].join("\n");
-        let item = edit_flow(&item, col, key, value)?;
-        lines.splice(from..to, item.split('\n').map(String::from));
-    } else {
-        edit_block(&mut lines, from, to, col, key, value)?;
-    }
+    let flow = after.trim_start().starts_with('{');
+    change(&mut lines, from, to, col, flow)?;
     let mut out = lines.join(eol);
     if text.ends_with('\n') {
         out.push_str(eol);
@@ -182,12 +285,12 @@ fn edit(text: &str, i: usize, key: &str, value: Option<&str>) -> Option<String> 
     Some(out)
 }
 
-/// A node written over lines: `- id: a`, then its keys under `id`.
-fn edit_block(lines: &mut Vec<String>, from: usize, to: usize, col: usize, key: &str, value: Option<&str>) -> Option<()> {
+/// The keys at column `col`, the first one on line `from`: (name, first line,
+/// line after its value).
+fn keys_of(lines: &[String], from: usize, to: usize, col: usize) -> Option<Vec<(String, usize, usize)>> {
     if lines[from].len() <= col {
         return None; // "-" on a line of its own
     }
-    // Its keys: (name, first line, line after its value).
     let mut keys: Vec<(String, usize, usize)> = vec![];
     for n in from..to {
         let l = &lines[n];
@@ -203,12 +306,26 @@ fn edit_block(lines: &mut Vec<String>, from: usize, to: usize, col: usize, key: 
         }
         keys.push((k.trim_end().to_string(), n, to));
     }
-    // Comments and empty lines after a value belong to what follows.
+    // Comments and empty lines after a value belong to what follows (but a
+    // `#` line inside a block of text is the text's).
     for k in &mut keys {
-        while k.2 > k.1 + 1 && blank(&lines[k.2 - 1]) {
+        let head = &lines[k.1][col..];
+        let text = head[..head.len() - comment_of(head).len()].trim_end().rsplit(' ').next().is_some_and(|w| w.starts_with(['|', '>']) && w.len() <= 3);
+        while k.2 > k.1 + 1 && blank(&lines[k.2 - 1]) && !(text && !lines[k.2 - 1].trim().is_empty() && indent(&lines[k.2 - 1]) > col) {
             k.2 -= 1;
         }
     }
+    Some(keys)
+}
+
+/// Where a new key goes: after its title, or its id.
+fn anchor(keys: &[(String, usize, usize)]) -> Option<usize> {
+    Some(keys.iter().find(|k| k.0 == "title").or_else(|| keys.iter().find(|k| k.0 == "id"))?.2)
+}
+
+/// A node written over lines: `- id: a`, then its keys under `id`.
+fn edit_block(lines: &mut Vec<String>, from: usize, to: usize, col: usize, key: &str, value: Option<&str>) -> Option<()> {
+    let keys = keys_of(lines, from, to, col)?;
     let hit = keys.iter().find(|k| k.0 == key).cloned();
     match (hit, value) {
         (Some((_, a, b)), Some(v)) => {
@@ -225,9 +342,7 @@ fn edit_block(lines: &mut Vec<String>, from: usize, to: usize, col: usize, key: 
             lines.drain(a..b);
         }
         (None, Some(v)) => {
-            // After its title, or its id.
-            let after = keys.iter().find(|k| k.0 == "title").or_else(|| keys.iter().find(|k| k.0 == "id"))?.2;
-            lines.insert(after, format!("{}{key}: {v}", " ".repeat(col)));
+            lines.insert(anchor(&keys)?, format!("{}{key}: {v}", " ".repeat(col)));
         }
         (None, None) => {}
     }
@@ -399,6 +514,34 @@ repeat: false
         assert!(all.contains("    sandbox: { enabled: true, write: [\"~/.cargo\", \"/My Files\"], run: [git], network: [git, gh] }\n"), "{all}");
         assert!(set(&f, "look", "sandbox", json!({ "run": ["/bin/ls"] })).unwrap_err().contains("name programs"));
         assert!(set(&f, "look", "sandbox", json!({ "enable": true })).is_err(), "an unknown key");
+    }
+
+    #[test]
+    fn a_nodes_harness_is_changed_key_by_key() {
+        let f = file();
+        // A new one, over lines; its setup as a block.
+        let h = json!({ "packages": ["nodejs", "npm"], "setup": "npm ci\n\n# then\nnpm test\n  \n", "egress": ["*.npmjs.org"] });
+        let a = set(&f, "look", "harness", h.clone()).unwrap();
+        let block = "    harness:\n      packages: [nodejs, npm]\n      setup: |\n        npm ci\n\n        # then\n        npm test\n      egress: [\"*.npmjs.org\"]\n";
+        assert_eq!(a, f.replace("around\"\n", &format!("around\"\n{block}")));
+        assert_eq!(set(&a, "look", "harness", h).unwrap(), a, "as it is: the file stays");
+        assert_eq!(set(&a, "look", "harness", Value::Null).unwrap(), f);
+        assert_eq!(set(&a, "look", "harness", json!({})).unwrap(), f, "nothing in it: none");
+        // One written by hand keeps its comments and what doesn't change.
+        let by_hand = "name: x\nnodes:\n  - id: a\n    harness:   # for the cluster\n        # what the tests need\n        packages:\n          - nodejs\n        setup: |\n          npm ci\n          # last\n        secrets: [github]   # read only\n\n    # what to do\n    prompt: p\n  - { id: b, prompt: p }\n";
+        let b = set(by_hand, "a", "harness", json!({ "packages": ["nodejs"], "setup": "make", "secrets": [], "egress": ["a.b"] })).unwrap();
+        assert_eq!(b, by_hand.replace("setup: |\n          npm ci\n          # last\n", "setup: make\n").replace("[github]   # read only\n", "[]   # read only\n        egress: [a.b]\n"));
+        let c = set(by_hand, "a", "harness", json!({ "secrets": ["github"] })).unwrap();
+        assert_eq!(c, by_hand.replace("        packages:\n          - nodejs\n        setup: |\n          npm ci\n          # last\n", ""));
+        // In braces: on one line.
+        let d = set(by_hand, "b", "harness", json!({ "setup": "a\nb", "packages": [] })).unwrap();
+        assert_eq!(d, by_hand.replace("{ id: b,", "{ id: b, harness: { packages: [], setup: \"a\\nb\\n\" },"));
+        assert_eq!(set(&d, "b", "harness", Value::Null).unwrap(), by_hand);
+        let inline = by_hand.replace("- { id: b, prompt: p }", "- id: b\n    harness: { packages: [jq] }\n    prompt: p");
+        assert_eq!(set(&inline, "b", "harness", json!({ "packages": ["jq"], "setup": "x" })).unwrap(), inline.replace("[jq] }", "[jq], setup: \"x\" }").replace("\"x\"", "x"));
+        // Mistakes say what's wrong and change nothing.
+        assert!(set(&f, "look", "harness", json!({ "egress": ["https://x.y"] })).unwrap_err().contains("a host's name"));
+        assert!(set(&f, "look", "harness", json!({ "image": "x" })).is_err());
     }
 
     #[test]

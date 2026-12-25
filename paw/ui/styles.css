@@ -1174,6 +1174,8 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .tk-dot.v-checking { background: var(--wait-glow); opacity: 1; animation: pulse 1.6s ease-in-out infinite; }
 
 .tk-side { min-height: 0; overflow-y: auto; padding: 2px 4px 6px 14px; border-left: 0.5px solid var(--hair); display: flex; flex-direction: column; gap: 6px; }
+/* An error (it scrolls by itself) would be squeezed to nothing in a full panel. */
+.tk-side > * { flex-shrink: 0; }
 .tk-side-title { font-weight: 600; font-size: 13px; }
 .tk-goal { white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 .tk-lbl { font-size: 11px; color: var(--t-dim); margin-top: 6px; }
@@ -1420,6 +1422,7 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .fa-ask textarea { resize: vertical; min-height: 44px; }
 .fa-ask .fa-gate-text { font: 12px/1.45 var(--mono); min-height: 120px; }
 .fa-ask .tk-md { margin-top: 4px; }
+.fa-setup { min-height: 76px; }
 .fa-choices { flex-wrap: wrap; gap: 6px; }
 .fa-log-you { color: var(--accent); }
 .fa-log { font: 11.5px/1.5 var(--t-font, var(--mono)); max-height: 220px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }

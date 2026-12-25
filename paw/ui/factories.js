@@ -1456,6 +1456,7 @@ function nodeMenu(S, id, x, y, more = []) {
     { check: false, label: tx("Sandbox"), sub: `${boxed[sandbox]} ›`, run: () => nodeSandboxMenu(S, node, def, sandbox, boxed, back, set, x, y) },
     // A node that only reads is at Plan; a level of its own in the file would still count, so it can be taken back.
     { check: false, label: tx("Approval level"), sub: `${approval ? level(approval) : byDefault(level(usual.approval))} ›`, disabled: reads && !approval, run: () => nodeApprovalMenu(node, def, approval, usual.approval, back, set, x, y) },
+    { check: false, label: tx("Harness"), sub: node.harness ? tx("its own") : def.harness ? byDefault(tx("the factory's")) : tx("none"), run: () => openHarness(S, id) },
     "-",
     // A level of its own wins over edits: false in the runner, so it goes when the node becomes a reader.
     { check: reads, label: tx("Only reads, changes no files"), sub: reads && approval && approval !== "plan" ? tx("but its approval level lets it") : "",
@@ -1522,11 +1523,11 @@ function nodeApprovalMenu(node, def, approval, usual, back, set, x, y) {
 
 /** Change one setting of a node in the factory's file (null: back to the default).
  *  quiet: another change follows, which says it. Did it work? */
-async function setNodeSetting(S, node, key, value, quiet = false) {
+async function setNodeSetting(S, node, key, value, quiet = false, failed = (err) => sys(S, `✗ ${err}`)) {
   try {
     await invoke("factory_set_node", { factory: S.factory.id, node: node.id, key, value });
   } catch (err) {
-    sys(S, `✗ ${err}`);
+    failed(err);
     return false;
   }
   // The board shows a run as it started: say that the file changed.
@@ -1534,6 +1535,85 @@ async function setNodeSetting(S, node, key, value, quiet = false) {
   await factoryState.loading; // one that began before the change
   await loadFactories();
   return true;
+}
+
+// ---------- a node's harness: its editor, in the side panel ----------
+const HARNESS_LISTS = ["packages", "egress", "secrets"];
+const HARNESS_KEYS = ["packages", "setup", "egress", "secrets"];
+const harnessText = (key, v) => (v == null ? "" : HARNESS_LISTS.includes(key) ? v.join(", ") : v.replace(/\n$/, ""));
+
+/** Harness in a node's menu: its editor, with what the file has now. */
+function openHarness(S, id) {
+  const node = factoryById(S.factory.id)?.factory?.nodes.find((n) => n.id === id);
+  if (!node) return;
+  S.factory.selected = id;
+  S.factory.selLine = null;
+  S.factory.selBend = null;
+  // Changes you began and haven't saved are still there.
+  if (S.factory.harness?.node !== id) {
+    S.factory.harness = { node: id, error: "", own: {}, text: {} };
+    for (const k of HARNESS_KEYS) {
+      S.factory.harness.own[k] = node.harness?.[k] != null;
+      S.factory.harness.text[k] = harnessText(k, node.harness?.[k]);
+    }
+  }
+  if (document.activeElement?.matches?.("textarea, input")) document.activeElement.blur();
+  renderTaskView();
+  toField($("task-view")?.querySelector("[data-fact-in^='harness.']"));
+}
+
+/** The cursor into a field, after what's in it. */
+function toField(el) {
+  el?.focus();
+  el?.setSelectionRange(el.value.length, el.value.length);
+}
+
+function harnessEditHtml(S, def, node) {
+  const ed = S.factory.harness;
+  const field = (key, label, hint, input) => {
+    const base = def.harness?.[key];
+    const theirs = base != null && !ed.own[key];
+    // The factory has one: the node goes with it, or has its own.
+    const pick = base == null ? "" : `<label class="tk-check"><input type="checkbox" data-fact="harness-base" data-key="${key}"${theirs ? " checked" : ""}> ${tx("As the factory has it")}</label>`;
+    const said = harnessText(key, base);
+    return `<label class="tk-lbl">${label}</label>${pick}${theirs ? `<div class="${key === "setup" ? "tk-pre" : "tk-dim"}">${said.trim() ? esc(said) : tx("none")}</div>` : `${input}<div class="tk-dim">${hint}</div>`}`;
+  };
+  // Empty means none where the factory has something.
+  const hintOf = (key, example) => (def.harness?.[key] != null ? tx("none") : example);
+  const line = (key, example) => `<input class="tk-in" data-fact-in="harness.${key}" value="${esc(ed.text[key])}" placeholder="${esc(hintOf(key, example))}" spellcheck="false" autocapitalize="off" autocorrect="off">`;
+  return `<div class="tk-side-title">${esc(node.title?.trim() || node.id)} · ${tx("Harness")}</div>
+    <div class="tk-dim">${tx("What this node's sandbox has on a cluster. On this computer it uses what's installed.")}</div>
+    ${field("packages", tx("Packages"), tx("From Alpine Linux, with commas between. bash, git, curl, jq, python3 and ripgrep are always there."), line("packages", "github-cli, nodejs, npm"))}
+    ${field("setup", tx("Before the agent starts"), tx("Commands run in the project, once in each new sandbox."), `<textarea class="tk-in tk-prompt fa-setup" rows="4" data-fact-in="harness.setup" placeholder="${esc(hintOf("setup", "npm ci"))}" spellcheck="false" autocapitalize="off" autocorrect="off">\n${esc(ed.text.setup)}</textarea>`)}
+    ${field("egress", tx("Hosts it may reach"), tx("Over HTTPS, besides its model. *.example.com is every name right under it."), line("egress", "registry.npmjs.org"))}
+    ${field("secrets", tx("Secrets"), tx("The names the cluster knows them by, never a secret itself. The agent can use them but not read them."), line("secrets", "github"))}
+    ${ed.error ? `<div class="tk-err">${esc(ed.error)}</div>` : ""}
+    <div class="tk-row"><button class="tk-btn primary" data-fact="harness-save"${ed.busy ? " disabled" : ""}>${tx("Save")}</button><button class="tk-btn" data-fact="harness-cancel">${tx("Cancel")}</button></div>`;
+}
+
+/** What the editor's fields say, as the file has it (null: no harness of its own).
+ *  Empty is "none" where the factory has something, else it isn't written. */
+function harnessValue(ed, def, node) {
+  const out = {};
+  if (node.harness?.agent != null) out.agent = node.harness.agent;
+  for (const k of HARNESS_KEYS) {
+    if (def.harness?.[k] != null && !ed.own[k]) continue;
+    const text = ed.text[k] ?? "";
+    const v = HARNESS_LISTS.includes(k) ? [...new Set(text.split(/[\s,]+/).filter(Boolean))] : text.trim() ? text : "";
+    if (v.length || def.harness?.[k] != null) out[k] = v;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+async function saveHarness(S) {
+  const ed = S.factory.harness;
+  const def = factoryById(S.factory.id)?.factory, node = def?.nodes.find((n) => n.id === ed?.node);
+  if (!node || ed.busy) return;
+  ed.busy = true;
+  ed.error = "";
+  const saved = await setNodeSetting(S, node, "harness", harnessValue(ed, def, node), false, (err) => { ed.error = String(err); });
+  ed.busy = false;
+  if (saved && S.factory.harness === ed) S.factory.harness = null;
 }
 
 async function saveLayout(S, L, { history = true } = {}) {
@@ -1918,6 +1998,11 @@ function factorySideHtml(S, plan, f) {
   const { def, run } = plan;
   const node = def.nodes.find((n) => n.id === S.factory.selected);
   if (!node) return factorySummaryHtml(S, plan, f);
+  // Its harness being edited: as the file has it, not as the run shown had.
+  if (S.factory.harness?.node === node.id && !inCluster(S.factory.id)) {
+    const now = f?.factory?.nodes.find((n) => n.id === node.id);
+    if (now && !now.wait) return harnessEditHtml(S, f.factory, now);
+  }
   const r = run?.nodes.find((x) => x.id === node.id);
   const st = plan.steps.find((s) => s.id === node.id);
   const v = r?.state ?? "waiting";
@@ -2239,6 +2324,29 @@ async function factoryClick(S, e, P) {
         if (f) await editFactoryFile(S, f);
         break;
       }
+      case "harness-base": {
+        const ed = S.factory.harness, k = b.dataset.key;
+        if (!ed) break;
+        ed.own[k] = !b.checked;
+        // Its own begins as the factory's, to change from there.
+        if (ed.own[k] && !ed.text[k].trim()) ed.text[k] = harnessText(k, factoryById(S.factory.id)?.factory?.harness?.[k]);
+        // A box you typed in keeps the panel from being drawn again.
+        document.activeElement?.blur?.();
+        withPane(P, renderTaskView);
+        toField(withPane(P, () => $("task-view"))?.querySelector(`[data-fact-in="harness.${k}"]`));
+        break;
+      }
+      case "harness-save": case "harness-cancel":
+        if (document.activeElement?.matches?.("textarea, input")) document.activeElement.blur();
+        if (b.dataset.fact === "harness-save") await saveHarness(S);
+        else S.factory.harness = null;
+        // What's wrong stands above the buttons, at the end.
+        if (S.factory.harness?.error) {
+          withPane(P, renderTaskView);
+          const side = withPane(P, () => $("task-view"))?.querySelector(".tk-side");
+          if (side) side.scrollTop = side.scrollHeight;
+        }
+        break;
       case "approve": {
         const r = run?.nodes.find((n) => n.id === S.factory.selected);
         if (!r?.approval || r.agent == null) break;
@@ -2273,6 +2381,7 @@ async function startFactoryRun(S, P, folder, task) {
 /** Typing an answer or an edit in the side panel (kept across redraws). */
 function factoryInput(S, e) {
   const k = e.target.dataset?.factIn;
+  if (k?.startsWith("harness.")) { if (S.factory.harness) S.factory.harness.text[k.slice(8)] = e.target.value; return; }
   if (k) (S.factory.drafts ??= {})[k] = e.target.value;
 }
 

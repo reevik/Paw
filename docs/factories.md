@@ -117,7 +117,7 @@ A wait node with one of these resumes the run when that happens. Only what happe
 | `loop` | Send the run back to an earlier node until this node's answer meets `until`, for at most `max` rounds. |
 | `approve` | `true`: when it's done, the run waits for you to approve its answer (you can edit it) or reject it. |
 
-**Right-click a node** in the diagram to see and change the common ones without opening the file: its model, sandbox (default, on, on without network, off) and approval level, whether it only reads, and whether its answer waits for your approval. **Default** takes the setting out of the file, so the factory's (or Settings') counts again. Paw changes only that setting in the file; your comments and the rest stay. A run keeps the settings it started with, also when you retry one of its nodes: a change counts from the next run. A wait node runs no agent, so it has none of these.
+**Right-click a node** in the diagram to see and change the common ones without opening the file: its model, sandbox (default, on, on without network, off) and approval level, its harness, whether it only reads, and whether its answer waits for your approval. **Default** takes the setting out of the file, so the factory's (or Settings') counts again. Paw changes only that setting in the file; your comments and the rest stay. A run keeps the settings it started with, also when you retry one of its nodes: a change counts from the next run. A wait node runs no agent, so it has none of these.
 
 ### Loops
 
@@ -165,6 +165,8 @@ nodes:
 - **`egress`** opens hosts: a name (`api.example.com`) or everything one level under it (`*.example.com`). Without it a node reaches only its model. `setup` has the same hosts.
 - **`secrets`** are set up by whoever runs the cluster. The gateway adds them to the requests on their way out; the sandbox has only a placeholder, so an agent can use a sign-in but not read it. Never write a secret itself into the file.
 - **`agent`** is `paw`, the only one so far.
+
+To change a node's without opening the file, right-click it in the diagram and choose **Harness**. The editor shows what the factory has; untick **As the factory has it** to give the node its own.
 
 A node's own `harness` goes over the factory's key by key; an empty list means none. `sandbox: { network: false }` leaves a node only its model, also with `egress` and `secrets`.
 

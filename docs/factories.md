@@ -18,7 +18,7 @@ A factory opens in a tab that looks like a plan's:
 - **Click a node** to see its description, prompt, model, skills, tools, MCP servers and condition. During a run you also see its activity and result. What a node needs from you shows at the top of its side panel: a tool call to allow, a question to answer, or its answer to approve (see [Talking to the nodes](#talking-to-the-nodes)).
 - **Open session** opens a node's conversation in a tab: live while it works, and saved once it's done.
 - **Run a task** starts a run in the background, in the factory's folder, and picks its first node: when that node talks with you (it asks what to do, or which project), **Open session** opens the conversation. Runs go side by side, so you can start several. **Stop task** stops the run you're looking at. **Retry** and **Skip** work on a failed node. The run picker lists the runs, going and earlier ones, with their folder and execution id.
-- **Edit file** opens the YAML file in your editor. You can also ask Paw Agent in the prompt box below to change the factory, for example "add a node that posts the note to Slack".
+- **Edit file** opens the YAML file beside the factory: in the Editor plugin if it's on, else in `nvim` in a pane on the right, which closes when you quit it (without nvim: `$VISUAL`, `$EDITOR` or `vi`). The diagram follows when you save. You can also ask Paw Agent in the prompt box below to change the factory, for example "add a node that posts the note to Slack".
 
 ## The file
 

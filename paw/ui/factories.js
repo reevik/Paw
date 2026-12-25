@@ -73,6 +73,8 @@ function initFactories() {
   setInterval(() => { if (curS()?.factory && Object.keys(factoryState.triggers.factories ?? {}).length) renderFactoryTabs(); }, 15000);
   // Factory files change outside Paw too (an editor, an agent): look again.
   window.addEventListener("focus", () => loadFactories());
+  // …or in a tab here (Edit file), where the window doesn't lose the focus.
+  setInterval(() => lookAtEdited().catch(() => {}), 2000);
   $("factories-add")?.addEventListener("click", (e) => { e.stopPropagation(); askFactoryName(); });
   $("factories-more")?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -80,6 +82,37 @@ function initFactories() {
     factoriesMoreMenu(r.left, r.bottom + 4);
   });
   loadFactories();
+}
+
+// ---------- editing a factory's file ----------
+/** The tab where a file is open in the terminal's editor (editInTerminal, beside). */
+const terminalEditing = (path) => [...sessions.values()].find((T) => T.editing === path && T.shellBusy);
+
+/** Edit file: in the plugin that edits text (the Editor), else in nvim (not
+ *  installed: $VISUAL, $EDITOR or vi), in a pane on the right of the factory. */
+async function editFactoryFile(S, f) {
+  const P = paneOf(S);
+  if (P && focusedPane !== P) focusPane(P, false);
+  if (await openTextFile(S, f.path)) return;
+  const open = terminalEditing(f.path);
+  if (!open) return editInTerminal(S, f.path, { beside: true, editor: "nvim" });
+  if (paneOf(open)) focusPane(paneOf(open));
+  else await splitPane("row", () => select(open.sid));
+}
+
+/** Factory files open in a tab: saved since we read them? Then read them again.
+ *  One more look after the tab closes (:wq saves and closes at once). */
+let editedBefore = new Set();
+async function lookAtEdited() {
+  const now = new Set(factoryState.list.map((f) => f.path)
+    .filter((p) => terminalEditing(p) || [...sessions.values()].some((T) => T.plugin?.file === p)));
+  const paths = new Set([...now, ...editedBefore]);
+  editedBefore = now;
+  for (const path of paths) {
+    const at = await invoke("text_stat", { path }).catch(() => null);
+    const f = factoryState.list.find((x) => x.path === path);
+    if (at && f && at.modified !== f.modified) return loadFactories();
+  }
 }
 
 // ---------- the sidebar's Factories section ----------
@@ -1240,7 +1273,7 @@ function nodeMenu(S, id, x, y, more = []) {
   const f = factoryById(S.factory.id), def = f?.factory;
   const node = def?.nodes.find((n) => n.id === id);
   const title = node?.title?.trim() || id;
-  const editFile = f ? [{ label: tx("Edit file"), run: () => invoke("open_folder", { path: f.path }).catch((err) => sys(S, `✗ ${err}`)) }] : [];
+  const editFile = f ? [{ label: tx("Edit file"), run: () => editFactoryFile(S, f).catch((err) => sys(S, `✗ ${err}`)) }] : [];
   const only = (note) => contextMenu(x, y, [{ head: title }, { note }, ...editFile, ...more]);
   if (!node) return only(def || !f ? tx("This node isn't in the factory's file any more.") : tx("The factory's file can't be read: fix it first."));
   if (node.wait) return only(tx("A wait node runs no agent, so it has no model, sandbox or approval level."));
@@ -1980,7 +2013,7 @@ async function factoryClick(S, e, P) {
       case "skip": if (run) await invoke("factory_skip", { run: run.id, node: S.factory.selected }); break;
       case "edit": {
         const f = factoryById(S.factory.id);
-        if (f) await invoke("open_folder", { path: f.path });
+        if (f) await editFactoryFile(S, f);
         break;
       }
       case "approve": {

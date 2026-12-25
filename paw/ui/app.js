@@ -4681,9 +4681,16 @@ async function openSpec(spec) {
 }
 
 /** A file in the terminal's editor ($VISUAL, else $EDITOR, else vi), in the
- *  tab's terminal; in a new tab there when its shell is busy. */
-async function editInTerminal(S, file) {
-  if (!S || S.shellBusy || S.raw || S.plugin) {
+ *  tab's terminal; in a new tab there when its shell is busy. beside: in a new
+ *  pane on the right, which goes when the editor exits. editor: this command
+ *  instead, if it's installed. */
+async function editInTerminal(S, file, { beside = false, editor = "" } = {}) {
+  if (beside) {
+    const back = focusedPane?.sid ?? null;
+    const cwd = S?.cwd;
+    S = await splitPane("row", () => newSession(undefined, cwd ? { cwd } : {}));
+    if (S) { S.afterEdit = back; S.editing = file; }
+  } else if (!S || S.shellBusy || S.raw || S.plugin) {
     // A tab just for the editor: when it exits, the tab it covered comes back
     // and this one goes.
     const back = focusedPane?.sid ?? null;
@@ -4691,6 +4698,7 @@ async function editInTerminal(S, file) {
     if (S && back != null && back !== S.sid) S.afterEdit = back;
   }
   if (!S) return;
+  if (editor && shellCommands.has(editor)) return runShell(S, `${editor} ${shq(file)}`, { raw: true });
   // eval: so an editor with arguments ("code --wait") works in zsh as in bash.
   const path = shq(file).replace(/[$`"\\]/g, "\\$&");
   await runShell(S, `eval "\${VISUAL:-\${EDITOR:-vi}} ${path}"`, { raw: true });

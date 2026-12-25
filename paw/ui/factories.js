@@ -393,14 +393,14 @@ function factoriesMoreMenu(x, y) {
 }
 
 /** Pick the Kubernetes cluster whose factories show here, from kubectl's contexts. */
-async function clusterMenu(x, y) {
+async function clusterMenu(x, y, then) {
   let list;
   try { list = await invoke("cluster_contexts"); }
   catch (e) { contextMenu(x, y, [{ head: tx("Connect to a Cluster") }, { note: String(e) }]); return; }
   contextMenu(x, y, [
     { head: tx("Connect to a Cluster") },
     { note: list.length ? tx("Paw reaches it with your kubectl sign-in. Paw's operator has to be installed there.") : tx("kubectl knows no cluster yet.") },
-    ...list.map((name) => ({ label: name, run: () => connectCluster(name) })),
+    ...list.map((name) => ({ label: name, run: async () => { if (await connectCluster(name)) then?.(); } })),
   ]);
 }
 
@@ -416,6 +416,59 @@ async function connectCluster(name) {
     if (S) sys(S, tx("✗ Couldn't connect to the cluster {name}: {error}", { name, error: e }));
     return false;
   }
+}
+
+const deploying = new Set(); // ids of the factories on their way to the cluster
+
+function deployButton(id) {
+  const c = factoryState.cluster, busy = deploying.has(id);
+  const title = c ? tx("Run this factory on the Kubernetes cluster {name}, each node in a sandbox of its own", { name: c.context }) : tx("Run this factory on a Kubernetes cluster, each node in a sandbox of its own");
+  return `<button class="tk-btn" data-fact="deploy"${busy ? " disabled" : ""} title="${esc(title)}">${busy ? tx("Deploying…") : tx("Deploy to cluster")}</button>`;
+}
+
+/** What deploying means for this factory, from what the cluster said. */
+function deployNotes(p) {
+  const out = [];
+  if (p.exists) out.push(tx("It replaces the version there. Runs that are going finish with the old one."));
+  for (const m of p.models ?? []) {
+    out.push(m.why === "key" ? tx("⚠ The cluster has no key for {provider}: nodes with its models fail until the Secret {secret} is there.", { provider: m.provider, secret: m.secret })
+      : tx("⚠ The cluster isn't set up for {provider}: nodes with its models fail.", { provider: m.provider }));
+  }
+  if (p.starts) out.push(tx("⚠ It starts runs by itself, from now on in the cluster too. Pause its trigger here if it should only run there."));
+  out.push(p.project ? tx("Its nodes work on {git}.", { git: p.project }) : tx("Each run starts with an empty folder, not with a folder of this Mac."));
+  if (p.own) out.push(tx("Your own skills and MCP servers aren't in the cluster: nodes go without them."));
+  if (p.sandbox) out.push(tx("Its sandbox settings don't apply there: each node has a sandbox of its own."));
+  return out;
+}
+
+/** Put a factory of this Mac into the connected cluster (asks first), or a new
+ *  version of it. Not connected: pick the cluster, then go on. */
+async function deployFactory(S, id, at) {
+  if (deploying.has(id)) return;
+  if (!factoryState.cluster) return clusterMenu(at.left, at.bottom + 4, () => deployFactory(S, id, at));
+  const name = factoryById(id)?.factory?.name || id;
+  const link = (to) => `<a href="#" class="task-link" data-open-factory="${esc(to)}" title="${esc(tx("Open this factory"))}">${esc(name)}</a>`;
+  const args = { factory: id, model: defaultPawModel() || null };
+  // Until it's there or not: no second one of the same.
+  const busy = (on) => { deploying[on ? "add" : "delete"](id); renderFactoryTabs(); };
+  busy(true);
+  try {
+    const p = await invoke("cluster_deploy", { ...args, check: true });
+    const cluster = esc(p.context);
+    if (p.same) { info(S, tx("{factory} is in the cluster {name} already, just as it is here.", { factory: link(`cluster:${p.name}`), name: cluster })); return; }
+    busy(false); // it waits for you now (asking again answers this one with no)
+    const yes = await askSure(p.exists ? tx("Deploy the new version of “{factory}” to the cluster {name}?", { factory: name, name: p.context }) : tx("Deploy “{factory}” to the cluster {name}?", { factory: name, name: p.context }),
+      { S, head: "", yes: p.exists ? tx("Replace it") : tx("Deploy"), safe: !p.exists, detail: deployNotes(p).join("\n") });
+    if (!yes || deploying.has(id)) return;
+    busy(true);
+    const done = await invoke("cluster_deploy", { ...args, version: p.version });
+    await factoryState.loading;
+    await loadFactories();
+    info(S, done.picked ? tx("✓ {factory} is in the cluster {name}. Open it there to run it.", { factory: link(done.id), name: cluster })
+      : tx("{factory} is sent to the cluster {name}, but Paw's operator hasn't picked it up yet.", { factory: esc(name), name: cluster }));
+  } catch (e) {
+    sys(S, tx("✗ “{factory}” wasn't deployed: {error}", { factory: name, error: e }));
+  } finally { busy(false); }
 }
 
 async function disconnectCluster() {
@@ -567,7 +620,7 @@ function factoryDotState(S) {
 
 function factoryBanner(S) {
   if (inCluster(S.factory.id)) {
-    pushLine(S, { stream: "system", ts: Date.now(), text: tx("— factory {id} runs in the cluster {name}. Ask {agent} below about it; to change it, change its file and apply it again.", { id: plainId(S.factory.id), name: factoryState.cluster?.context ?? "", agent: S.agent.name }) });
+    pushLine(S, { stream: "system", ts: Date.now(), text: tx("— factory {id} runs in the cluster {name}. Ask {agent} below about it; to change it, change its file and deploy it again.", { id: plainId(S.factory.id), name: factoryState.cluster?.context ?? "", agent: S.agent.name }) });
     return;
   }
   pushLine(S, { stream: "system", ts: Date.now(), text: tx("— factory {id}: ask {agent} below to change it (nodes, prompts, models, triggers). Run a task runs it in the background.", { id: S.factory.id, agent: S.agent.name }) });
@@ -762,6 +815,7 @@ function renderFactoryView(S, host) {
     f?.factory && `<button class="tk-btn primary" data-fact="run" title="${esc(going ? tx("Start a run in {folder} (alongside the runs going)", { folder: runFolderNow }) : tx("Start a run in {folder}", { folder: runFolderNow }))}">${tx("Run a task")}</button>`,
     run?.state === "running" && `<button class="tk-btn" data-fact="stop" title="${esc(tx("Stop this task ({run})", { run: shortRunId(run.id) }))}">${tx("Stop task")}</button>`,
     f && !there && `<button class="tk-btn" data-fact="edit" title="${esc(tildify(f.path))}">${tx("Edit file")}</button>`,
+    f?.factory && !there && deployButton(S.factory.id),
     // Last, away from Run a task: pausing stops the trigger from listening.
     triggerOf(S.factory.id) && `<button class="tk-btn" data-fact="pause" title="${esc(triggerOf(S.factory.id).paused ? tx("Let the trigger start runs again") : tx("Stop the trigger from starting runs (Run a task still works)"))}">${triggerOf(S.factory.id).paused ? tx("Resume trigger") : tx("Pause trigger")}</button>`,
   ].filter(Boolean).join("");
@@ -781,7 +835,7 @@ function renderFactoryView(S, host) {
       : c.state === "connecting" ? tx("Connecting…") : tx("There's no factory “{id}” in {dir} any more.", { id: esc(plainId(S.factory.id)), dir: esc(c.context) })}</div>`
       : `<div class="tk-empty">${tx("There's no factory “{id}” in {dir} any more.", { id: esc(S.factory.id), dir: esc(tildify(factoryState.dir)) })}</div>`;
   } else if (!plan) {
-    body = `<div class="tk-empty fa-broken"><b>${tx("{file} can't be read.", { file: esc(there ? plainId(f.id) : `${f.id}.yaml`) })}</b><div class="tk-err">${esc(f.error ?? "")}</div><div class="tk-dim">${there ? tx("Fix its file and apply it to the cluster again.") : tx("Fix the file (Edit file), or ask {agent} below to fix it.", { agent: esc(S.agent.name) })}</div></div>`;
+    body = `<div class="tk-empty fa-broken"><b>${tx("{file} can't be read.", { file: esc(there ? plainId(f.id) : `${f.id}.yaml`) })}</b><div class="tk-err">${esc(f.error ?? "")}</div><div class="tk-dim">${there ? tx("Fix its file and deploy it again.") : tx("Fix the file (Edit file), or ask {agent} below to fix it.", { agent: esc(S.agent.name) })}</div></div>`;
   } else {
     const vsplit = `<div class="tk-vsplit" title="${esc(tx("Drag to resize · double-click to reset"))}"></div>`;
     const loop = repeats(plan.def) ? " fa-loop" : "";
@@ -1372,7 +1426,7 @@ function nodeMenu(S, id, x, y, more = []) {
   const title = node?.title?.trim() || id;
   const editFile = f && !inCluster(S.factory.id) ? [{ label: tx("Edit file"), run: () => editFactoryFile(S, f).catch((err) => sys(S, `✗ ${err}`)) }] : [];
   const only = (note) => contextMenu(x, y, [{ head: title }, { note }, ...editFile, ...more]);
-  if (inCluster(S.factory.id)) return only(tx("This factory runs in the cluster: change its file and apply it again."));
+  if (inCluster(S.factory.id)) return only(tx("This factory runs in the cluster: change its file and deploy it again."));
   if (!node) return only(def || !f ? tx("This node isn't in the factory's file any more.") : tx("The factory's file can't be read: fix it first."));
   if (node.wait) return only(tx("A wait node runs no agent, so it has no model, sandbox or approval level."));
 
@@ -2096,7 +2150,7 @@ async function factoryClick(S, e, P) {
   if (!b || b.tagName === "SELECT") return;
   // Stop, Retry, Skip and approvals act on the run shown.
   const run = factoryPlan(S)?.run;
-  if (inCluster(S.factory.id) && ["rundir", "par-up", "par-down", "edit"].includes(b.dataset.fact)) return;
+  if (inCluster(S.factory.id) && ["rundir", "par-up", "par-down", "edit", "deploy"].includes(b.dataset.fact)) return;
   const fail = (err) => sys(S, `✗ ${err}`);
   try {
     switch (b.dataset.fact) {
@@ -2151,6 +2205,7 @@ async function factoryClick(S, e, P) {
       }
       case "session": if (run && S.factory.selected) await openNodeSession(S, run.id, S.factory.selected); break;
       case "stop": if (run?.state === "running") await invoke("factory_stop", { run: run.id }); break;
+      case "deploy": deployFactory(S, S.factory.id, b.getBoundingClientRect()); break;
       case "pause": {
         const t = triggerOf(S.factory.id);
         if (t) { await invoke("factory_pause", { factory: S.factory.id, paused: !t.paused }); await loadFactories(); }

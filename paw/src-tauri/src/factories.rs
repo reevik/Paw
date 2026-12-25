@@ -472,6 +472,24 @@ pub fn parse(text: &str) -> Result<Factory, String> {
     Ok(f)
 }
 
+/// What a factory may not have on a cluster (`cluster/`): there's no computer
+/// whose files or commands it could watch.
+#[allow(dead_code)] // not in a node's own program
+pub fn check_for_cluster(f: &Factory) -> Result<(), String> {
+    for n in &f.nodes {
+        let what = match n.wait.as_ref().map(|w| w.kind()) {
+            Some(Ok(WaitKind::Command(_))) => "a command",
+            Some(Ok(WaitKind::File(_))) => "a file",
+            _ => continue,
+        };
+        return Err(format!("“{}” waits for {what}. On a cluster a node can wait for your approval, a time or a webhook.", n.id));
+    }
+    if f.trigger.as_ref().is_some_and(|t| t.watch.is_some() || t.file.is_some()) {
+        return Err("Its trigger watches a command or a file. On a cluster a factory starts on a schedule, a webhook or a topic.".into());
+    }
+    Ok(())
+}
+
 pub fn check(f: &Factory) -> Result<(), String> {
     if f.name.trim().is_empty() {
         return Err("The factory needs a name.".into());

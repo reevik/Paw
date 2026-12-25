@@ -12,6 +12,7 @@
 //! What's from the cluster is told apart by its ids: a factory's id starts with
 //! `cluster:`, and its nodes' agents are numbered from `AGENTS` on.
 
+use crate::factories::{self, Factory};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
@@ -468,6 +469,7 @@ pub async fn route(app: &AppHandle, cmd: &str, a: &Value) -> Option<Result<Value
     match cmd {
         "cluster_contexts" => return Some(contexts().await.map(|l| json!(l))),
         "cluster_connect" => return Some(connect(app, a["context"].as_str().unwrap_or("").trim()).await),
+        "cluster_deploy" => return Some(deploy(app, a).await),
         "cluster_disconnect" => {
             {
                 let c = app.state::<Cluster>();
@@ -559,6 +561,173 @@ async fn remote(app: &AppHandle, context: &str, base: u32, cmd: &str, mut a: Val
     Ok(v)
 }
 
+// ---------- deploying a factory from here ----------
+
+/// The namespace of the Factory resources the operator reads.
+const NAMESPACE: &str = "paw";
+/// The operator reads the resources every few seconds.
+const PICKED_UP: Duration = Duration::from_secs(20);
+
+/// A factory's name as a Kubernetes resource: lower case, `-` for `_`.
+fn resource_name(id: &str) -> Result<String, String> {
+    let name = id.to_lowercase().replace('_', "-");
+    let name = name.trim_matches('-');
+    if name.is_empty() || name.len() > 63 {
+        return Err(format!("“{id}” can't be a name in Kubernetes: rename the factory's file."));
+    }
+    Ok(name.to_string())
+}
+
+/// A factory file's text as a resource's `spec.factory`. Its folder is on this
+/// Mac, so it stays here. `model`: the one nodes that name none use here, so
+/// they use the same there.
+fn for_cluster(text: &str, model: Option<&str>) -> Result<(Value, Factory), String> {
+    let def = factories::parse(text)?;
+    let mut v: Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+    let m = v.as_object_mut().ok_or("The factory's file can't be read.")?;
+    m.remove("folder");
+    if def.model.trim().is_empty() && def.nodes.iter().any(|n| !n.is_wait() && n.model.trim().is_empty()) {
+        if let Some(model) = model.filter(|m| m.contains('/')) {
+            m.insert("model".into(), json!(model));
+        }
+    }
+    let def: Factory = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+    factories::check_for_cluster(&def)?;
+    Ok((v, def))
+}
+
+/// Two definitions the same, but for the folder (the operator sets its own).
+fn same_def(a: &Value, b: &Value) -> bool {
+    let plain = |v: &Value| {
+        serde_json::from_value::<Factory>(v.clone()).ok().map(|mut f| {
+            f.folder.clear();
+            json!(f)
+        })
+    };
+    plain(a).is_some_and(|a| Some(a) == plain(b))
+}
+
+/// The model providers its nodes use.
+fn providers(def: &Factory) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for n in def.nodes.iter().filter(|n| !n.is_wait()) {
+        let model = [&n.model, &def.model].into_iter().map(|m| m.trim()).find(|m| !m.is_empty()).unwrap_or("");
+        if model.is_empty() {
+            continue;
+        }
+        let p = crate::paw_agent::split_provider("", model).0.to_string();
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Which of them the cluster can't use, and why: `unset` (the operator doesn't
+/// know the provider) or `key` (its Secret isn't there). What we may not read
+/// isn't reported.
+async fn missing_models(context: &str, def: &Factory) -> Vec<Value> {
+    let Ok(text) = kubectl(&[&at(context), "-n", "paw-system", "get", "configmap", "paw-config", "-o", "jsonpath={.data.config\\.json}"], None, CALL).await else { return vec![] };
+    let Ok(config) = serde_json::from_str::<Value>(&text) else { return vec![] };
+    let mut out = vec![];
+    for p in providers(def) {
+        let m = &config["models"][&p];
+        if !m.is_object() {
+            out.push(json!({ "provider": p, "why": "unset" }));
+            continue;
+        }
+        let mut at_secret = m["secret"].as_str().unwrap_or("").split('/');
+        if let (Some(ns), Some(name)) = (at_secret.next().filter(|s| !s.is_empty()), at_secret.next()) {
+            // As a table: Kubernetes sends the name and age then, not what's in it.
+            if kubectl(&[&at(context), "-n", ns, "get", "secret", name, "--no-headers", "--ignore-not-found"], None, CALL).await.is_ok_and(|t| t.trim().is_empty()) {
+                out.push(json!({ "provider": p, "why": "key", "secret": format!("{ns}/{name}") }));
+            }
+        }
+    }
+    out
+}
+
+/// Put a factory of this Mac into the cluster, or a new version of it. With
+/// `check`: only say what that would do. What the resource says besides the
+/// factory (its project, hosts, sandboxes) stays as it is.
+async fn deploy(app: &AppHandle, a: &Value) -> Result<Value, String> {
+    let c = app.state::<Cluster>();
+    let (context, turn) = {
+        let s = c.s.lock().unwrap();
+        (s.context.clone(), s.turn)
+    };
+    if context.is_empty() {
+        return Err("Paw isn't connected to a cluster.".into());
+    }
+    let id = a["factory"].as_str().unwrap_or("");
+    let dir = factories::runner::factories_dir().ok_or("Paw can't find its folder (~/.paw).")?;
+    let found = factories::load_all(&dir).into_iter().find(|f| f.id == id).ok_or_else(|| format!("There's no factory “{id}”."))?;
+    let text = std::fs::read_to_string(&found.path).map_err(|e| e.to_string())?;
+    let (value, def) = for_cluster(&text, a["model"].as_str())?;
+    let name = resource_name(id)?;
+    let there = kubectl(&[&at(&context), "-n", NAMESPACE, "get", "factories.paw.dev", &name, "--ignore-not-found", "-o", "json"], None, CALL).await?;
+    let mut there: Value = if there.trim().is_empty() { Value::Null } else { serde_json::from_str(&there).map_err(|e| e.to_string())? };
+    // Its generation counts what the resource says, not its status (which changes with every run).
+    let version = if there.is_object() { json!(format!("{}/{}", there["metadata"]["uid"].as_str().unwrap_or(""), there["metadata"]["generation"])) } else { Value::Null };
+    if a["check"] == true {
+        let was = match &there["spec"]["factory"] {
+            Value::String(t) => serde_yaml::from_str(t).unwrap_or(Value::Null),
+            v => v.clone(),
+        };
+        return Ok(json!({
+            "name": name,
+            "context": context,
+            "version": version,
+            "exists": there.is_object(),
+            "same": same_def(&was, &value),
+            "project": there.pointer("/spec/project/git"),
+            "starts": def.trigger.is_some() || factories::repeat_of(&def).is_some(),
+            "own": def.nodes.iter().any(|n| n.skills.as_ref().is_some_and(|s| !s.is_empty()) || n.mcp.as_ref().is_some_and(|m| !m.is_empty())),
+            "sandbox": def.sandbox.is_some() || def.nodes.iter().any(|n| n.sandbox.is_some()),
+            "models": missing_models(&context, &def).await,
+        }));
+    }
+    // You agreed to replace what was there then (or to a new one).
+    if a["version"] != version {
+        return Err("It has changed in the cluster meanwhile. Deploy it again to see what's there now.".into());
+    }
+    let verb = if there.is_object() { "replace" } else { "create" };
+    if there.is_object() {
+        there["spec"]["factory"] = value.clone();
+    } else {
+        there = json!({ "apiVersion": "paw.dev/v1alpha1", "kind": "Factory", "metadata": { "name": name, "namespace": NAMESPACE }, "spec": { "factory": value } });
+    }
+    kubectl(&[&at(&context), "-n", NAMESPACE, verb, "-f", "-"], Some(there.to_string()), CALL).await?;
+    // The diagram looks as it does here, unless you moved its boxes there.
+    let full = format!("{PREFIX}{name}");
+    if let Some(l) = found.layout.filter(|_| !layouts().contains_key(&full)) {
+        let _ = set_layout(&full, l);
+    }
+    // Until the operator has it, so it's in the list when we say it's done.
+    let since = Instant::now();
+    let mut picked = false;
+    while !picked && since.elapsed() < PICKED_UP {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let Ok(list) = ask(&context, "factory_list", &json!({})).await else { continue };
+        picked = list["factories"].as_array().into_iter().flatten().any(|f| f["id"] == name.as_str() && same_def(&f["factory"], &value));
+        if picked {
+            let mut s = c.s.lock().unwrap();
+            if s.turn == turn {
+                s.take_list(&list);
+            }
+        }
+    }
+    if picked {
+        publish(app, "factory:cluster", json!({}));
+    } else {
+        let status = kubectl(&[&at(&context), "-n", NAMESPACE, "get", "factories.paw.dev", &name, "-o", "jsonpath={.status.message}"], None, CALL).await.unwrap_or_default();
+        if !status.trim().is_empty() {
+            return Err(format!("The cluster can't use it: {}", status.trim()));
+        }
+    }
+    Ok(json!({ "id": full, "context": context, "picked": picked }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,6 +779,31 @@ mod tests {
         assert_ne!(gate(1)[0].0, gate(2)[0].0);
         let call = run("running", json!({ "id": "plan", "agent": 5, "approval": { "request": 7, "label": "$ make" } }));
         assert_eq!(needs(&call)[0].2, "Waiting for your approval: $ make");
+    }
+
+    #[test]
+    fn a_factory_from_here_as_the_clusters() {
+        let text = "name: Ship it\nfolder: ~/code/app\nnodes:\n- id: a\n  prompt: Look.\n- id: b\n  needs: [a]\n  model: anthropic/claude-x\n  prompt: Do.\n";
+        let (v, def) = for_cluster(text, Some("ollama/gemma4")).unwrap();
+        assert!(v.get("folder").is_none());
+        assert_eq!((v["model"].as_str(), v["nodes"][1]["model"].as_str()), (Some("ollama/gemma4"), Some("anthropic/claude-x")));
+        // Only what the file says, not every setting it could have.
+        assert_eq!(v["nodes"][0], json!({ "id": "a", "prompt": "Look." }));
+        assert_eq!(providers(&def), ["ollama", "anthropic"]);
+        // The operator's own reading of it is the same; another prompt isn't.
+        let mut back = json!(def);
+        back["folder"] = json!("/work/ship-it");
+        assert!(same_def(&back, &v));
+        back["nodes"][0]["prompt"] = json!("Look twice.");
+        assert!(!same_def(&back, &v));
+        assert!(!same_def(&Value::Null, &v));
+        // A model of its own stays.
+        assert_eq!(for_cluster(&text.replace("name: Ship it", "name: Ship it\nmodel: ollama/x"), Some("a/b")).unwrap().0["model"], "ollama/x");
+        // What a cluster can't do is said before anything is sent.
+        assert!(for_cluster("name: W\nnodes:\n- id: w\n  wait: test -f x\n", None).unwrap_err().contains("waits for a command"));
+        assert!(for_cluster(&format!("{text}trigger: {{ file: ~/in }}\n"), None).unwrap_err().contains("watches"));
+        assert_eq!(resource_name("My_Factory-").unwrap(), "my-factory");
+        assert!(resource_name("__").is_err());
     }
 
     #[test]

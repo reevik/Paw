@@ -92,6 +92,12 @@ its sandbox is working or asleep.
 Paw goes through `kubectl` and keeps no credentials, only the context's name.
 Closing or disconnecting Paw doesn't stop anything in the cluster.
 
+**Deploy to cluster**, in the view of a factory on this Mac, puts it there: Paw
+says what will be different in the cluster, asks, and writes the `Factory`
+resource. Deploying again replaces only `spec.factory`; a project, hosts or
+sandbox sizes set on the resource stay. The factory's folder isn't sent, and
+nodes that name no model get the one they use here.
+
 ## Limits
 
 - Runs that are working when the operator restarts are interrupted. Retry goes
@@ -102,4 +108,4 @@ Closing or disconnecting Paw doesn't stop anything in the cluster.
 - The operator's API has no sign-in of its own. Access goes through
   Kubernetes, but any pod in the cluster can reach the service.
 - Paw's window shows and runs the cluster's factories, but doesn't change them:
-  change the file and apply it again.
+  change the file and deploy or apply it again.

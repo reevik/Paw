@@ -2,7 +2,7 @@
 //! the factory files Paw's runner reads, and their status written back.
 
 use crate::config::{self, ClusterSpec};
-use crate::factories::{self, runner::Runner, WaitKind};
+use crate::factories::{self, runner::Runner};
 use reqwest::{Certificate, Client, Method};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -119,18 +119,7 @@ fn take_over(dir: &std::path::Path, name: &str, spec: &Value) -> Result<(), Stri
     if let Some(n) = cluster.nodes.keys().find(|n| !def.nodes.iter().any(|d| d.id == **n)) {
         return Err(format!("spec.nodes names “{n}”, which the factory doesn't have."));
     }
-    for n in &def.nodes {
-        match n.wait.as_ref().map(|w| w.kind()) {
-            Some(Ok(WaitKind::Command(_))) => return Err(format!("“{}” waits for a command. On a cluster a node can wait for your approval, a time or a webhook.", n.id)),
-            Some(Ok(WaitKind::File(_))) => return Err(format!("“{}” waits for a file. On a cluster a node can wait for your approval, a time or a webhook.", n.id)),
-            _ => {}
-        }
-    }
-    if let Some(t) = &def.trigger {
-        if t.watch.is_some() || t.file.is_some() {
-            return Err("Its trigger watches a command or a file. On a cluster a factory starts on a schedule, a webhook or a topic.".into());
-        }
-    }
+    factories::check_for_cluster(&def)?;
     // Where the project is in every sandbox; here it stays empty.
     def.folder = format!("/work/{name}");
     std::fs::create_dir_all(&def.folder).map_err(|e| format!("{}: {e}", def.folder))?;

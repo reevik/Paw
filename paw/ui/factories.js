@@ -9,7 +9,13 @@
 //
 // Loaded before app.js; everything here only runs when app.js calls it.
 
-const factoryState = { dir: "", list: [], runs: new Map(), loaded: false, loading: null, triggers: { factories: {} } };
+const factoryState = { dir: "", list: [], runs: new Map(), loaded: false, loading: null, triggers: { factories: {} }, cluster: null };
+
+// Factories that run on a Kubernetes cluster (src-tauri/src/cluster.rs) are in
+// the same list, told apart by their id. Their file and folders aren't here.
+const inCluster = (id) => String(id ?? "").startsWith("cluster:");
+/** The factory's name without that. */
+const plainId = (id) => String(id ?? "").replace(/^cluster:/, "");
 
 const RUN_STATE_TEXT = { running: tx("running"), done: tx("done"), failed: tx("failed"), stopped: tx("stopped") };
 
@@ -20,6 +26,10 @@ function loadFactories() {
       factoryState.dir = r.dir ?? "";
       factoryState.list = r.factories ?? [];
       if (r.triggers) factoryState.triggers = r.triggers;
+      factoryState.cluster = r.cluster ?? null;
+      // The cluster's runs go with it (disconnected, or another one).
+      const here = new Set((r.runs ?? []).map((x) => x.id));
+      for (const [id, x] of factoryState.runs) if (inCluster(x.factory) && !here.has(id)) factoryState.runs.delete(id);
       for (const run of r.runs ?? []) {
         // Lists come without the nodes' logs: keep the ones we have.
         const old = factoryState.runs.get(run.id);
@@ -66,9 +76,14 @@ function initFactories() {
   });
   listen("factory:triggers", ({ payload }) => {
     if (!payload?.triggers) return;
-    factoryState.triggers = payload.triggers;
+    // Only the ones here: the cluster's stay.
+    const theirs = Object.entries(factoryState.triggers.factories ?? {}).filter(([id]) => inCluster(id));
+    factoryState.triggers = { ...payload.triggers, factories: { ...payload.triggers.factories, ...Object.fromEntries(theirs) } };
     renderFactoryTabs();
   });
+  // Connected, disconnected, or other factories in the cluster. (A list that's
+  // on its way may be from before that.)
+  listen("factory:cluster", async () => { await factoryState.loading; loadFactories(); });
   // Countdowns to the next scheduled run.
   setInterval(() => { if (curS()?.factory && Object.keys(factoryState.triggers.factories ?? {}).length) renderFactoryTabs(); }, 15000);
   // Factory files change outside Paw too (an editor, an agent): look again.
@@ -81,6 +96,7 @@ function initFactories() {
     const r = e.currentTarget.getBoundingClientRect();
     factoriesMoreMenu(r.left, r.bottom + 4);
   });
+  setInterval(() => { const S = curS(); if (S?.factory && inCluster(S.factory.id) && factoryState.cluster?.state === "connected") clusterDetails(shownRun(S)); }, CLUSTER_LOOK_MS);
   loadFactories();
 }
 
@@ -104,7 +120,7 @@ async function editFactoryFile(S, f) {
  *  One more look after the tab closes (:wq saves and closes at once). */
 let editedBefore = new Set();
 async function lookAtEdited() {
-  const now = new Set(factoryState.list.map((f) => f.path)
+  const now = new Set(factoryState.list.map((f) => f.path).filter(Boolean)
     .filter((p) => terminalEditing(p) || [...sessions.values()].some((T) => T.plugin?.file === p)));
   const paths = new Set([...now, ...editedBefore]);
   editedBefore = now;
@@ -160,6 +176,9 @@ function repeatText(r) {
   return goOn ? tx("Starts again when a run finishes, even a failed one") : tx("Starts again when a run finishes; a failed run stops the loop");
 }
 
+/** Where programs in the cluster reach its webhooks and topics. */
+const CLUSTER_HOOKS = "http://paw-operator.paw-system.svc";
+
 function triggerHtml(id, def) {
   const t = def.trigger ?? {};
   const rep = def.repeat && def.repeat !== false ? repeatText(def.repeat) : "";
@@ -180,14 +199,16 @@ function triggerHtml(id, def) {
     const queued = par === 1 ? tx("<b>{n} queued</b> · runs of this factory go one at a time", { n: st.waiting })
       : tx("<b>{n} queued</b> · runs of this factory go {par} at a time", { n: st.waiting, par });
     parts.push(`<div class="fa-waiting"><div>${queued}</div>
-      <button class="tk-btn primary" data-fact="par-up" title="${esc(tx("Let one more run go at the same time"))}">${tx("Allow {n} at once", { n: par + 1 })}</button></div>`);
+      ${inCluster(id) ? "" : `<button class="tk-btn primary" data-fact="par-up" title="${esc(tx("Let one more run go at the same time"))}">${tx("Allow {n} at once", { n: par + 1 })}</button>`}</div>`);
   }
   const edits = def.nodes.some((n) => !n.wait && n.edits !== false);
-  parts.push(`<div class="fa-par"><span class="tk-dim">${tx("Runs at once")}</span>
+  const there = inCluster(id);
+  if (there) { if (par > 1) parts.push(`<div class="tk-dim">${tx("Up to {n} runs at once", { n: par })}</div>`); }
+  else parts.push(`<div class="fa-par"><span class="tk-dim">${tx("Runs at once")}</span>
     <button class="fa-zb" data-fact="par-down" title="${esc(tx("Fewer runs at the same time"))}"${par <= 1 ? " disabled" : ""}>−</button><b>${par}</b><button class="fa-zb" data-fact="par-up" title="${esc(tx("More runs at the same time"))}"${par >= 20 ? " disabled" : ""}>+</button></div>`);
-  if (par > 1 && edits) parts.push(`<div class="tk-dim">${tx("These runs share {folder} unless they're started in another folder: they take turns changing files there, but they'd also switch its git branch under each other.", { folder: esc(def.folder?.trim() || "~") })}</div>`);
+  if (par > 1 && edits && !there) parts.push(`<div class="tk-dim">${tx("These runs share {folder} unless they're started in another folder: they take turns changing files there, but they'd also switch its git branch under each other.", { folder: esc(def.folder?.trim() || "~") })}</div>`);
   if (!st) {
-    parts.push(`<div class="tk-dim">${tx("Paw's background process hasn't picked this up yet.")}</div>`);
+    parts.push(`<div class="tk-dim">${inCluster(id) ? tx("The cluster hasn't picked this up yet.") : tx("Paw's background process hasn't picked this up yet.")}</div>`);
     return parts.join("");
   }
   const bits = [];
@@ -198,11 +219,12 @@ function triggerHtml(id, def) {
   if (st.last_check?.output?.trim() && !st.last_check.ok) parts.push(`<details class="tk-fold"><summary>${tx("Check output")}</summary><div class="tk-pre">${esc(st.last_check.output.trim())}</div></details>`);
   if (t.topic) {
     const port = factoryState.triggers.port || 4747, topic = /^[a-z0-9._/-]+$/.test(t.topic) ? t.topic : "slack";
-    parts.push(`<div class="fa-hook"><div class="tk-dim">${tx("Events come from plugins (paw.events.emit), from Paw (factory/<id> when a run ends), or a POST, for example")}</div><div class="tk-pre">curl -X POST -d '{"text":"hi"}' http://127.0.0.1:${port}/events/${esc(topic.replace(/\/?\*$/, "") || "test")}</div></div>`);
+    parts.push(`<div class="fa-hook"><div class="tk-dim">${tx("Events come from plugins (paw.events.emit), from Paw (factory/<id> when a run ends), or a POST, for example")}</div><div class="tk-pre">curl -X POST -d '{"text":"hi"}' ${there ? CLUSTER_HOOKS + "/topics" : `http://127.0.0.1:${port}/events`}/${esc(topic.replace(/\/?\*$/, "") || "test")}</div></div>`);
   }
   if (st.webhook) {
     const token = st.webhook_secret ? ` -H "X-Paw-Token: <secret>"` : "";
     const hookNote = st.webhook_secret ? tx("The body goes to the nodes as the trigger's payload. The secret from the file has to come along (X-Paw-Token, or ?token=).")
+      : there ? tx("The body goes to the nodes as the trigger's payload. Anything in the cluster can call it; give the webhook a secret to require one.")
       : tx("The body goes to the nodes as the trigger's payload. Anything on this Mac can call it; give the webhook a secret to require one.");
     parts.push(`<div class="fa-hook"><div class="tk-dim">${tx("POST to")}</div><div class="tk-pre">${esc(st.webhook)}</div><div class="tk-dim">${tx("for example")}</div><div class="tk-pre">curl -X POST${esc(token)} -d @alert.json ${esc(st.webhook)}</div><div class="tk-dim">${hookNote}</div></div>`);
     if (factoryState.triggers.server_error) parts.push(`<div class="tk-warn">${esc(factoryState.triggers.server_error)}</div>`);
@@ -216,7 +238,8 @@ function renderFactoryNav() {
   const list = factoryState.list;
   const count = $("factories-count");
   if (count) count.textContent = list.length || "";
-  if (!list.length) {
+  const cluster = factoryState.cluster;
+  if (!list.length && !cluster) {
     body.innerHTML = `<div class="sk-empty">${factoryState.loaded ? tx("No factories yet. + makes one.") : "…"}</div>`;
     return;
   }
@@ -224,9 +247,10 @@ function renderFactoryNav() {
   // The filter, and pinned ones first.
   const q = navFilter("factories");
   const shown = list.filter((f) => navMatches(q, f.factory?.name, f.id, f.factory?.description, factoryStatus(f.id)));
-  if (!shown.length) { body.innerHTML = `<div class="sk-empty">${tx("No factories match.")}</div>`; return; }
+  if (!shown.length && list.length) { body.innerHTML = `<div class="sk-empty">${tx("No factories match.")}</div>`; return; }
   const pinned = shown.filter((f) => isPinned("factories", f.id));
-  const rest = shown.filter((f) => !isPinned("factories", f.id));
+  const rest = shown.filter((f) => !isPinned("factories", f.id) && !inCluster(f.id));
+  const theirs = shown.filter((f) => !isPinned("factories", f.id) && inCluster(f.id));
   const row = (f) => {
     const run = runsOf(f.id)[0];
     const going = runsOf(f.id).filter((r) => r.state === "running");
@@ -237,7 +261,17 @@ function renderFactoryNav() {
       <span class="nav-text"><span class="nav-name">${esc(f.factory?.name || f.id)}</span><span class="nav-status">${esc(factoryStatus(f.id))}</span></span>
       ${needs ? `<span class="tab-badge">${needs}</span>` : ""}${pinButton("factories", f.id)}</div>`;
   };
-  body.innerHTML = (pinned.length ? `<div class="nav-pinned">${pinnedHead()}${pinned.map(row).join("")}</div>` : "") + rest.map(row).join("");
+  body.innerHTML = (pinned.length ? `<div class="nav-pinned">${pinnedHead()}${pinned.map(row).join("")}</div>` : "") + rest.map(row).join("") + (cluster ? clusterNavHtml(cluster, theirs.map(row).join("")) : "");
+}
+
+/** The sidebar's part for the connected cluster: its factories, or why they aren't there. */
+function clusterNavHtml(c, rows) {
+  const lost = c.state === "error";
+  const note = lost ? tx("Can't reach it: {error}", { error: c.error || "?" })
+    : c.state === "connecting" ? tx("Connecting…")
+    : !factoryState.list.some((f) => inCluster(f.id)) ? tx("No factories in this cluster yet.") : "";
+  return `<div class="nav-cluster"><div class="nav-sub nav-cluster-head" title="${esc(tx("Factories that run on the Kubernetes cluster {name}", { name: c.context }))}"><span class="dot ${lost ? "failed" : "idle"}"></span><span class="sk-sec-title">${tx("Cluster {name}", { name: esc(c.context) })}</span></div>`
+    + `${note ? `<div class="sk-empty">${esc(note)}</div>` : ""}${rows}</div>`;
 }
 
 document.addEventListener("click", (e) => {
@@ -255,10 +289,10 @@ document.addEventListener("contextmenu", (e) => {
   contextMenu(e.clientX, e.clientY, [
     { label: tx("Open"), run: () => openFactory(id) },
     { label: isPinned("factories", id) ? tx("Unpin") : tx("Pin to the top"), run: () => togglePin("factories", id) },
-    "-",
-    { label: tx("Export…"), run: () => exportFactories([id]) },
-    "-",
-    { label: tx("Delete factory…"), run: () => deleteFactory(id) },
+    ...(inCluster(id) ? [] : ["-",
+      { label: tx("Export…"), run: () => exportFactories([id]) },
+      "-",
+      { label: tx("Delete factory…"), run: () => deleteFactory(id) }]),
   ]);
 }, true);
 
@@ -267,7 +301,7 @@ document.addEventListener("contextmenu", (e) => {
 async function exportFactories(ids) {
   const S = curS();
   if (!factoryState.loaded) await loadFactories();
-  ids = ids ?? factoryState.list.map((f) => f.id);
+  ids = (ids ?? factoryState.list.map((f) => f.id)).filter((id) => !inCluster(id));
   if (!ids.length) { if (S) sys(S, tx("— There are no factories to export.")); return null; }
   try {
     const path = await invoke("factories_export", { ids });
@@ -352,7 +386,43 @@ function factoriesMoreMenu(x, y) {
   contextMenu(x, y, [
     { label: tx("Import Factories…"), run: () => importFactories() },
     { label: tx("Export All Factories…"), run: () => exportFactories(null) },
+    "-",
+    factoryState.cluster ? { label: tx("Disconnect from {name}", { name: factoryState.cluster.context }), run: () => disconnectCluster() }
+      : { label: tx("Connect to a Cluster…"), run: () => clusterMenu(x, y) },
   ]);
+}
+
+/** Pick the Kubernetes cluster whose factories show here, from kubectl's contexts. */
+async function clusterMenu(x, y) {
+  let list;
+  try { list = await invoke("cluster_contexts"); }
+  catch (e) { contextMenu(x, y, [{ head: tx("Connect to a Cluster") }, { note: String(e) }]); return; }
+  contextMenu(x, y, [
+    { head: tx("Connect to a Cluster") },
+    { note: list.length ? tx("Paw reaches it with your kubectl sign-in. Paw's operator has to be installed there.") : tx("kubectl knows no cluster yet.") },
+    ...list.map((name) => ({ label: name, run: () => connectCluster(name) })),
+  ]);
+}
+
+async function connectCluster(name) {
+  const S = curS();
+  try {
+    await invoke("cluster_connect", { context: name });
+    await factoryState.loading;
+    await loadFactories();
+    if (S) sys(S, tx("— Connected to the cluster {name}: its factories are in the sidebar.", { name }));
+    return true;
+  } catch (e) {
+    if (S) sys(S, tx("✗ Couldn't connect to the cluster {name}: {error}", { name, error: e }));
+    return false;
+  }
+}
+
+async function disconnectCluster() {
+  try { await invoke("cluster_disconnect"); }
+  catch (e) { const S = curS(); if (S) sys(S, `✗ ${e}`); }
+  await factoryState.loading;
+  await loadFactories();
 }
 
 /** Delete a factory, after asking: its runs stop, its trigger stops listening,
@@ -361,6 +431,11 @@ async function deleteFactory(id) {
   if (!factoryState.loaded) await loadFactories();
   const f = factoryById(id);
   if (!f) return false;
+  if (inCluster(id)) {
+    const S = curS();
+    if (S) sys(S, tx("This factory runs in the cluster. Take it out there: {cmd}", { cmd: `kubectl --context ${factoryState.cluster?.context ?? "…"} -n paw delete factory ${plainId(id)}` }));
+    return false;
+  }
   const name = f.factory?.name || id;
   const going = runsOf(id).filter((r) => r.state === "running").length;
   const detail = (going === 1 ? tx("Its run that's going stops. ") : going > 1 ? tx("Its {n} runs that are going stop. ", { n: going }) : "") +
@@ -421,7 +496,7 @@ const runsOf = (id) => [...factoryState.runs.values()].filter((r) => r.factory =
 /** A run's execution id, short: its UUID's first part. */
 const shortRunId = (id) => String(id ?? "").split("-")[0];
 /** The project folder a run works in. */
-const runFolder = (r) => r?.folder || r?.def?.folder?.trim() || "~";
+const runFolder = (r) => inCluster(r?.factory) ? tx("the cluster") : r?.folder || r?.def?.folder?.trim() || "~";
 /** The folder a run works in, as a full path (like a tab's folder). */
 const runFolderAbs = (r) => {
   const f = runFolder(r).replace(/\/+$/, "");
@@ -481,7 +556,7 @@ async function newFactory(name) {
 
 function factoryTabLabel(S) {
   const f = factoryById(S.factory.id);
-  return f?.factory?.name || S.factory.id;
+  return f?.factory?.name || plainId(S.factory.id);
 }
 
 function factoryDotState(S) {
@@ -491,6 +566,10 @@ function factoryDotState(S) {
 }
 
 function factoryBanner(S) {
+  if (inCluster(S.factory.id)) {
+    pushLine(S, { stream: "system", ts: Date.now(), text: tx("— factory {id} runs in the cluster {name}. Ask {agent} below about it; to change it, change its file and apply it again.", { id: plainId(S.factory.id), name: factoryState.cluster?.context ?? "", agent: S.agent.name }) });
+    return;
+  }
   pushLine(S, { stream: "system", ts: Date.now(), text: tx("— factory {id}: ask {agent} below to change it (nodes, prompts, models, triggers). Run a task runs it in the background.", { id: S.factory.id, agent: S.agent.name }) });
 }
 
@@ -585,6 +664,19 @@ A run goes once through the nodes. Triggers start runs; wait nodes resume a run 
 
 function factoryPrompt(S, text) {
   const f = factoryById(S.factory.id);
+  // One in the cluster: its file isn't here, so it can only be talked about.
+  if (inCluster(S.factory.id)) {
+    const r = shownRun(S);
+    const run = r && { id: r.id, state: r.state, note: r.note, nodes: r.nodes.map((n) => ({ id: n.id, state: n.state, round: n.round, error: n.error, result: String(n.result ?? "").slice(0, 2000) })) };
+    return [
+      `You're helping with a Paw factory: a pipeline of agent nodes. This one runs on the Kubernetes cluster ${factoryState.cluster?.context ?? ""}, as the resource factory/${plainId(S.factory.id)} in the namespace paw.`,
+      FACTORY_FORMAT,
+      `The factory as the cluster has it now (JSON):\n${JSON.stringify(f?.factory ?? r?.def ?? null)}`,
+      run ? `The run the user is looking at (JSON):\n${JSON.stringify(run)}` : "",
+      `What the user wants:\n${text}`,
+      "Its file isn't on this computer, as far as you know. Don't change anything in the cluster yourself (no kubectl apply, edit, patch or delete). If they want the factory changed, say what to change in its YAML; they apply it.",
+    ].filter(Boolean).join("\n\n");
+  }
   const path = f?.path ?? `${factoryState.dir}/${S.factory.id}.yaml`;
   return [
     `You're helping with a Paw factory: a pipeline of agent nodes that Paw runs in the background. Its file is ${tildify(path)}.`,
@@ -638,7 +730,7 @@ function factoryPlan(S) {
       startedAt: r?.started_at ?? null,
       endedAt: r?.ended_at ?? null,
       // A wait node's check is a plain command: never in the sandbox.
-      sandbox: n.wait ? "wait" : nodePolicy(def, n).enabled ? "on" : "off",
+      sandbox: n.wait ? "wait" : inCluster(S.factory.id) || nodePolicy(def, n).enabled ? "on" : "off",
     };
   });
   return { def, run, latest, steps, selected: S.factory.selected };
@@ -664,11 +756,12 @@ function renderFactoryView(S, host) {
   const waiting = triggerOf(S.factory.id)?.waiting ?? 0;
   const stateText = (run ? `${RUN_STATE_TEXT[run.state] ?? run.state} · ${runProgress(run)}` : f?.error ? tx("can't run") : tx("ready")) +
     (going > 1 ? ` · ${tx("{n} runs going", { n: going })}` : "") + (waiting ? ` · ${tx("{n} queued", { n: waiting })}` : "");
-  const runFolderNow = f?.factory?.folder?.trim() || "~";
+  const there = inCluster(S.factory.id);
+  const runFolderNow = there ? tx("the cluster") : f?.factory?.folder?.trim() || "~";
   const buttons = [
     f?.factory && `<button class="tk-btn primary" data-fact="run" title="${esc(going ? tx("Start a run in {folder} (alongside the runs going)", { folder: runFolderNow }) : tx("Start a run in {folder}", { folder: runFolderNow }))}">${tx("Run a task")}</button>`,
     run?.state === "running" && `<button class="tk-btn" data-fact="stop" title="${esc(tx("Stop this task ({run})", { run: shortRunId(run.id) }))}">${tx("Stop task")}</button>`,
-    f && `<button class="tk-btn" data-fact="edit" title="${esc(tildify(f.path))}">${tx("Edit file")}</button>`,
+    f && !there && `<button class="tk-btn" data-fact="edit" title="${esc(tildify(f.path))}">${tx("Edit file")}</button>`,
     // Last, away from Run a task: pausing stops the trigger from listening.
     triggerOf(S.factory.id) && `<button class="tk-btn" data-fact="pause" title="${esc(triggerOf(S.factory.id).paused ? tx("Let the trigger start runs again") : tx("Stop the trigger from starting runs (Run a task still works)"))}">${triggerOf(S.factory.id).paused ? tx("Resume trigger") : tx("Pause trigger")}</button>`,
   ].filter(Boolean).join("");
@@ -676,15 +769,19 @@ function renderFactoryView(S, host) {
     `<option value=""${S.factory.run ? "" : " selected"}>${tx("Latest run")}</option>` +
     runs.map((r) => `<option value="${esc(r.id)}"${S.factory.run === r.id ? " selected" : ""}>${esc(fmtWhen(r.started_at))} · ${esc(RUN_STATE_TEXT[r.state] ?? r.state)} · ${esc(lastPart(runFolder(r)))} · ${esc(shortRunId(r.id))}</option>`).join("")}</select>` : "";
   const head = `<div class="tk-head">
-      <span class="tk-title fa-title" title="${esc([`id: ${S.factory.id}`, f?.factory?.description].filter(Boolean).join("\n"))}"><span class="fa-ico" aria-hidden="true"></span>${esc(f?.factory?.name || S.factory.id)}</span>
+      <span class="tk-title fa-title" title="${esc([`id: ${S.factory.id}`, f?.factory?.description].filter(Boolean).join("\n"))}"><span class="fa-ico" aria-hidden="true"></span>${esc(f?.factory?.name || plainId(S.factory.id))}</span>${there ? `<span class="fa-where" title="${esc(tx("Runs on the Kubernetes cluster {name}", { name: factoryState.cluster?.context ?? "" }))}">${esc(factoryState.cluster?.context ?? tx("cluster"))}</span>` : ""}
       <span class="tk-state st-${esc(state)}">${esc(stateText)}</span>
       ${picker}<span class="grow"></span>${buttons}
     </div>${triggerOf(S.factory.id)?.paused ? `<div class="tk-note fa-paused-note"><span>${tx("The trigger is paused, so it isn't listening: only Run a task starts one.")}</span><button class="tk-btn primary" data-fact="pause">${tx("Resume trigger")}</button></div>` : ""}${run?.note ? `<div class="tk-note">${esc(run.note)}</div>` : ""}`;
   let body;
   if (!f && !run) {
-    body = `<div class="tk-empty">${tx("There's no factory “{id}” in {dir} any more.", { id: esc(S.factory.id), dir: esc(tildify(factoryState.dir)) })}</div>`;
+    const c = factoryState.cluster;
+    body = there ? `<div class="tk-empty">${!c ? tx("This factory runs in a cluster, and Paw isn't connected to one. Connect with ⋯ beside Factories.")
+      : c.state === "error" ? tx("Can't reach the cluster {name}: {error}", { name: esc(c.context), error: esc(c.error) })
+      : c.state === "connecting" ? tx("Connecting…") : tx("There's no factory “{id}” in {dir} any more.", { id: esc(plainId(S.factory.id)), dir: esc(c.context) })}</div>`
+      : `<div class="tk-empty">${tx("There's no factory “{id}” in {dir} any more.", { id: esc(S.factory.id), dir: esc(tildify(factoryState.dir)) })}</div>`;
   } else if (!plan) {
-    body = `<div class="tk-empty fa-broken"><b>${tx("{file} can't be read.", { file: esc(`${f.id}.yaml`) })}</b><div class="tk-err">${esc(f.error ?? "")}</div><div class="tk-dim">${tx("Fix the file (Edit file), or ask {agent} below to fix it.", { agent: esc(S.agent.name) })}</div></div>`;
+    body = `<div class="tk-empty fa-broken"><b>${tx("{file} can't be read.", { file: esc(there ? plainId(f.id) : `${f.id}.yaml`) })}</b><div class="tk-err">${esc(f.error ?? "")}</div><div class="tk-dim">${there ? tx("Fix its file and apply it to the cluster again.") : tx("Fix the file (Edit file), or ask {agent} below to fix it.", { agent: esc(S.agent.name) })}</div></div>`;
   } else {
     const vsplit = `<div class="tk-vsplit" title="${esc(tx("Drag to resize · double-click to reset"))}"></div>`;
     const loop = repeats(plan.def) ? " fa-loop" : "";
@@ -1273,8 +1370,9 @@ function nodeMenu(S, id, x, y, more = []) {
   const f = factoryById(S.factory.id), def = f?.factory;
   const node = def?.nodes.find((n) => n.id === id);
   const title = node?.title?.trim() || id;
-  const editFile = f ? [{ label: tx("Edit file"), run: () => editFactoryFile(S, f).catch((err) => sys(S, `✗ ${err}`)) }] : [];
+  const editFile = f && !inCluster(S.factory.id) ? [{ label: tx("Edit file"), run: () => editFactoryFile(S, f).catch((err) => sys(S, `✗ ${err}`)) }] : [];
   const only = (note) => contextMenu(x, y, [{ head: title }, { note }, ...editFile, ...more]);
+  if (inCluster(S.factory.id)) return only(tx("This factory runs in the cluster: change its file and apply it again."));
   if (!node) return only(def || !f ? tx("This node isn't in the factory's file any more.") : tx("The factory's file can't be read: fix it first."));
   if (node.wait) return only(tx("A wait node runs no agent, so it has no model, sandbox or approval level."));
 
@@ -1806,7 +1904,8 @@ function factorySideHtml(S, plan, f) {
   } else if (wait?.kind === "at") {
     parts.push(`<label class="tk-lbl">${tx("Waits until")}</label><div>${esc(wait.text)}</div>${givesUp}`);
   } else if (wait?.kind === "webhook") {
-    const url = `http://127.0.0.1:${factoryState.triggers.port ?? 4747}/factories/${f?.id ?? S.factory.id}/signal/${node.id}`;
+    const url = inCluster(S.factory.id) ? `${CLUSTER_HOOKS}/factories/${plainId(S.factory.id)}/signal/${node.id}`
+      : `http://127.0.0.1:${factoryState.triggers.port ?? 4747}/factories/${f?.id ?? S.factory.id}/signal/${node.id}`;
     const secret = typeof node.wait.webhook === "string";
     parts.push(`<label class="tk-lbl">${tx("Waits for a signal")}</label><div class="fa-hook"><div class="tk-dim">${tx("POST to")}</div><div class="tk-pre">${esc(url)}</div>`
       + `<div class="tk-dim">${tx("for example")}</div><div class="tk-pre">curl -X POST${secret ? ` -H "X-Paw-Token: &lt;secret&gt;"` : ""} -d @alert.json ${esc(url)}</div>`
@@ -1817,8 +1916,9 @@ function factorySideHtml(S, plan, f) {
       node.tools && `<label class="tk-lbl">${tx("Tools")}</label><div>${node.tools.length ? chips(node.tools) : `<span class="tk-dim">${tx("no built-in tools")}</span>`}</div>`,
       node.mcp && `<label class="tk-lbl">${tx("MCP servers")}</label><div>${node.mcp.length ? chips(node.mcp) : `<span class="tk-dim">${tx("none")}</span>`}</div>`,
     ].filter(Boolean);
-    parts.push(what.length ? what.join("") : `<div class="tk-dim">${tx("All your skills, tools and MCP servers.")}</div>`);
-    if (node.sandbox) {
+    parts.push(what.length ? what.join("") : `<div class="tk-dim">${inCluster(S.factory.id) ? tx("Paw Agent's built-in tools. Your own skills and MCP servers aren't in the cluster.") : tx("All your skills, tools and MCP servers.")}</div>`);
+    if (inCluster(S.factory.id)) parts.push(clusterSandboxHtml(run, node));
+    else if (node.sandbox) {
       const p = nodePolicy(def, node);
       parts.push(`<label class="tk-lbl">${tx("Its own sandbox")}</label><div>${p.enabled ? esc(sandboxSummary(p)) : tx("No sandbox")}</div>`);
     }
@@ -1848,6 +1948,40 @@ function factorySideHtml(S, plan, f) {
   return parts.join("");
 }
 
+// A run's sandboxes and what it made come only when asked for that run: asked
+// again as its nodes change, and every few seconds while it's going (falling
+// asleep is no event).
+const CLUSTER_LOOK_MS = 4000;
+const clusterLooks = new Map(); // run id -> { at, sig, sandboxes, result, busy }
+function clusterDetails(run) {
+  if (!run) return {};
+  const sig = run.state + run.nodes.map((n) => `${n.state}${n.round ?? 0}${n.question ? "?" : ""}`).join();
+  const d = clusterLooks.get(run.id) ?? { at: 0, sig: "", sandboxes: null, result: null, busy: false };
+  clusterLooks.set(run.id, d);
+  const settling = run.state === "running" || (!d.result && Date.now() - (run.ended_at ?? 0) < 60000);
+  if (!d.busy && (sig !== d.sig || (settling && Date.now() - d.at > CLUSTER_LOOK_MS))) {
+    d.busy = true;
+    d.sig = sig;
+    invoke("factory_get", { run: run.id }).then((r) => {
+      const was = JSON.stringify([d.sandboxes, d.result]);
+      d.sandboxes = r?.sandboxes ?? null;
+      d.result = r?.result ?? null;
+      d.at = Date.now();
+      d.busy = false;
+      if (JSON.stringify([d.sandboxes, d.result]) !== was) renderFactoryTabs();
+    }).catch(() => { d.at = Date.now(); d.busy = false; });
+  }
+  return d;
+}
+
+/** A node's sandbox in the cluster: one of its own, new for each run. */
+function clusterSandboxHtml(run, node) {
+  const s = clusterDetails(run).sandboxes?.[node.id];
+  const state = { working: tx("working"), asleep: tx("asleep"), gone: tx("deleted, its work is done"), crashed: tx("crashed"), new: tx("starting") }[s?.state];
+  return `<label class="tk-lbl">${tx("Its own sandbox")}</label><div>${tx("A sandbox of its own in the cluster, new for each run. It sleeps while the node waits for you.")}</div>`
+    + (s ? `<div class="tk-dim"><code>${esc(s.actor)}</code>${state ? ` · ${esc(state)}` : ""}</div>` : "");
+}
+
 /** A draft you're typing for a node (an answer, an edit), kept across redraws. */
 const draftKey = (run, r, k) => `${run.id}/${r.id}/${k}`;
 const draftOf = (S, key, dflt = "") => (S.factory.drafts ??= {})[key] ?? dflt;
@@ -1872,18 +2006,18 @@ function gateHtml(S, run, r, node) {
 }
 
 function factorySummaryHtml(S, plan, f) {
-  const { def, run } = plan;
+  const { def, run } = plan, there = inCluster(S.factory.id);
   const parts = [`<div class="tk-side-title">${esc(def.name)}</div>`];
   if (def.description?.trim()) parts.push(`<div class="tk-goal">${esc(def.description.trim())}</div>`);
-  parts.push(`<div class="tk-dim"><code class="fa-id" title="${esc(tx("The factory's id (its file name)"))}">${esc(S.factory.id)}</code> · ${(def.nodes.length === 1 ? tx("{n} node", { n: 1 }) : tx("{n} nodes", { n: def.nodes.length }))} · ${tx("works in {folder}", { folder: esc(def.folder?.trim() || "~") })}${def.model ? ` · ${esc(modelShort(def.model))}` : ""}</div>`);
+  parts.push(`<div class="tk-dim"><code class="fa-id" title="${esc(tx("The factory's id (its file name)"))}">${esc(plainId(S.factory.id))}</code> · ${(def.nodes.length === 1 ? tx("{n} node", { n: 1 }) : tx("{n} nodes", { n: def.nodes.length }))} · ${tx("works in {folder}", { folder: esc(there ? tx("the cluster") : def.folder?.trim() || "~") })}${def.model ? ` · ${esc(modelShort(def.model))}` : ""}</div>`);
   // Its nodes' sandbox: the file's section over Settings', or Settings' as it is.
   const sb = def.sandbox ? factorySandbox(def.sandbox) : settings.sandbox;
-  parts.push(`<div class="tk-dim">${sb?.enabled ? esc(sandboxSummary(sb)) : tx("No sandbox: its nodes run like a tab without one.")}</div>`);
+  parts.push(`<div class="tk-dim">${there ? tx("Each node works in a sandbox of its own, new for each run.") : sb?.enabled ? esc(sandboxSummary(sb)) : tx("No sandbox: its nodes run like a tab without one.")}</div>`);
   const own = def.nodes.filter((n) => n.sandbox).length;
-  if (own) parts.push(`<div class="tk-dim">${tx(own === 1 ? "{n} node has a sandbox setting of its own." : "{n} nodes have a sandbox setting of their own.", { n: own })}</div>`);
+  if (own && !there) parts.push(`<div class="tk-dim">${tx(own === 1 ? "{n} node has a sandbox setting of its own." : "{n} nodes have a sandbox setting of their own.", { n: own })}</div>`);
   // What runs outside it even so: wait nodes' and the watch trigger's commands.
   const waits = def.nodes.filter((n) => waitOf(n)?.kind === "command").length, watch = !!def.trigger?.watch;
-  if (sb?.enabled && (waits || watch)) {
+  if (sb?.enabled && !there && (waits || watch)) {
     parts.push(`<div class="tk-dim fa-unboxed">${waits && watch ? tx("Its wait nodes' and its watch trigger's commands run without a sandbox.")
       : waits ? tx("Its wait nodes' commands run without a sandbox.") : tx("Its watch trigger's command runs without a sandbox.")}</div>`);
   }
@@ -1897,7 +2031,10 @@ function factorySummaryHtml(S, plan, f) {
   if (f?.error && run) parts.push(`<div class="tk-warn">${tx("The file has a problem now: {error}", { error: esc(f.error) })}</div>`);
   if (run) {
     parts.push(`<label class="tk-lbl">${tx("This run")}</label><div class="tk-dim">${tx("Started {when} ({trigger})", { when: esc(fmtWhen(run.started_at)), trigger: esc(run.trigger) })}${run.ended_at ? ` · ${tx("took {time}", { time: esc(fmtElapsed(run.ended_at - run.started_at)) })}` : ""} · ${tx("works in {folder}", { folder: esc(runFolder(run)) })}</div>
-      <div class="fa-exec"><span class="tk-dim">${tx("Execution")}</span><code title="${esc(tx("The run's execution id"))}">${esc(run.id)}</code><button class="tk-btn" data-fact="rundir" title="${esc(tildify(runDir(run)))}">${tx("Open its folder")}</button></div>`);
+      <div class="fa-exec"><span class="tk-dim">${tx("Execution")}</span><code title="${esc(tx("The run's execution id"))}">${esc(run.id)}</code>${there ? "" : `<button class="tk-btn" data-fact="rundir" title="${esc(tildify(runDir(run)))}">${tx("Open its folder")}</button>`}</div>`);
+    // What its nodes made: a branch in the project's own repository, or the operator's copy.
+    const made = there ? clusterDetails(run).result : null;
+    if (made) parts.push(clusterResultHtml(made));
     if ((run.trigger === "manual" || run.trigger === "chat") && run.payload?.trim()) parts.push(`<label class="tk-lbl">${tx("Task")}</label><div class="tk-md">${renderMarkdown(clipEnd(run.payload.trim(), 2000))}</div>`);
     if (run.state === "done") {
       // The nodes nobody else needed: their answers are the run's outcome.
@@ -1911,6 +2048,15 @@ function factorySummaryHtml(S, plan, f) {
   }
   parts.push(`<div class="tk-dim fa-path">${esc(tildify(f?.path ?? ""))}</div>`);
   return parts.join("");
+}
+
+/** A finished run's work in the cluster: the branch and the files changed. */
+function clusterResultHtml({ branch, files = [], pushed, note }) {
+  const said = pushed ? tx("On the branch {branch}, pushed to the project.", { branch: `<code>${esc(branch)}</code>` })
+    : files.length ? tx("On the branch {branch}, kept in the cluster.", { branch: `<code>${esc(branch ?? "")}</code>` }) : tx("No files changed.");
+  return `<label class="tk-lbl">${tx("Files")}</label><div class="tk-dim">${said}</div>`
+    + (files.length ? `<div class="tk-pre">${files.slice(0, 50).map(esc).join("\n")}${files.length > 50 ? "\n…" : ""}</div>` : "")
+    + (note ? `<div class="tk-warn">${esc(note)}</div>` : "");
 }
 
 /** A factory's sandbox section over Settings' policy (as the background process applies it). */
@@ -1950,6 +2096,7 @@ async function factoryClick(S, e, P) {
   if (!b || b.tagName === "SELECT") return;
   // Stop, Retry, Skip and approvals act on the run shown.
   const run = factoryPlan(S)?.run;
+  if (inCluster(S.factory.id) && ["rundir", "par-up", "par-down", "edit"].includes(b.dataset.fact)) return;
   const fail = (err) => sys(S, `✗ ${err}`);
   try {
     switch (b.dataset.fact) {
@@ -2021,7 +2168,7 @@ async function factoryClick(S, e, P) {
         if (!r?.approval || r.agent == null) break;
         await invoke("paw_agent_approve", { id: r.agent, request: r.approval.request, decision: b.dataset.decision, rule: r.approval.rule ?? null });
         // Always: for this factory in this folder, for its other nodes and its next runs too.
-        if (b.dataset.decision === "always" && r.approval.rule) await saveFactoryRule(run.factory, runFolderAbs(run), r.approval.rule, r.approval.label);
+        if (b.dataset.decision === "always" && r.approval.rule && !inCluster(run.factory)) await saveFactoryRule(run.factory, runFolderAbs(run), r.approval.rule, r.approval.label);
         break;
       }
     }
@@ -2106,7 +2253,7 @@ async function openNodeSession(F, runId, nodeId) {
   const run = factoryState.runs.get(runId);
   const node = run?.def.nodes.find((n) => n.id === nodeId);
   if (!run || !node) return null;
-  const T = await newSession("paw", { cwd: runFolder(run), nodeOf: { factory: run.factory, run: runId, node: nodeId }, after: F });
+  const T = await newSession("paw", { cwd: inCluster(run.factory) ? homeDir : runFolder(run), nodeOf: { factory: run.factory, run: runId, node: nodeId }, after: F });
   if (!T) return null;
   T.title = `${node.title?.trim() || nodeId} · ${run.def.name}`;
   await loadNodeSession(T);
@@ -2197,7 +2344,7 @@ async function runFactoryFromTab(S, which, task) {
   const folder = S.cwd && S.cwd !== homeDir ? S.cwd : null;
   try {
     const run = await invoke("factory_run", { factory: f.id, payload: task || null, folder, model: defaultPawModel() || null });
-    factoryRunNote(S, { factory: f.id, name: f.factory.name, run, folder: folder ?? (f.factory.folder?.trim() || "~") });
+    factoryRunNote(S, { factory: f.id, name: f.factory.name, run, folder: inCluster(f.id) ? tx("the cluster") : folder ?? (f.factory.folder?.trim() || "~") });
     loadFactories();
   } catch (e) { sys(S, `✗ ${e}`); }
 }
@@ -2226,7 +2373,7 @@ async function factoriesListHtml() {
       : (f.factory.nodes.length === 1 ? tx("{n} node", { n: 1 }) : tx("{n} nodes", { n: f.factory.nodes.length })) +
         (run ? ` · ${tx("last run {when}", { when: esc(fmtWhen(run.started_at)) })} <span class="${cls[run.state] ?? "dim"}">${esc(RUN_STATE_TEXT[run.state] ?? run.state)}</span>` : ` · ${tx("never run")}`);
     return `<span class="${run ? cls[run.state] ?? "dim" : "dim"}">${run ? glyph[run.state] ?? "·" : "◇"}</span> ` +
-      `<a href="#" class="task-link" data-open-factory="${esc(f.id)}" title="${esc(tx("Open this factory"))}">${esc(name)}</a>  ${what}`;
+      `<a href="#" class="task-link" data-open-factory="${esc(f.id)}" title="${esc(tx("Open this factory"))}">${esc(name)}</a>  ${what}${inCluster(f.id) ? ` <span class="dim">· ${tx("in the cluster {name}", { name: esc(factoryState.cluster?.context ?? "") })}</span>` : ""}`;
   });
   return `<span class="help-h">${tx("Factories ({n})", { n: list.length })}</span> <span class="dim">${esc(dir)}</span>\n${rows.join("\n")}`;
 }

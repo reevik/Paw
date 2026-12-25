@@ -1473,6 +1473,12 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .nav-pinned { margin-bottom: 4px; padding-bottom: 4px; border-bottom: 0.5px solid var(--hair); }
 .nav-pinned .nav-group { margin: 0; }
 .nav-pinned-head .sk-sec-title { color: var(--accent); }
+.nav-cluster { margin-top: 6px; padding-top: 4px; border-top: 0.5px solid var(--hair); }
+.nav-cluster-head { display: flex; align-items: center; gap: 6px; }
+.nav-cluster-head .sk-sec-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-cluster > .nav-item, .nav-cluster > .sk-empty { margin-left: 0; }
+.fa-title:has(+ .fa-where) { min-width: 0; }
+.fa-where { flex-shrink: 0; padding: 1px 7px; border: 0.5px solid var(--hair); border-radius: 9px; font-size: 11px; color: var(--text-2); white-space: nowrap; }
 .nav-pinned > .nav-item, .nav-pinned .nav-group > .nav-item { margin-left: 0; }
 
 /* The sidebar's tabs: Specs | Factories | Sessions (app.js › applyNavTab). */

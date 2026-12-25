@@ -1,0 +1,623 @@
+//! Factories that run on Kubernetes (`cluster/`), in Paw's own factory view.
+//!
+//! The background process holds the connection: it reads the operator's
+//! factories and runs, follows its events, and passes the view's commands on
+//! (`route`). So the window treats them like the ones here, and a node that
+//! needs you sends a notification with the window closed too.
+//!
+//! Everything goes through `kubectl` and the Kubernetes API's proxy to the
+//! operator's service: your access to the cluster is what lets Paw in, and Paw
+//! keeps no credentials of its own.
+//!
+//! What's from the cluster is told apart by its ids: a factory's id starts with
+//! `cluster:`, and its nodes' agents are numbered from `AGENTS` on.
+
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::Notify;
+
+pub const PREFIX: &str = "cluster:";
+/// The operator's service, through the Kubernetes API.
+const OPERATOR: &str = "/api/v1/namespaces/paw-system/services/paw-operator:http/proxy";
+/// Where the cluster's own programs reach it (its webhooks).
+const INSIDE: &str = "http://paw-operator.paw-system.svc";
+/// Agents in the cluster: far above the ones here. Each time the operator's
+/// numbering starts over, a new block of `BLOCK` ids, so an old one's events
+/// aren't taken for a new one's.
+const AGENTS: u32 = 2_000_000_000;
+const BLOCK: u32 = 1_000_000;
+const BLOCKS: u32 = 2000;
+
+const CALL: Duration = Duration::from_secs(40);
+/// One look at the events waits this long (seconds) for a new one.
+const WAIT: u64 = 15;
+/// The list is read again after events, but not more often than this.
+const LIST_EVERY: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct State {
+    /// The kubectl context (empty: not connected).
+    context: String,
+    /// Changes with each connect and disconnect: a loop of an older one ends.
+    turn: u64,
+    /// connecting, connected, error
+    state: &'static str,
+    error: String,
+    block: u32,
+    factories: Vec<Value>,
+    triggers: serde_json::Map<String, Value>,
+    /// Its runs as last heard of, by id.
+    runs: HashMap<String, Value>,
+    /// What you've been told of (`needs`' keys), so nothing is told twice.
+    told: HashSet<String>,
+}
+
+#[derive(Default)]
+pub struct Cluster {
+    s: Mutex<State>,
+    changed: Notify,
+}
+
+impl State {
+    fn base(&self) -> u32 {
+        AGENTS + (self.block % BLOCKS) * BLOCK
+    }
+
+    fn status(&self) -> Value {
+        if self.context.is_empty() {
+            return Value::Null;
+        }
+        json!({ "context": self.context, "state": self.state, "error": self.error })
+    }
+
+    /// The operator's list, as the view takes it. True: something is different.
+    fn take_list(&mut self, v: &Value) -> bool {
+        let base = self.base();
+        let was = (std::mem::take(&mut self.factories), std::mem::take(&mut self.triggers), self.runs.len());
+        self.factories = v["factories"].as_array().into_iter().flatten().filter_map(factory_out).collect();
+        for (id, t) in v.pointer("/triggers/factories").and_then(Value::as_object).into_iter().flatten() {
+            let mut t = t.clone();
+            // The address it has for itself is the pod's own.
+            if t["webhook"].is_string() {
+                t["webhook"] = json!(format!("{INSIDE}/factories/{id}"));
+            }
+            self.triggers.insert(format!("{PREFIX}{id}"), t);
+        }
+        let old = std::mem::take(&mut self.runs);
+        let mut fresh = false;
+        for r in v["runs"].as_array().into_iter().flatten() {
+            let mut r = r.clone();
+            run_out(&mut r, base);
+            let Some(id) = r["id"].as_str().map(str::to_string) else { continue };
+            fresh |= old.get(&id).is_none_or(|o| o["state"] != r["state"]);
+            self.runs.insert(id, r);
+        }
+        fresh || was.0 != self.factories || was.1 != self.triggers || was.2 != self.runs.len()
+    }
+}
+
+/// A factory of the operator's list, with the view's id and the layout kept here.
+fn factory_out(f: &Value) -> Option<Value> {
+    let id = f["id"].as_str()?;
+    let mut f = f.clone();
+    let full = format!("{PREFIX}{id}");
+    f["layout"] = layouts().remove(&full).unwrap_or(Value::Null);
+    f["id"] = json!(full);
+    // Its file is in the operator's pod: nothing here can open it.
+    f["path"] = json!("");
+    f["cluster"] = json!(true);
+    Some(f)
+}
+
+fn run_out(r: &mut Value, base: u32) {
+    if let Some(f) = r["factory"].as_str().filter(|f| !f.starts_with(PREFIX)) {
+        r["factory"] = json!(format!("{PREFIX}{f}"));
+    }
+    r["cluster"] = json!(true);
+    for n in r["nodes"].as_array_mut().into_iter().flatten() {
+        if let Some(a) = n["agent"].as_u64().and_then(|a| agent_out(a, base)) {
+            n["agent"] = json!(a);
+        }
+    }
+}
+
+fn agent_out(id: u64, base: u32) -> Option<u32> {
+    (id < BLOCK as u64).then(|| base + id as u32)
+}
+
+/// The operator's number of an agent; None for one from before it restarted.
+fn agent_in(id: u32, base: u32) -> Option<u32> {
+    id.checked_sub(base).filter(|n| *n < BLOCK)
+}
+
+/// What a run needs from you now: (its key, the node, what to say).
+fn needs(run: &Value) -> Vec<(String, String, String)> {
+    let mut out = vec![];
+    for n in run["nodes"].as_array().into_iter().flatten() {
+        let (what, text) = if n["question"].is_object() {
+            (format!("question {}", n["question"]["request"]), n["question"]["question"].as_str().unwrap_or("A question for you").to_string())
+        } else if n["approval"].is_object() {
+            let a = &n["approval"];
+            let label = a["label"].as_str().filter(|l| !l.is_empty()).or(a["tool"].as_str()).unwrap_or("a tool call");
+            (format!("approval {}", a["request"]), format!("Waiting for your approval: {label}"))
+        } else if n["gate"] == true {
+            (format!("gate {}", n["ended_at"]), "Done: its answer waits for your approval.".to_string())
+        } else {
+            continue;
+        };
+        let id = n["id"].as_str().unwrap_or("").to_string();
+        out.push((format!("{}/{id}/{}/{what}", run["id"], n["agent"]), id, text));
+    }
+    out
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { s.chars().take(n - 1).chain(['…']).collect() }
+}
+
+// ---------- kept on this Mac ----------
+
+fn file(name: &str) -> Option<std::path::PathBuf> {
+    crate::paths::home().map(|h| h.join(name))
+}
+
+fn saved_context() -> String {
+    let text = file("cluster.json").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    serde_json::from_str::<Value>(&text).ok().and_then(|v| v["context"].as_str().map(str::to_string)).unwrap_or_default()
+}
+
+fn save_context(context: &str) -> Result<(), String> {
+    let p = file("cluster.json").ok_or("Paw can't find its folder (~/.paw).")?;
+    if context.is_empty() {
+        return match std::fs::remove_file(&p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    std::fs::write(p, json!({ "context": context }).to_string()).map_err(|e| e.to_string())
+}
+
+/// Where you moved these factories' boxes and lines, by factory.
+fn layouts() -> serde_json::Map<String, Value> {
+    let text = file("cluster-layouts.json").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn set_layout(id: &str, layout: Value) -> Result<(), String> {
+    let mut all = layouts();
+    if layout.is_null() {
+        all.remove(id);
+    } else if layout.is_object() && layout.to_string().len() <= 256 * 1024 {
+        all.insert(id.to_string(), layout);
+    } else {
+        return Err("That isn't a layout Paw can keep.".into());
+    }
+    let p = file("cluster-layouts.json").ok_or("Paw can't find its folder (~/.paw).")?;
+    std::fs::write(p, Value::Object(all).to_string()).map_err(|e| e.to_string())
+}
+
+// ---------- kubectl ----------
+
+async fn kubectl(args: &[&str], input: Option<String>, limit: Duration) -> Result<String, String> {
+    let path = tauri::async_runtime::spawn_blocking(|| crate::registry::which("kubectl")).await.ok().flatten();
+    let path = path.ok_or("Paw needs kubectl to reach a cluster, and can't find it.")?;
+    let mut c = tokio::process::Command::new(path);
+    // Sign-in helpers (cloud providers') are found by the shell's PATH.
+    c.args(args).env("PATH", crate::registry::login_path()).kill_on_drop(true);
+    c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(|e| format!("kubectl: {e}"))?;
+    if let (Some(mut stdin), Some(text)) = (child.stdin.take(), input) {
+        let _ = stdin.write_all(text.as_bytes()).await;
+    }
+    let out = tokio::time::timeout(limit, child.wait_with_output()).await.map_err(|_| "The cluster didn't answer in time.")?.map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(plain_error(&String::from_utf8_lossy(&out.stderr))) }
+}
+
+/// kubectl's message without its wrapping, or what it means for Paw.
+fn plain_error(e: &str) -> String {
+    let e = e.trim();
+    if e.contains("NotFound") && e.contains("paw-operator") || e.contains("namespaces \"paw-system\" not found") {
+        return "Paw's operator isn't installed in this cluster.".into();
+    }
+    if e.contains("no endpoints available") {
+        return "Paw's operator isn't running in this cluster right now.".into();
+    }
+    let last = e.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("kubectl failed");
+    let text = last.strip_prefix("Error from server").map(|r| r.split_once("): ").map_or(r, |(_, m)| m)).unwrap_or(last);
+    clip(text.trim_start_matches("error: ").trim_start_matches(": "), 400)
+}
+
+fn at(context: &str) -> String {
+    format!("--context={context}")
+}
+
+async fn ask(context: &str, command: &str, args: &Value) -> Result<Value, String> {
+    let text = kubectl(&[&at(context), "create", "--raw", &format!("{OPERATOR}/call/{command}"), "-f", "-"], Some(args.to_string()), CALL).await?;
+    if text.trim().is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(|e| format!("The operator's answer can't be read: {e}")) }
+}
+
+async fn events(context: &str, after: u64, wait: u64) -> Result<Value, String> {
+    let text = kubectl(&[&at(context), "get", "--raw", &format!("{OPERATOR}/events?after={after}&wait={wait}")], None, CALL).await?;
+    serde_json::from_str(&text).map_err(|e| format!("The operator's events can't be read: {e}"))
+}
+
+async fn contexts() -> Result<Vec<String>, String> {
+    Ok(kubectl(&["config", "get-contexts", "-o", "name"], None, CALL).await?.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+// ---------- following it ----------
+
+/// In the background process: connect again to the cluster it had.
+pub fn start(app: &AppHandle) {
+    app.manage(Cluster::default());
+    let context = saved_context();
+    if !context.is_empty() {
+        follow(app, &context);
+    }
+}
+
+fn publish(app: &AppHandle, event: &str, payload: Value) {
+    if let Some(d) = app.try_state::<crate::daemon::DaemonState>() {
+        d.server.publish(event, payload);
+    }
+}
+
+fn follow(app: &AppHandle, context: &str) {
+    let turn = {
+        let c = app.state::<Cluster>();
+        let mut s = c.s.lock().unwrap();
+        let (turn, block) = (s.turn + 1, s.block + 1);
+        *s = State { context: context.to_string(), turn, block, state: "connecting", ..State::default() };
+        turn
+    };
+    app.state::<Cluster>().changed.notify_waiters();
+    let (app, context) = (app.clone(), context.to_string());
+    tauri::async_runtime::spawn(async move {
+        // Stops waiting for the operator as soon as you disconnect.
+        let gone = async {
+            loop {
+                let c = app.state::<Cluster>();
+                let n = c.changed.notified();
+                tokio::pin!(n);
+                n.as_mut().enable();
+                if c.s.lock().unwrap().turn != turn {
+                    return;
+                }
+                n.await;
+            }
+        };
+        tokio::select! { _ = gone => {}, _ = keep_following(&app, &context, turn) => {} }
+    });
+}
+
+async fn keep_following(app: &AppHandle, context: &str, turn: u64) {
+    let mut at = At::default();
+    let mut pause = 2;
+    loop {
+        let end = follow_once(app, context, turn, &mut at).await;
+        if at.heard {
+            pause = 2;
+            at.heard = false;
+        }
+        let new = {
+            let c = app.state::<Cluster>();
+            let mut s = c.s.lock().unwrap();
+            if s.turn != turn {
+                return;
+            }
+            let new = s.state != "error" || s.error != end;
+            s.state = "error";
+            s.error = end;
+            new
+        };
+        if new {
+            publish(app, "factory:cluster", json!({}));
+        }
+        tokio::time::sleep(Duration::from_secs(pause)).await;
+        pause = (pause * 2).min(30);
+    }
+}
+
+/// How far it has read, over lost connections.
+#[derive(Default)]
+struct At {
+    /// The operator's process: another one numbers its events and agents anew.
+    instance: String,
+    after: u64,
+    heard: bool,
+}
+
+/// Follow the events until the connection fails: why.
+async fn follow_once(app: &AppHandle, context: &str, turn: u64, at: &mut At) -> String {
+    let mut listed: Option<Instant> = None;
+    let mut wait = 0;
+    loop {
+        let v = match events(context, at.after, wait).await {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        at.heard = true;
+        let instance = v["instance"].as_str().unwrap_or("").to_string();
+        let c = app.state::<Cluster>();
+        // What it kept from before we came isn't news.
+        let mut quiet = false;
+        if instance != at.instance {
+            let again = !at.instance.is_empty();
+            *at = At { instance, after: 0, heard: true };
+            quiet = true;
+            if again {
+                c.s.lock().unwrap().block += 1;
+                listed = None;
+                wait = 0;
+                continue;
+            }
+        }
+        let news = v["events"].as_array().cloned().unwrap_or_default();
+        // A run may be of a factory that's new too: the list first.
+        if listed.is_none_or(|t| t.elapsed() >= LIST_EVERY) {
+            let list = match ask(context, "factory_list", &json!({})).await {
+                Ok(l) => l,
+                Err(e) => return e,
+            };
+            let mut s = c.s.lock().unwrap();
+            if s.turn != turn {
+                return String::new();
+            }
+            let changed = s.take_list(&list) | (s.state != "connected");
+            s.state = "connected";
+            s.error.clear();
+            drop(s);
+            listed = Some(Instant::now());
+            if changed {
+                publish(app, "factory:cluster", json!({}));
+            }
+        }
+        for e in news {
+            pass_on(app, turn, e, quiet);
+        }
+        at.after = v["last"].as_u64().unwrap_or(at.after);
+        wait = WAIT;
+    }
+}
+
+/// One event of the operator's, for the windows here.
+fn pass_on(app: &AppHandle, turn: u64, mut e: Value, quiet: bool) {
+    let name = e["event"].as_str().unwrap_or("").to_string();
+    let mut p = e["payload"].take();
+    let c = app.state::<Cluster>();
+    match name.as_str() {
+        "factory:run" => {
+            let (news, run) = {
+                let mut s = c.s.lock().unwrap();
+                let base = s.base();
+                run_out(&mut p["run"], base);
+                let run = p["run"].clone();
+                let Some(id) = run["id"].as_str().filter(|_| s.turn == turn).map(str::to_string) else { return };
+                s.runs.insert(id, run.clone());
+                (needs(&run).into_iter().filter(|n| s.told.insert(n.0.clone())).collect::<Vec<_>>(), run)
+            };
+            if !quiet {
+                for (_, node, text) in news {
+                    let title = run.pointer("/def/nodes").and_then(Value::as_array).into_iter().flatten().find(|n| n["id"] == node.as_str()).and_then(|n| n["title"].as_str()).filter(|t| !t.trim().is_empty());
+                    let who = format!("{} · {}", run.pointer("/def/name").and_then(Value::as_str).unwrap_or(""), title.unwrap_or(&node));
+                    crate::notify::send(&clip(&who, 80), &clip(&text, 200), json!({ "factory": run["factory"], "run": run["id"], "node": node }));
+                }
+            }
+            publish(app, "factory:run", p);
+        }
+        // What a node's agent says and does: for a tab with its session.
+        "agent:output" | "paw:delta" | "paw:approval" => {
+            let base = {
+                let s = c.s.lock().unwrap();
+                if s.turn != turn {
+                    return;
+                }
+                s.base()
+            };
+            if let Some(id) = p["id"].as_u64().and_then(|i| agent_out(i, base)) {
+                p["id"] = json!(id);
+                publish(app, &name, p);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------- commands ----------
+
+/// The factories here and the cluster's, in one list.
+pub fn add_to_list(app: &AppHandle, v: &mut Value) {
+    let c = app.state::<Cluster>();
+    let s = c.s.lock().unwrap();
+    v["cluster"] = s.status();
+    if let Some(l) = v["factories"].as_array_mut() {
+        l.extend(s.factories.iter().cloned());
+    }
+    if let Some(l) = v["runs"].as_array_mut() {
+        l.extend(s.runs.values().map(|r| {
+            // Lists come without the nodes' logs.
+            let mut r = r.clone();
+            for n in r["nodes"].as_array_mut().into_iter().flatten() {
+                n["log"] = json!([]);
+            }
+            r
+        }));
+    }
+    if let Some(m) = v.pointer_mut("/triggers/factories").and_then(Value::as_object_mut) {
+        m.extend(s.triggers.iter().map(|(k, t)| (k.clone(), t.clone())));
+    }
+}
+
+/// A tab with a node's session: its agent, while it's at work there.
+pub fn agent_info(app: &AppHandle, id: u32) -> Option<Value> {
+    let c = app.try_state::<Cluster>()?;
+    let s = c.s.lock().unwrap();
+    agent_in(id, s.base())?;
+    let node = s.runs.values().flat_map(|r| r["nodes"].as_array().into_iter().flatten()).find(|n| n["agent"] == id)?;
+    let info = json!({ "id": id, "name": "Paw Agent", "command": "", "cwd": "", "pid": 0, "status": "running", "exit_code": null, "started_at": node["started_at"], "ended_at": null });
+    matches!(node["state"].as_str(), Some("running" | "needs")).then(|| json!({ "info": info, "paw": true, "working": true }))
+}
+
+/// A command that's about the cluster: its answer. None: it's about what runs here.
+pub async fn route(app: &AppHandle, cmd: &str, a: &Value) -> Option<Result<Value, String>> {
+    match cmd {
+        "cluster_contexts" => return Some(contexts().await.map(|l| json!(l))),
+        "cluster_connect" => return Some(connect(app, a["context"].as_str().unwrap_or("").trim()).await),
+        "cluster_disconnect" => {
+            {
+                let c = app.state::<Cluster>();
+                let mut s = c.s.lock().unwrap();
+                *s = State { turn: s.turn + 1, block: s.block, ..State::default() };
+                c.changed.notify_waiters();
+            }
+            let done = save_context("");
+            publish(app, "factory:cluster", json!({}));
+            return Some(done.map(|_| Value::Null));
+        }
+        _ => {}
+    }
+    let c = app.try_state::<Cluster>()?;
+    let (context, base) = {
+        let s = c.s.lock().unwrap();
+        let mine = a["factory"].as_str().is_some_and(|f| f.starts_with(PREFIX))
+            || a["run"].as_str().is_some_and(|r| s.runs.contains_key(r))
+            || (cmd.starts_with("paw_agent_") && a["id"].as_u64().is_some_and(|i| i >= AGENTS as u64));
+        if !mine {
+            return None;
+        }
+        (s.context.clone(), s.base())
+    };
+    Some(remote(app, &context, base, cmd, a.clone()).await)
+}
+
+async fn connect(app: &AppHandle, context: &str) -> Result<Value, String> {
+    if !contexts().await?.iter().any(|c| c == context) {
+        return Err(format!("kubectl has no context “{context}”."));
+    }
+    // Is the operator there? Only then it's kept.
+    ask(context, "factory_list", &json!({})).await?;
+    save_context(context)?;
+    follow(app, context);
+    Ok(Value::Null)
+}
+
+async fn remote(app: &AppHandle, context: &str, base: u32, cmd: &str, mut a: Value) -> Result<Value, String> {
+    if let Some(f) = a["factory"].as_str().map(str::to_string) {
+        if cmd == "factory_set_layout" {
+            set_layout(&f, a["layout"].clone())?;
+            let c = app.state::<Cluster>();
+            let mut s = c.s.lock().unwrap();
+            if let Some(x) = s.factories.iter_mut().find(|x| x["id"] == f.as_str()) {
+                x["layout"] = a["layout"].clone();
+            }
+            return Ok(Value::Null);
+        }
+        a["factory"] = json!(f.trim_start_matches(PREFIX));
+    }
+    if context.is_empty() {
+        return Err("Paw isn't connected to a cluster.".into());
+    }
+    match cmd {
+        "factory_get" | "factory_stop" | "factory_retry" | "factory_skip" | "factory_answer" | "factory_decide" | "factory_conversation" | "factory_pause" => {}
+        // It works in a sandbox of its own: there's no folder here to give it.
+        "factory_run" => a = json!({ "factory": a["factory"], "payload": a["payload"] }),
+        "paw_agent_approve" => {
+            let id = a["id"].as_u64().and_then(|i| agent_in(i as u32, base)).ok_or("That agent isn't there any more.")?;
+            a["id"] = json!(id);
+        }
+        _ => return Err("That isn't possible for a factory in the cluster.".into()),
+    }
+    let mut v = ask(context, cmd, &a).await?;
+    // A new run is known from now on, before its first event comes.
+    let started = match v.as_str().filter(|_| cmd == "factory_run") {
+        Some(id) => ask(context, "factory_get", &json!({ "run": id })).await.ok().filter(Value::is_object),
+        None => None,
+    };
+    let c = app.state::<Cluster>();
+    let mut s = c.s.lock().unwrap();
+    match cmd {
+        "factory_get" if v.is_object() => run_out(&mut v, base),
+        "factory_run" => {
+            if let (Some(id), Some(mut r)) = (v.as_str(), started) {
+                run_out(&mut r, base);
+                s.runs.entry(id.to_string()).or_insert(r);
+            }
+        }
+        "factory_pause" => {
+            let id = format!("{PREFIX}{}", a["factory"].as_str().unwrap_or(""));
+            if let Some(t) = s.triggers.get_mut(&id) {
+                t["paused"] = a["paused"].clone();
+            }
+        }
+        _ => {}
+    }
+    Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(state: &str, node: Value) -> Value {
+        json!({ "id": "r1", "factory": "greeter", "state": state, "nodes": [node], "def": { "name": "Greeter", "nodes": [] } })
+    }
+
+    #[test]
+    fn what_is_from_the_cluster_has_its_own_ids() {
+        let mut s = State { block: 1, ..State::default() };
+        let list = json!({
+            "factories": [{ "id": "greeter", "path": "/data/home/factories/greeter.yaml", "factory": null, "error": null, "modified": 1 }],
+            "runs": [run("running", json!({ "id": "plan", "agent": 3, "log": [] }))],
+            "triggers": { "factories": { "greeter": { "kinds": ["webhook"], "webhook": "http://127.0.0.1:4747/factories/greeter" } } },
+        });
+        assert!(s.take_list(&list));
+        assert_eq!(s.factories[0]["id"], "cluster:greeter");
+        assert_eq!(s.factories[0]["path"], "");
+        assert_eq!(s.runs["r1"]["factory"], "cluster:greeter");
+        let agent = s.runs["r1"]["nodes"][0]["agent"].as_u64().unwrap() as u32;
+        assert!(agent >= AGENTS);
+        assert_eq!(agent_in(agent, s.base()), Some(3));
+        assert_eq!(s.triggers["cluster:greeter"]["webhook"], "http://paw-operator.paw-system.svc/factories/greeter");
+        // The same again is no news; a run that ended is.
+        assert!(!s.take_list(&list));
+        let mut later = list.clone();
+        later["runs"][0]["state"] = json!("done");
+        assert!(s.take_list(&later));
+        // The operator restarted: an agent from before isn't a new one's.
+        s.block += 1;
+        assert_eq!(agent_in(agent, s.base()), None);
+        // Never twice (an event's run may have been through already).
+        let mut r = s.runs["r1"].clone();
+        let was = r.clone();
+        run_out(&mut r, s.base());
+        assert_eq!(r, was);
+    }
+
+    #[test]
+    fn what_a_node_needs_has_one_key_each() {
+        let q = |request: u32| run("running", json!({ "id": "plan", "agent": 2_001_000_003u32, "question": { "request": request, "question": "Which name?" }, "gate": false }));
+        let one = needs(&q(1));
+        assert_eq!((one[0].1.as_str(), one[0].2.as_str()), ("plan", "Which name?"));
+        assert_eq!(one, needs(&q(1)));
+        assert_ne!(one[0].0, needs(&q(2))[0].0);
+        assert!(needs(&run("running", json!({ "id": "plan", "question": null, "approval": null, "gate": false }))).is_empty());
+        let gate = |t: u64| needs(&run("running", json!({ "id": "plan", "agent": null, "gate": true, "ended_at": t })));
+        assert_ne!(gate(1)[0].0, gate(2)[0].0);
+        let call = run("running", json!({ "id": "plan", "agent": 5, "approval": { "request": 7, "label": "$ make" } }));
+        assert_eq!(needs(&call)[0].2, "Waiting for your approval: $ make");
+    }
+
+    #[test]
+    fn kubectls_errors_read_like_paws() {
+        assert_eq!(plain_error("Error from server (BadRequest): No such run."), "No such run.");
+        assert_eq!(plain_error("Error from server (NotFound): services \"paw-operator:http\" not found"), "Paw's operator isn't installed in this cluster.");
+        assert_eq!(plain_error("Error from server (ServiceUnavailable): no endpoints available for service \"paw-operator:http\""), "Paw's operator isn't running in this cluster right now.");
+        assert_eq!(plain_error("E1225 noise\nerror: context \"x\" does not exist\n"), "context \"x\" does not exist");
+        assert_eq!(plain_error("The connection to the server 127.0.0.1:1 was refused - did you specify the right host or port?"), "The connection to the server 127.0.0.1:1 was refused - did you specify the right host or port?");
+    }
+}

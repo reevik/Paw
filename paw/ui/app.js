@@ -27,6 +27,7 @@ const DAEMON_COMMANDS = new Set([
   "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_end",
   "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level", "paw_agent_plugins", "paw_agent_plugin_result",
   "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
+  "cluster_contexts", "cluster_connect", "cluster_disconnect",
   "events_emit", "events_recent", "events_topics",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
@@ -549,6 +550,12 @@ function renderSandboxPill(S) {
   b.classList.toggle("hidden", !show);
   if (!show) return;
   // A factory node's tab: its factory's sandbox, shown (set in the factory, not here).
+  if (S.nodeOf && inCluster(S.nodeOf.factory)) {
+    b.classList.add("on");
+    b.textContent = tx("Sandbox");
+    b.title = tx("A sandbox of its own in the cluster, new for each run. It sleeps while the node waits for you.");
+    return;
+  }
   if (S.nodeOf) {
     const p = nodeSandbox(S);
     b.classList.toggle("on", !!p.enabled);
@@ -1498,6 +1505,8 @@ async function interrupt(S) {
   // (With the terminal put away it's the agent's: the program has its own buttons.)
   if (termShown(S) && S.shell != null) return invoke("shell_write_raw", { id: S.shell, data: "\x03" });
   if (feedsCommand(S) && S.shell != null) return invoke("shell_interrupt", { id: S.shell });
+  // A node in the cluster stops with its task, in the factory's view.
+  if (S.nodeOf && inCluster(S.nodeOf.factory)) return isRunning(S) && sys(S, tx("This node works in the cluster: Stop task in the factory's view stops it."));
   if (isPaw(S.agent)) return isRunning(S) && invoke("paw_agent_cancel", { id: S.proc }).catch(() => {});
   return stopProc(S);
 }
@@ -7209,7 +7218,7 @@ function menuState() {
       "factory-lock": has("lock"),
       "factory-reset-layout": has("layout-reset"),
       "factory-edit": has("edit"),
-      "factory-delete": !!f,
+      "factory-delete": !!f && !inCluster(f.id),
     };
     const key = JSON.stringify(on);
     if (key === menuSent || !window.__TAURI_INTERNALS__) return;

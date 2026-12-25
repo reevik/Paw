@@ -53,7 +53,7 @@ mod daemon {
     use std::sync::Mutex;
     use tokio::sync::Notify;
 
-    const KEPT: usize = 500;
+    const KEPT: usize = 4000;
 
     #[derive(Default)]
     pub struct Server {
@@ -66,6 +66,11 @@ mod daemon {
                 let mut l = self.log.lock().unwrap();
                 l.0 += 1;
                 let n = l.0;
+                // A run's event holds all of it: only the newest is of use.
+                if event == "factory:run" {
+                    let id = payload["run"]["id"].clone();
+                    l.1.retain(|(_, e)| e["event"] != "factory:run" || e["payload"]["run"]["id"] != id);
+                }
                 l.1.push_back((n, json!({ "n": n, "event": event, "payload": payload })));
                 if l.1.len() > KEPT {
                     l.1.pop_front();
@@ -81,6 +86,8 @@ mod daemon {
     #[derive(Default)]
     pub struct DaemonState {
         pub server: Server,
+        /// This process: another one numbers events and agents from 1 again.
+        pub instance: u64,
     }
     /// An address and a key come from the operator's configuration.
     pub fn fill_provider(_app: &tauri::AppHandle, _provider: &str, _model: &str, _base_url: &mut String, _key_source: &mut String) {}
@@ -102,7 +109,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Listener, Manager};
 use tokio::io::AsyncWriteExt;
 
 fn main() {
@@ -126,7 +133,17 @@ async fn serve() -> Result<(), String> {
     app.manage(agents::AgentManager);
     app.manage(registry::Registry);
     app.manage(PawAgents::default());
-    app.manage(daemon::DaemonState::default());
+    let instance = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    app.manage(daemon::DaemonState { instance, ..Default::default() });
+    // What the nodes' agents say, for whoever has their session open.
+    for ev in ["agent:output", "paw:delta", "paw:approval"] {
+        let a = app.clone();
+        app.listen_any(ev, move |e| {
+            if let Ok(v) = serde_json::from_str::<Value>(e.payload()) {
+                a.state::<daemon::DaemonState>().inner().server.publish(ev, v);
+            }
+        });
+    }
     app.manage(Arc::new(events::Events::default()));
     let runner = Runner::new(&app);
     app.manage(runner.clone());
@@ -245,7 +262,9 @@ pub async fn untar(dir: &Path, tar: &[u8]) -> Result<(), String> {
 struct Failed(String);
 impl IntoResponse for Failed {
     fn into_response(self) -> Response {
-        (StatusCode::BAD_REQUEST, Json(json!({ "error": self.0 }))).into_response()
+        // As Kubernetes words its own errors, so kubectl shows the message.
+        let status = json!({ "kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "message": self.0, "reason": "BadRequest", "code": 400 });
+        (StatusCode::BAD_REQUEST, Json(status)).into_response()
     }
 }
 
@@ -311,7 +330,7 @@ async fn events_after(State(app): State<AppHandle>, Query(q): Query<After>) -> J
         more.as_mut().enable();
         let (last, new) = d.server.after(q.after);
         if !new.is_empty() || tokio::time::timeout_at(until, more).await.is_err() {
-            return Json(json!({ "last": last, "events": new }));
+            return Json(json!({ "instance": d.instance.to_string(), "last": last, "events": new }));
         }
     }
 }

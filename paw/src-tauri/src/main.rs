@@ -26,6 +26,7 @@ mod transfer;
 mod platform;
 mod events;
 mod tab_windows;
+mod cluster;
 
 use agents::AgentManager;
 use history::History;
@@ -656,6 +657,8 @@ fn main() {
                 let runner = factories::runner::Runner::new(app.handle());
                 app.manage(factories::triggers::Triggers::new(app.handle(), runner.clone()));
                 app.manage(runner);
+                // The factories of the Kubernetes cluster you connected (cluster.rs).
+                cluster::start(app.handle());
                 // Learning from past sessions on Settings' schedule.
                 paw_agent::autolearn::start(app.handle());
                 return Ok(());

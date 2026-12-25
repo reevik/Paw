@@ -81,12 +81,25 @@ kubectl --context paw apply -f examples/greeter.yaml
 | `sandbox: {image, cpu, memory}` | every node's sandbox |
 | `nodes: {<id>: {image, cpu, memory}}` | a single node's sandbox |
 
+## In Paw's window
+
+In the sidebar's Factories tab, ⋯ › **Connect to a Cluster…** lists kubectl's
+contexts. The cluster's factories then have a section of their own there. They
+open like local ones: the diagram, each node's session live, questions and
+approvals to answer, Run a task, Stop, Retry. A node's panel also says whether
+its sandbox is working or asleep.
+
+Paw goes through `kubectl` and keeps no credentials, only the context's name.
+Closing or disconnecting Paw doesn't stop anything in the cluster.
+
 ## Limits
 
-- Runs that are working when the operator restarts are interrupted.
+- Runs that are working when the operator restarts are interrupted. Retry goes
+  on from the node that was working.
 - No waiting for commands or files, and no file triggers.
 - No Git credentials for private repositories.
 - A node's own sandbox settings in Paw (what it may write or run) don't apply here.
 - The operator's API has no sign-in of its own. Access goes through
   Kubernetes, but any pod in the cluster can reach the service.
-- Paw's window can't show the cluster's runs yet.
+- Paw's window shows and runs the cluster's factories, but doesn't change them:
+  change the file and apply it again.

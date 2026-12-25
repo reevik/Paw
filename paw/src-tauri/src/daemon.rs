@@ -40,6 +40,7 @@ pub const COMMANDS: &[&str] = &[
     "tray_update", "daemon_attach",
     "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
     "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
+    "cluster_contexts", "cluster_connect", "cluster_disconnect",
     "events_emit", "events_recent", "events_topics",
 ];
 
@@ -459,6 +460,12 @@ fn ok<T: Serialize>(v: T) -> Result<Value, String> {
 
 async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String> {
     use crate::{agents, paw_agent, shell};
+    // A factory in the cluster, one of its runs or agents: answered from there.
+    if cmd.starts_with("factory_") || cmd.starts_with("paw_agent_") || cmd.starts_with("cluster_") {
+        if let Some(r) = crate::cluster::route(&app, &cmd, &a).await {
+            return r;
+        }
+    }
     match cmd.as_str() {
         "daemon_hello" => {
             let st = app.state::<DaemonState>();
@@ -479,7 +486,8 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
             let mut alive = serde_json::Map::new();
             for id in &procs {
                 let info = app.state::<agents::AgentManager>().info(*id).map(|i| json!({ "info": i, "paw": false }))
-                    .or_else(|| app.state::<paw_agent::PawAgents>().get(*id).map(|s| json!({ "info": s.info(), "paw": true, "working": s.working() })));
+                    .or_else(|| app.state::<paw_agent::PawAgents>().get(*id).map(|s| json!({ "info": s.info(), "paw": true, "working": s.working() })))
+                    .or_else(|| crate::cluster::agent_info(&app, *id));
                 if let Some(v) = info {
                     alive.insert(id.to_string(), v);
                 }
@@ -551,6 +559,7 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
             crate::factories::runner::remember_window_model(arg(&a, "model")?);
             let mut v = factory_runner(&app).list();
             v["triggers"] = app.state::<Arc<crate::factories::triggers::Triggers>>().status();
+            crate::cluster::add_to_list(&app, &mut v);
             Ok(v)
         }
         "factory_pause" => {

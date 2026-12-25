@@ -968,7 +968,7 @@ fn detect_paw(providers: &Providers) -> Detection {
     }
 }
 
-fn which(binary: &str) -> Option<String> {
+pub(crate) fn which(binary: &str) -> Option<String> {
     if binary.contains('/') {
         let p = expand_home(binary);
         return p.is_file().then(|| p.display().to_string());

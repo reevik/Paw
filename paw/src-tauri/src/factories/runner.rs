@@ -740,10 +740,15 @@ impl Runner {
     fn launch(self: &Arc<Self>, s: Start) {
         let me = self.clone();
         match s {
-            Start::Agent { run, node, opts, prompt, timeout } => {
+            Start::Agent { run, node, mut opts, prompt, timeout } => {
                 tauri::async_runtime::spawn(async move {
                     me.app.state::<crate::registry::Registry>().forget();
                     let app = me.app.clone();
+                    // A provider you added, or an Ollama elsewhere: its address from Settings, as in a tab.
+                    if opts.provider != "anthropic" {
+                        let o = &mut *opts;
+                        crate::daemon::fill_provider(&app, &o.provider, &o.model, &mut o.base_url, &mut o.key_source);
+                    }
                     let started = crate::paw_agent::paw_agent_start(app.clone(), app.state(), app.state(), *opts).await;
                     let id = match started {
                         Ok(reply) => reply.info.id,
@@ -1295,8 +1300,8 @@ fn pump_in(r: &mut Run, limit: usize, busy: &mut usize, editing: &mut HashSet<Pa
                 dir: dir.as_ref().map(|d| d.join("nodes").join(&def.id)),
                 ask: true,
                 shared: dir.as_ref().map(|d| d.join("files")),
-                // The factory's sandbox over Settings' (none: Settings' as it is).
-                sandbox: r.def.sandbox.as_ref().map(|s| s.over(&crate::paw_agent::sandbox::from_settings())),
+                // The node's sandbox over the factory's, over Settings' (none: Settings' as it is).
+                sandbox: r.def.sandbox_for(&def, crate::paw_agent::sandbox::from_settings),
                 system: None,
                 app: None,
             }),
@@ -1859,6 +1864,39 @@ nodes:
         finish(&mut r, "triage", "x");
         busy = 0;
         assert_eq!(started(&pump(&mut r, 1, &mut busy, "")).len(), 1);
+    }
+
+    #[test]
+    fn a_nodes_own_settings_reach_its_agent() {
+        let mut r = run_of(r#"
+name: S
+model: anthropic/claude-sonnet-5-5
+approval: edits
+sandbox: { run: [git] }
+nodes:
+  - { id: plain, prompt: p, edits: false }
+  - { id: own, prompt: p, model: ollama/qwen3, approval: ask, sandbox: { network: false } }
+  - { id: free, needs: [own], prompt: p, sandbox: { enabled: false } }
+"#);
+        let mut opts = HashMap::new();
+        let mut take = |r: &mut Run| {
+            for s in pump(r, 9, &mut 0, "") {
+                if let Start::Agent { node, opts: o, .. } = s {
+                    opts.insert(node, o);
+                }
+            }
+        };
+        take(&mut r);
+        finish(&mut r, "own", "ok");
+        take(&mut r);
+        let (plain, own, free) = (&opts["plain"], &opts["own"], &opts["free"]);
+        assert_eq!((plain.model.as_str(), plain.approval.as_str()), ("anthropic/claude-sonnet-5-5", "plan"));
+        assert_eq!((own.model.as_str(), own.provider.as_str(), own.approval.as_str()), ("ollama/qwen3", "ollama", "ask"));
+        assert_eq!(free.approval, "edits", "the factory's");
+        let sb = |o: &StartOpts| o.sandbox.clone().unwrap();
+        assert!(sb(plain).enabled && sb(plain).network != "off");
+        assert!(sb(own).enabled && sb(own).network == "off" && sb(own).programs == ["git"]);
+        assert!(!sb(free).enabled);
     }
 
     #[test]

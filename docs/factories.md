@@ -108,12 +108,15 @@ A wait node with one of these resumes the run when that happens. Only what happe
 | `model` | `provider/model`. Defaults to the factory's model, then to Settings' default. |
 | `edits` | `false`: the node only reads (Paw Agent's read-only level). |
 | `approval` | `ask`, `edits`, `auto`, `plan` or `full`. Overrides the factory's level. |
+| `sandbox` | This node's own sandbox, over the factory's. See [Sandbox](#sandbox). |
 | `skills` | Only these skills, by name. |
 | `tools` | Only these built-in tools: `read`, `edit`, `write`, `search`, `list`, `shell`. `[]` gives none. |
 | `mcp` | Only these MCP servers, by name. |
 | `timeout` | Give up after this long (`30s`, `20m`, `1h`). |
 | `loop` | Send the run back to an earlier node until this node's answer meets `until`, for at most `max` rounds. |
 | `approve` | `true`: when it's done, the run waits for you to approve its answer (you can edit it) or reject it. |
+
+**Right-click a node** in the diagram to see and change the common ones without opening the file: its model, sandbox (default, on, on without network, off) and approval level, whether it only reads, and whether its answer waits for your approval. **Default** takes the setting out of the file, so the factory's (or Settings') counts again. Paw changes only that setting in the file; your comments and the rest stay. A run keeps the settings it started with, also when you retry one of its nodes: a change counts from the next run. A wait node runs no agent, so it has none of these.
 
 ### Loops
 
@@ -139,7 +142,7 @@ When the answer doesn't meet `until`, `back_to`, the looping node and every node
 
 ### Sandbox
 
-A `sandbox:` section gives the factory's nodes their own [sandbox](sandbox.md): `write` (folders it may also change), `run` (only these programs) and `network` (`true`, `false`, or the programs that may use it). Without it, Settings › Sandbox decides. A project's `.paw/sandbox.yaml` can make it stricter.
+A `sandbox:` section gives the factory's nodes their own [sandbox](sandbox.md): `write` (folders it may also change), `run` (only these programs) and `network` (`true`, `false`, or the programs that may use it). Without it, Settings › Sandbox decides. A node can have a `sandbox:` of its own with the same keys: what it says goes over the factory's, for that node only (`sandbox: { network: false }`, or `sandbox: { enabled: false }` for none). A project's `.paw/sandbox.yaml` can make it stricter.
 
 ### Approvals
 

@@ -26,7 +26,7 @@ const DAEMON_COMMANDS = new Set([
   "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
   "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_end",
   "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level", "paw_agent_plugins", "paw_agent_plugin_result",
-  "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
+  "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
   "events_emit", "events_recent", "events_topics",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
@@ -536,10 +536,10 @@ function sandboxSummary(p) {
   return tx("Sandbox: changes only in its folder{extra} · {programs} · {net}", { extra, programs, net });
 }
 
-/** A factory node's sandbox: its factory's (the file's section over Settings'), else Settings'. */
+/** A factory node's sandbox: its own section over its factory's, over Settings'. */
 function nodeSandbox(S) {
   const def = factoryState.runs.get(S.nodeOf.run)?.def ?? factoryById(S.nodeOf.factory)?.factory;
-  return def?.sandbox ? factorySandbox(def.sandbox) : settings.sandbox ?? {};
+  return nodePolicy(def, def?.nodes.find((n) => n.id === S.nodeOf.node));
 }
 
 function renderSandboxPill(S) {
@@ -553,8 +553,8 @@ function renderSandboxPill(S) {
     const p = nodeSandbox(S);
     b.classList.toggle("on", !!p.enabled);
     b.textContent = p.enabled ? tx("Sandbox") : tx("No sandbox");
-    b.title = (p.enabled ? sandboxSummary(p) : tx("This factory's nodes run without a sandbox.")) + "\n" +
-      tx("Set by the factory: the sandbox section in its file, else Settings › Sandbox.");
+    b.title = (p.enabled ? sandboxSummary(p) : tx("This node runs without a sandbox.")) + "\n" +
+      tx("Set in the factory's file: the node's own sandbox, else the factory's, else Settings › Sandbox.");
     return;
   }
   const p = runningSandbox(S);
@@ -4284,14 +4284,17 @@ function renameGroup(g) {
 }
 
 // A context menu in the shared #menu element: items are
-// { label, sub?, run } or "-" for a separator, or { swatches: [...] }.
-function contextMenu(x, y, items, { onClose } = {}) {
+// { label, sub?, run } or "-" for a separator, { head } or { note } for a line
+// of text, or { swatches: [...] }. stack: each sub under its label.
+function contextMenu(x, y, items, { onClose, stack = false } = {}) {
   menuOnClose = onClose ?? null;
   const menu = $("menu");
   menu.innerHTML = "";
-  menu.classList.remove("menu-stack");
+  menu.classList.toggle("menu-stack", stack);
   for (const it of items) {
     if (it === "-") { menu.appendChild(div("menu-sep")); continue; }
+    if (it.head) { menu.appendChild(div("menu-head", esc(it.head))); continue; }
+    if (it.note) { menu.appendChild(div("menu-note", esc(it.note))); continue; }
     if (it.swatches) {
       const row = div("menu-swatches");
       for (const c of Object.keys(GROUP_COLORS)) {
@@ -4315,6 +4318,7 @@ function contextMenu(x, y, items, { onClose } = {}) {
     menu.appendChild(b);
   }
   menu.classList.remove("hidden");
+  menu.scrollTop = 0;
   const w = menu.offsetWidth, h = menu.offsetHeight;
   menu.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, x))}px`;
   menu.style.top = `${Math.max(8, Math.min(window.innerHeight - h - 8, y))}px`;
@@ -4383,13 +4387,16 @@ document.addEventListener("contextmenu", (e) => {
   const hit = selectionInTranscript();
   if (!hit) return;
   e.preventDefault();
-  const { text, S } = hit;
+  contextMenu(e.clientX, e.clientY, selectionItems(hit));
+});
+/** What a right-click offers for selected text. */
+function selectionItems({ text, S }) {
   const lines = text.trim().split("\n").length;
-  contextMenu(e.clientX, e.clientY, [
+  return [
     { label: tx("Copy"), sub: keyText("⌘C"), run: () => copyText(text) },
     { label: tx("Make a plan"), sub: lines > 1 ? tx("{n} lines", { n: lines }) : "", run: () => taskFromText(S, text) },
-  ]);
-});
+  ];
+}
 
 function tabMenu(S, x, y) {
   const items = [{ label: tx("Add to new group"), run: () => { const g = createGroup([S]); renameGroup(g); } }];

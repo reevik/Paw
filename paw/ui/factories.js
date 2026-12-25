@@ -526,6 +526,7 @@ nodes:             # required; ids use letters, digits, - and _
     model: anthropic/claude-sonnet-5-5
     edits: false               # only reads (default true); nodes that change files run one at a time
     approval: auto
+    sandbox: { network: false }  # this node's own sandbox, over the factory's (same keys; { enabled: false } turns it off for this node)
     skills: [name]             # only these skills (default all)
     tools: [read, search, list]  # only these built-in tools: read, edit, write, search, list, shell
     mcp: [server]              # only these MCP servers (default all that are on)
@@ -587,8 +588,6 @@ function factoryPlan(S) {
     if (!n.loop) continue;
     for (const id of loopRegion(def.nodes, n.loop.back_to, n.id)) loopOf.set(id, n);
   }
-  // Whether its agent nodes run in a sandbox: the file's section over Settings', else Settings'.
-  const boxed = !!(def.sandbox ? factorySandbox(def.sandbox) : settings.sandbox ?? {}).enabled;
   const steps = def.nodes.map((n) => {
     const r = run?.nodes.find((x) => x.id === n.id);
     const lp = loopOf.get(n.id);
@@ -606,7 +605,7 @@ function factoryPlan(S) {
       startedAt: r?.started_at ?? null,
       endedAt: r?.ended_at ?? null,
       // A wait node's check is a plain command: never in the sandbox.
-      sandbox: n.wait ? "wait" : boxed ? "on" : "off",
+      sandbox: n.wait ? "wait" : nodePolicy(def, n).enabled ? "on" : "off",
     };
   });
   return { def, run, latest, steps, selected: S.factory.selected };
@@ -1215,6 +1214,134 @@ function factoryLineMenu(S, e) {
   return true;
 }
 
+// ---------- right-click on a node: its settings ----------
+// The menu shows and changes the factory's file, not a run: a run keeps the
+// settings it started with, so a change counts from the next one.
+
+/** Which of the menu's choices a node's sandbox section is. */
+function sandboxChoice(spec) {
+  if (!spec) return "default";
+  const said = ["write", "run", "network"].filter((k) => spec[k] != null);
+  if (!said.length) return spec.enabled === false ? "off" : "on";
+  return said.length === 1 && spec.network === false && spec.enabled !== false ? "offline" : "custom";
+}
+
+/** Right-click on a node: its model, sandbox, approval level…, as the file has them now. */
+function factoryNodeMenu(S, e) {
+  const box = e.target.closest?.(".fa-zoom .tk-node");
+  if (!box) return false;
+  e.preventDefault();
+  const picked = selectionInTranscript();
+  nodeMenu(S, box.dataset.step, e.clientX, e.clientY, picked ? ["-", ...selectionItems(picked)] : []);
+  return true;
+}
+
+function nodeMenu(S, id, x, y, more = []) {
+  const f = factoryById(S.factory.id), def = f?.factory;
+  const node = def?.nodes.find((n) => n.id === id);
+  const title = node?.title?.trim() || id;
+  const editFile = f ? [{ label: tx("Edit file"), run: () => invoke("open_folder", { path: f.path }).catch((err) => sys(S, `✗ ${err}`)) }] : [];
+  const only = (note) => contextMenu(x, y, [{ head: title }, { note }, ...editFile, ...more]);
+  if (!node) return only(def || !f ? tx("This node isn't in the factory's file any more.") : tx("The factory's file can't be read: fix it first."));
+  if (node.wait) return only(tx("A wait node runs no agent, so it has no model, sandbox or approval level."));
+
+  const set = (key, value, quiet) => setNodeSetting(S, node, key, value, quiet);
+  const back = { label: `‹ ${title}`, run: () => nodeMenu(S, id, x, y, more) };
+  const byDefault = (what) => tx("{what} (default)", { what });
+  const level = (l) => LEVEL_LABEL[l] ?? l;
+  const reads = node.edits === false;
+  const model = node.model?.trim() || "", approval = node.approval?.trim() || "";
+  const usual = { model: def.model?.trim() || settings.models?.default || defaultPawModel(), approval: reads ? "plan" : def.approval?.trim() || "auto" };
+  const sandbox = sandboxChoice(node.sandbox);
+  const boxed = { default: byDefault(nodePolicy(def, null).enabled ? tx("On") : tx("Off")), on: tx("On"), offline: tx("On, no network"), off: tx("Off"), custom: tx("As written in the file") };
+  // A loop without a condition ends when you approve: it can't do without.
+  const mustApprove = !!node.loop && !node.loop.until;
+  contextMenu(x, y, [
+    { head: title },
+    ...(nextRunOnly(S) ? [{ note: tx("Changes count from the next run; the run shown keeps the settings it started with.") }] : []),
+    { check: false, label: tx("Model"), sub: `${model ? modelShort(model) : byDefault(usual.model ? modelShort(usual.model) : tx("none"))} ›`, run: () => nodeModelMenu(node, def, model, usual.model, back, set, x, y) },
+    { check: false, label: tx("Sandbox"), sub: `${boxed[sandbox]} ›`, run: () => nodeSandboxMenu(S, node, def, sandbox, boxed, back, set, x, y) },
+    // A node that only reads is at Plan; a level of its own in the file would still count, so it can be taken back.
+    { check: false, label: tx("Approval level"), sub: `${approval ? level(approval) : byDefault(level(usual.approval))} ›`, disabled: reads && !approval, run: () => nodeApprovalMenu(node, def, approval, usual.approval, back, set, x, y) },
+    "-",
+    // A level of its own wins over edits: false in the runner, so it goes when the node becomes a reader.
+    { check: reads, label: tx("Only reads, changes no files"), sub: reads && approval && approval !== "plan" ? tx("but its approval level lets it") : "",
+      run: async () => { if (reads || !approval || await set("approval", null, true)) await set("edits", reads); } },
+    { check: !!node.approve, label: tx("Waits for me to approve its answer"), sub: mustApprove ? tx("its loop needs it") : "", disabled: mustApprove, run: () => set("approve", !node.approve) },
+    "-",
+    ...editFile.map((it) => ({ check: false, ...it })),
+    ...more,
+  ]);
+}
+
+/** The board shows a run with settings of its own (going, picked, or one you could retry). */
+function nextRunOnly(S) {
+  const run = factoryPlan(S)?.run;
+  return !!run && (run.state !== "done" || run.id === S.factory.run);
+}
+
+function nodeModelMenu(node, def, model, usual, back, set, x, y) {
+  const from = def.model?.trim() ? tx("from the factory: {what}", { what: usual }) : usual ? tx("from Settings: {what}", { what: usual }) : tx("none");
+  const items = [back, "-", { check: !model, label: tx("Default"), sub: from, run: () => set("model", null) }];
+  const groups = modelsByProvider();
+  // Its model is hidden, or its provider isn't connected: still shown as the one set.
+  if (model && !visibleModels().includes(model)) items.push({ check: true, label: model, sub: tx("not offered now"), run: () => {} });
+  for (const [p, list] of groups) {
+    items.push({ head: providerName(p) });
+    for (const m of list) items.push({ check: m === model, label: modelShort(m), run: () => set("model", m) });
+  }
+  if (!groups.length) items.push("-", { label: tx("Connect a provider in Settings…"), run: () => invoke("open_preferences", { tab: "agents" }) });
+  contextMenu(x, y, items);
+}
+
+/** A choice in a stacked menu: the one set has a ✓. */
+const choice = (on, label, sub, run) => ({ label: (on ? "✓ " : "\u2003") + label, sub, run });
+
+function nodeSandboxMenu(S, node, def, now, names, back, set, x, y) {
+  const say = (p) => (p.enabled ? sandboxSummary(p) : tx("No sandbox"));
+  const base = nodePolicy(def, null);
+  const pick = (value) => async () => {
+    // Folders, programs or a network list written by hand: gone from the file with this.
+    if (now === "custom" && !await askSure(tx("Replace the sandbox rules of “{node}”?", { node: node.title?.trim() || node.id }),
+      { S, yes: tx("Replace"), detail: tx("The file has rules of its own for this node: {rules}", { rules: say(nodePolicy(def, node)) }) })) return;
+    await set("sandbox", value);
+  };
+  const on = { enabled: true }, offline = { enabled: true, network: false };
+  contextMenu(x, y, [
+    back, "-",
+    choice(now === "default", tx("Default"), (def.sandbox ? tx("from the factory: {what}", { what: say(base) }) : tx("from Settings: {what}", { what: say(base) })), pick(null)),
+    choice(now === "on", names.on, say(sandboxOver(base, on)), pick(on)),
+    choice(now === "offline", names.offline, say(sandboxOver(base, offline)), pick(offline)),
+    choice(now === "off", names.off, tx("its commands and file changes aren't held to its folder"), pick({ enabled: false })),
+    ...(now === "custom" ? [choice(true, names.custom, say(nodePolicy(def, node)), () => {})] : []),
+  ], { stack: true });
+}
+
+function nodeApprovalMenu(node, def, approval, usual, back, set, x, y) {
+  const label = LEVEL_LABEL[usual] ?? usual;
+  const from = node.edits === false ? tx("it only reads: {what}", { what: label }) : def.approval?.trim() ? tx("from the factory: {what}", { what: label }) : label;
+  contextMenu(x, y, [
+    back, "-",
+    choice(!approval, tx("Default"), from, () => set("approval", null)),
+    ...APPROVAL_LEVELS.map((l) => choice(l === approval, LEVEL_LABEL[l], PAW_APPROVAL_TEXT[l], () => set("approval", l))),
+  ], { stack: true });
+}
+
+/** Change one setting of a node in the factory's file (null: back to the default).
+ *  quiet: another change follows, which says it. Did it work? */
+async function setNodeSetting(S, node, key, value, quiet = false) {
+  try {
+    await invoke("factory_set_node", { factory: S.factory.id, node: node.id, key, value });
+  } catch (err) {
+    sys(S, `✗ ${err}`);
+    return false;
+  }
+  // The board shows a run as it started: say that the file changed.
+  if (!quiet && nextRunOnly(S)) sys(S, tx("— {node}: changed in the factory's file; it counts from the next run.", { node: node.title?.trim() || node.id }));
+  await factoryState.loading; // one that began before the change
+  await loadFactories();
+  return true;
+}
 
 async function saveLayout(S, L, { history = true } = {}) {
   const f = factoryById(S.factory.id);
@@ -1658,6 +1785,10 @@ function factorySideHtml(S, plan, f) {
       node.mcp && `<label class="tk-lbl">${tx("MCP servers")}</label><div>${node.mcp.length ? chips(node.mcp) : `<span class="tk-dim">${tx("none")}</span>`}</div>`,
     ].filter(Boolean);
     parts.push(what.length ? what.join("") : `<div class="tk-dim">${tx("All your skills, tools and MCP servers.")}</div>`);
+    if (node.sandbox) {
+      const p = nodePolicy(def, node);
+      parts.push(`<label class="tk-lbl">${tx("Its own sandbox")}</label><div>${p.enabled ? esc(sandboxSummary(p)) : tx("No sandbox")}</div>`);
+    }
     if (node.timeout) parts.push(`<div class="tk-dim">${tx("Gives up after {timeout}", { timeout: esc(node.timeout) })}</div>`);
   }
   // The run's side of it.
@@ -1715,6 +1846,8 @@ function factorySummaryHtml(S, plan, f) {
   // Its nodes' sandbox: the file's section over Settings', or Settings' as it is.
   const sb = def.sandbox ? factorySandbox(def.sandbox) : settings.sandbox;
   parts.push(`<div class="tk-dim">${sb?.enabled ? esc(sandboxSummary(sb)) : tx("No sandbox: its nodes run like a tab without one.")}</div>`);
+  const own = def.nodes.filter((n) => n.sandbox).length;
+  if (own) parts.push(`<div class="tk-dim">${tx(own === 1 ? "{n} node has a sandbox setting of its own." : "{n} nodes have a sandbox setting of their own.", { n: own })}</div>`);
   // What runs outside it even so: wait nodes' and the watch trigger's commands.
   const waits = def.nodes.filter((n) => waitOf(n)?.kind === "command").length, watch = !!def.trigger?.watch;
   if (sb?.enabled && (waits || watch)) {
@@ -1748,8 +1881,17 @@ function factorySummaryHtml(S, plan, f) {
 }
 
 /** A factory's sandbox section over Settings' policy (as the background process applies it). */
-function factorySandbox(spec) {
-  const p = structuredClone(settings.sandbox ?? {});
+const factorySandbox = (spec) => sandboxOver(settings.sandbox, spec);
+
+/** A node's sandbox: its own section over its factory's, over Settings' (Factory::sandbox_for). */
+function nodePolicy(def, node) {
+  const base = def?.sandbox ? factorySandbox(def.sandbox) : settings.sandbox ?? {};
+  return node?.sandbox ? sandboxOver(base, node.sandbox) : base;
+}
+
+/** A sandbox section over a policy (Spec::over). */
+function sandboxOver(base, spec) {
+  const p = structuredClone(base ?? {});
   p.enabled = spec.enabled !== false;
   if (spec.write) p.write = spec.write;
   if (spec.run) { p.any_program = false; p.programs = spec.run; }

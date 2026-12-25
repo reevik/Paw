@@ -12,11 +12,13 @@
 //!
 //! This file reads and checks factory files; `runner` (below) runs them.
 
+use crate::paw_agent::sandbox::Policy;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod node_edit;
 pub mod runner;
 pub mod triggers;
 
@@ -59,6 +61,14 @@ pub struct Factory {
 pub const PARALLEL_MAX: u32 = 20;
 
 impl Factory {
+    /// A node's sandbox: its own section over the factory's, over Settings'.
+    /// None: neither says anything, so Settings' as it is.
+    pub fn sandbox_for(&self, node: &Node, settings: impl FnOnce() -> Policy) -> Option<Policy> {
+        if self.sandbox.is_none() && node.sandbox.is_none() {
+            return None;
+        }
+        Some([&self.sandbox, &node.sandbox].into_iter().flatten().fold(settings(), |p, s| s.over(&p)))
+    }
     /// Runs triggers may have going at once.
     pub fn parallel_runs(&self) -> usize {
         self.parallel.unwrap_or(1).clamp(1, PARALLEL_MAX) as usize
@@ -252,6 +262,10 @@ pub struct Node {
     pub edits: bool,
     #[serde(default)]
     pub approval: String,
+    /// The node's own sandbox: what it says over the factory's (else over
+    /// Settings'); on, unless `enabled: false`. Unset: the factory's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<crate::paw_agent::sandbox::Spec>,
     /// Skills the node may use (by name); unset: all of them.
     #[serde(default)]
     pub skills: Option<Vec<String>>,
@@ -499,6 +513,12 @@ pub fn check(f: &Factory) -> Result<(), String> {
             }
             (None, true) => return Err(at("it needs a prompt (or a wait).".into())),
             _ => {}
+        }
+        if let Some(sb) = &n.sandbox {
+            if n.wait.is_some() {
+                return Err(at("sandbox is for agent nodes, not wait nodes (a wait's command runs without one).".into()));
+            }
+            sb.check().map_err(at)?;
         }
         if n.approve && n.wait.is_some() {
             return Err(at("approve is for agent nodes, not wait nodes.".into()));
@@ -754,14 +774,19 @@ pub fn with_parallel(text: &str, n: u32) -> String {
     out
 }
 
+/// A factory's file, by its id.
+fn factory_path(id: &str) -> Result<PathBuf, String> {
+    let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder (~/.paw).")?;
+    valid_id(id)
+        .then(|| ["yaml", "yml"].iter().map(|e| d.join(format!("{id}.{e}"))).find(|p| p.is_file()))
+        .flatten()
+        .ok_or(format!("There's no factory “{id}”."))
+}
+
 /// Set how many runs a factory's triggers may have going at once, in its file.
 pub fn set_parallel(id: &str, n: u32) -> Result<(), String> {
     let n = n.clamp(1, PARALLEL_MAX);
-    let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder (~/.paw).")?;
-    let path = valid_id(id)
-        .then(|| ["yaml", "yml"].iter().map(|e| d.join(format!("{id}.{e}"))).find(|p| p.is_file()))
-        .flatten()
-        .ok_or(format!("There's no factory “{id}”."))?;
+    let path = factory_path(id)?;
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let new = with_parallel(&text, n);
     parse(&new).map_err(|e| format!("Paw couldn't change {id}.yaml safely: {e}"))?;
@@ -993,6 +1018,31 @@ nodes:
         assert!(parse("name: x\nnodes:\n  - { id: w, wait: 'true', approve: true }\n").unwrap_err().contains("approve is for agent nodes"));
         assert!(parse(&base("loop: { back_to: fix, until: { matches: x }, max: 0 }")).unwrap_err().contains("1 to 20"));
         assert!(parse(&base("loop: { back_to: fix, until: { matches: x }, on_max: retry }")).unwrap_err().contains("fail or continue"));
+    }
+
+    #[test]
+    fn a_node_may_have_its_own_sandbox() {
+        let with = |top: &str, node: &str| parse(&format!("name: x\n{top}nodes:\n  - {{ id: a, prompt: p{node} }}\n"));
+        let policy = |top: &str, node: &str, on: bool| {
+            let f = with(top, node).unwrap();
+            f.sandbox_for(&f.nodes[0], || Policy { enabled: on, ..Default::default() })
+        };
+        // A file without them, as before: Settings' as it is, or the factory's.
+        assert!(with("", "").unwrap().nodes[0].sandbox.is_none());
+        assert_eq!(policy("", "", true), None);
+        let p = policy("sandbox: { run: [git] }\n", "", false).unwrap();
+        assert!(p.enabled && !p.any_program && p.programs == ["git"]);
+        // The node's over the factory's, over Settings'.
+        assert!(!policy("", ", sandbox: { enabled: false }", true).unwrap().enabled);
+        assert!(!policy("sandbox: { run: [git] }\n", ", sandbox: { enabled: false }", true).unwrap().enabled);
+        assert!(policy("sandbox: { enabled: false }\n", ", sandbox: { enabled: true }", false).unwrap().enabled);
+        let p = policy("sandbox: { run: [git], network: true }\n", ", sandbox: { network: false }", false).unwrap();
+        assert_eq!((p.enabled, p.programs, p.network.as_str()), (true, vec!["git".to_string()], "off"), "the factory's programs, the node's network");
+        // Mistakes name the node.
+        assert!(with("", ", sandbox: { run: [/bin/ls] }").unwrap_err().contains("Node “a”: its sandbox's run list"));
+        assert!(parse("name: x\nnodes:\n  - { id: w, wait: 'true', sandbox: { enabled: true } }\n").unwrap_err().contains("for agent nodes"));
+        // Runs saved before it, and factories without it, don't mention it.
+        assert!(!serde_json::to_string(&with("", "").unwrap().nodes[0]).unwrap().contains("sandbox"));
     }
 
     #[test]

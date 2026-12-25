@@ -39,7 +39,7 @@ pub const COMMANDS: &[&str] = &[
     "paw_agent_plugins", "paw_agent_plugin_result",
     "tray_update", "daemon_attach",
     "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
-    "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel",
+    "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
     "events_emit", "events_recent", "events_topics",
 ];
 
@@ -439,7 +439,7 @@ fn arg<T: serde::de::DeserializeOwned>(a: &Value, k: &str) -> Result<T, String> 
 
 /// A caller that names only the provider and model (another app) gets the
 /// provider's address and key source from Paw's settings.
-fn fill_provider(app: &AppHandle, provider: &str, model: &str, base_url: &mut String, key_source: &mut String) {
+pub(crate) fn fill_provider(app: &AppHandle, provider: &str, model: &str, base_url: &mut String, key_source: &mut String) {
     if !base_url.trim().is_empty() && !key_source.trim().is_empty() {
         return;
     }
@@ -585,6 +585,11 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
             // The trigger takes it now (waiting runs may start), not at the next scan.
             app.state::<Arc<crate::factories::triggers::Triggers>>().rescan();
             Ok(Value::Null)
+        }
+        "factory_set_node" => {
+            use crate::factories::node_edit::{set_node, Setting};
+            let setting = Setting::read(&arg::<String>(&a, "key")?, arg::<Value>(&a, "value")?)?;
+            ok(set_node(&arg::<String>(&a, "factory")?, &arg::<String>(&a, "node")?, &setting)?)
         }
         "factory_answer" => ok(factory_runner(&app).answer(&arg::<String>(&a, "run")?, &arg::<String>(&a, "node")?, &arg::<String>(&a, "text")?)?),
         "factory_decide" => ok(factory_runner(&app).decide(&arg::<String>(&a, "run")?, &arg::<String>(&a, "node")?, arg(&a, "approve")?, arg(&a, "text")?)?),

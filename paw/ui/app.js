@@ -27,7 +27,7 @@ const DAEMON_COMMANDS = new Set([
   "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_end",
   "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level", "paw_agent_plugins", "paw_agent_plugin_result",
   "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
-  "cluster_contexts", "cluster_connect", "cluster_disconnect", "cluster_deploy",
+  "cluster_contexts", "cluster_connect", "cluster_disconnect", "cluster_deploy", "cluster_substrate",
   "events_emit", "events_recent", "events_topics",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",

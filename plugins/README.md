@@ -18,6 +18,7 @@ page is the reference.
 | [File Browser](file-browser) | Your tab's folder as icons and thumbnails, like Finder, in a pane beside it (Paw's `/open`), following it as you cd; images in a tab of their own | tabs, images, files, files-write |
 | [Grafana](grafana) | Your Grafana dashboards in a tab, drawn as Grafana draws them (time series, stat, gauge, bar gauge, bar chart, pie, table, text, logs), with a time range picker, variables and auto-refresh (`/grafana setup <url>`) | commands, tabs, network |
 | [Scraper](scraper) | Slack messages, wiki updates and GitHub PR review comments in one feed that Paw Agent can read (`/scrape add slack channel=…`); your own scrapers as a JSON spec or code; new items go out as events factories can trigger on | commands, tabs, network, events |
+| [Substrate](substrate) | Agent Substrate on your Kubernetes cluster, live: worker pools and busy workers, actors running, asleep or crashed (and which factory node each works for), templates, atespaces, snapshots and an activity view | cluster |
 
 ### Why images go through Paw
 
@@ -329,6 +330,24 @@ await paw.http.askSecret("token", "https://grafana.example.com", { label: "API t
 await paw.http.request(url, { headers: { Authorization: "Bearer {{secret:token}}" } });
 await paw.http.hasSecret("token");    // the origin it's saved for, or null
 await paw.http.forgetSecret("token");
+
+// Agent Substrate on a Kubernetes cluster (needs "cluster"; Paw 1.10.0). Paw
+// reads it with the user's kubectl and Substrate's kubectl-ate; nothing here
+// changes anything there. It looks every 3 s while someone asks, and stops
+// 15 minutes after.
+const { contexts, connected } = await paw.cluster.contexts(); // kubectl's; the one whose factories Paw shows, or null
+const now = await paw.cluster.substrate({ context, events: lastSeq, samples: lastTime });
+// context: default the connected one, else kubectl's current. events, samples:
+// only those after this number and this time (default: all it has).
+// { context, since, at, error, errors, view, events, samples }: times in ms.
+// view: { pools, workers, actors, templates, tags, spaces }, each a list of
+//   { name, uid, space (atespace or namespace), created, … }. null before the
+//   first look worked; error says why, and errors which parts can't be read
+//   (those keep what was seen last).
+// events: { seq, at, kind ("actor", "worker", "pool", "template", "tag",
+//   "space"), what ("made", "running", "suspended", "crashed", "gone", …), name }
+// samples: [time, actors running, asleep, all, workers busy, all]
+// since: when Paw began to watch. Another value: its numbers started over.
 
 // Popups over a plugin's tab (needs "tabs"), at x, y on its canvas (as a
 // pointer event gives them): the window's own menu, "Are you sure?", and a

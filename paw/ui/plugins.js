@@ -56,6 +56,7 @@ const PERMISSION_TEXT = {
   files: tx("list the files in your folders and open them in their apps"),
   "files-write": tx("copy, move, rename and make files and folders, and move them to the Trash"),
   text: tx("open the text files you give it and save your changes to them"),
+  cluster: tx("see what runs in Agent Substrate on the Kubernetes clusters kubectl knows (it can't change anything there)"),
 };
 
 // Runs first in every plugin's worker. `cfg` is filled in per plugin.
@@ -356,6 +357,19 @@ const PLUGIN_BOOTSTRAP = String.raw`
       /** The host a secret is saved for, or null. Never the secret. */
       hasSecret(name) { return call({ type: "secret-has", name: String(name) }); },
       forgetSecret(name) { return call({ type: "secret-forget", name: String(name) }); },
+    }),
+    /** Agent Substrate on a Kubernetes cluster (needs "cluster"), read by Paw
+     *  with your kubectl. Nothing here changes anything there. */
+    cluster: Object.freeze({
+      /** kubectl's contexts: { contexts: [names], connected: the one whose factories Paw shows, or null }. */
+      contexts() { return call({ type: "cluster-contexts" }); },
+      /** What Substrate has now, and what happened there: see plugins/README.md.
+       *  opts: { context (default: the connected one, else kubectl's current),
+       *  events, samples: only those after this number and time }. */
+      substrate(opts) {
+        const o = opts || {};
+        return call({ type: "cluster-substrate", context: String(o.context || ""), events: +o.events || 0, samples: +o.samples || 0 });
+      },
     }),
     /** The plugin's own storage, kept between launches. */
     storage: Object.freeze({
@@ -860,6 +874,15 @@ async function pluginMessage(entry, m) {
           r = await invoke("plugin_http_request", args);
         }
         reply(entry, m.req, r);
+      } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
+      return;
+    }
+    case "cluster-contexts": case "cluster-substrate": {
+      if (!need("cluster")) return;
+      try {
+        reply(entry, m.req, m.type === "cluster-contexts"
+          ? { contexts: await invoke("cluster_contexts"), connected: factoryState.cluster?.context || null }
+          : await invoke("cluster_substrate", { context: String(m.context ?? ""), events: +m.events || 0, samples: +m.samples || 0 }));
       } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
       return;
     }

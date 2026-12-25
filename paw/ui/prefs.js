@@ -1498,6 +1498,7 @@ const PERMISSION_TEXT = {
   files: tx("list the files in your folders and open them in their apps"),
   "files-write": tx("copy, move, rename and make files and folders, and move them to the Trash"),
   text: tx("open the text files you give it and save your changes to them"),
+  cluster: tx("see what runs in Agent Substrate on the Kubernetes clusters kubectl knows (it can't change anything there)"),
 };
 const plState = { catalog: null, installed: [], net: {}, error: "", loading: false, busy: new Set(), appVersion: "", openDesc: new Set() };
 const older = (a, b) => {

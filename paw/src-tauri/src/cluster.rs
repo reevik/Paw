@@ -204,19 +204,24 @@ fn set_layout(id: &str, layout: Value) -> Result<(), String> {
 
 // ---------- kubectl ----------
 
-async fn kubectl(args: &[&str], input: Option<String>, limit: Duration) -> Result<String, String> {
+pub async fn kubectl(args: &[&str], input: Option<String>, limit: Duration) -> Result<String, String> {
     let path = tauri::async_runtime::spawn_blocking(|| crate::registry::which("kubectl")).await.ok().flatten();
     let path = path.ok_or("Paw needs kubectl to reach a cluster, and can't find it.")?;
+    run(&path, args, input, limit).await.map_err(|e| plain_error(&e))
+}
+
+/// A program's output; its error is what it wrote about it.
+pub async fn run(path: &str, args: &[&str], input: Option<String>, limit: Duration) -> Result<String, String> {
     let mut c = tokio::process::Command::new(path);
     // Sign-in helpers (cloud providers') are found by the shell's PATH.
     c.args(args).env("PATH", crate::registry::login_path()).kill_on_drop(true);
     c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(|e| format!("kubectl: {e}"))?;
+    let mut child = c.spawn().map_err(|e| format!("{path}: {e}"))?;
     if let (Some(mut stdin), Some(text)) = (child.stdin.take(), input) {
         let _ = stdin.write_all(text.as_bytes()).await;
     }
     let out = tokio::time::timeout(limit, child.wait_with_output()).await.map_err(|_| "The cluster didn't answer in time.")?.map_err(|e| e.to_string())?;
-    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(plain_error(&String::from_utf8_lossy(&out.stderr))) }
+    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
 }
 
 /// kubectl's message without its wrapping, or what it means for Paw.
@@ -247,7 +252,7 @@ async fn events(context: &str, after: u64, wait: u64) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("The operator's events can't be read: {e}"))
 }
 
-async fn contexts() -> Result<Vec<String>, String> {
+pub async fn contexts() -> Result<Vec<String>, String> {
     Ok(kubectl(&["config", "get-contexts", "-o", "name"], None, CALL).await?.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
 }
 
@@ -256,6 +261,7 @@ async fn contexts() -> Result<Vec<String>, String> {
 /// In the background process: connect again to the cluster it had.
 pub fn start(app: &AppHandle) {
     app.manage(Cluster::default());
+    app.manage(crate::substrate::Substrate::default());
     let context = saved_context();
     if !context.is_empty() {
         follow(app, &context);
@@ -454,6 +460,22 @@ pub fn add_to_list(app: &AppHandle, v: &mut Value) {
     }
 }
 
+/// The kubectl context of the connected cluster (empty: none).
+pub fn connected(app: &AppHandle) -> String {
+    app.try_state::<Cluster>().map(|c| c.s.lock().unwrap().context.clone()).unwrap_or_default()
+}
+
+/// The runs there, for telling whose sandbox is whose: `{ id, factory, nodes }`.
+pub fn runs(app: &AppHandle, context: &str) -> Vec<Value> {
+    let Some(c) = app.try_state::<Cluster>() else { return Vec::new() };
+    let s = c.s.lock().unwrap();
+    if s.context != context {
+        return Vec::new();
+    }
+    let nodes = |r: &Value| r["nodes"].as_array().into_iter().flatten().map(|n| n["id"].clone()).collect::<Vec<_>>();
+    s.runs.values().map(|r| json!({ "id": r["id"], "factory": r["factory"].as_str().unwrap_or("").trim_start_matches(PREFIX), "nodes": nodes(r) })).collect()
+}
+
 /// A tab with a node's session: its agent, while it's at work there.
 pub fn agent_info(app: &AppHandle, id: u32) -> Option<Value> {
     let c = app.try_state::<Cluster>()?;
@@ -469,6 +491,7 @@ pub async fn route(app: &AppHandle, cmd: &str, a: &Value) -> Option<Result<Value
     match cmd {
         "cluster_contexts" => return Some(contexts().await.map(|l| json!(l))),
         "cluster_connect" => return Some(connect(app, a["context"].as_str().unwrap_or("").trim()).await),
+        "cluster_substrate" => return Some(crate::substrate::ask(app, a).await),
         "cluster_deploy" => return Some(deploy(app, a).await),
         "cluster_disconnect" => {
             {

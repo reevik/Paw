@@ -120,6 +120,7 @@ I18N.add("de", {
   "The tab whose folder this shows is closed.": "Der Tab, dessen Ordner hier gezeigt wird, ist geschlossen.",
   "A command is still running in {tab}.": "In {tab} läuft noch ein Befehl.",
   "open the text files you give it and save your changes to them": "die Textdateien öffnen, die du ihm gibst, und deine Änderungen daran sichern",
+  "see what runs in Agent Substrate on the Kubernetes clusters kubectl knows (it can't change anything there)": "sehen, was in Agent Substrate auf den Kubernetes-Clustern läuft, die kubectl kennt (ändern kann es dort nichts)",
   "This tab has no file open.": "In diesem Tab ist keine Datei geöffnet.",
   // tabwindows.js: tabs in windows of their own
   "Move to New Window": "In neues Fenster verschieben",

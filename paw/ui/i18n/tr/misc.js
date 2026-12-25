@@ -120,6 +120,7 @@ I18N.add("tr", {
   "The tab whose folder this shows is closed.": "Klasörü burada gösterilen sekme kapalı.",
   "A command is still running in {tab}.": "{tab} içinde hâlâ bir komut çalışıyor.",
   "open the text files you give it and save your changes to them": "ona verdiğiniz metin dosyalarını açmak ve değişikliklerinizi bunlara kaydetmek",
+  "see what runs in Agent Substrate on the Kubernetes clusters kubectl knows (it can't change anything there)": "kubectl'in bildiği Kubernetes kümelerindeki Agent Substrate'te neyin çalıştığını görmek (orada hiçbir şeyi değiştiremez)",
   "This tab has no file open.": "Bu sekmede açık dosya yok.",
   // tabwindows.js: tabs in windows of their own
   "Move to New Window": "Yeni Pencereye Taşı",

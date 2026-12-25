@@ -27,6 +27,7 @@ mod platform;
 mod events;
 mod tab_windows;
 mod cluster;
+mod substrate;
 
 use agents::AgentManager;
 use history::History;

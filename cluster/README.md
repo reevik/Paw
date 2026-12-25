@@ -122,6 +122,11 @@ resource. Deploying again replaces only `spec.factory`; a project, hosts or
 sandbox sizes set on the resource stay. The factory's folder isn't sent, and
 nodes that name no model get the one they use here.
 
+To see Substrate itself (workers, sandboxes running or asleep, templates, what
+happened), install the **Substrate** plugin in Settings › Plugins and open it
+from the new-tab menu. It needs `kubectl-ate`, which Paw also finds in
+`~/.paw-cluster/tools/bin`.
+
 ## Limits
 
 - Runs that are working when the operator restarts are interrupted. Retry goes

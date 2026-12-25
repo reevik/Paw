@@ -1,0 +1,53 @@
+{
+  "id": "substrate",
+  "name": "Substrate",
+  "version": "1.0.0",
+  "description": "Agent Substrate on your Kubernetes cluster, live in a tab: worker pools and how busy their workers are, actors (sandboxes) running, asleep or crashed and which factory node each works for, templates ready, atespaces, snapshots with their scope, and an activity view of what happened. Reads with your own kubectl access (and Substrate's kubectl-ate) and changes nothing. Paw Agent beside it can answer questions about it.",
+  "author": "Erhan Bağdemir",
+  "license": "MIT",
+  "homepage": "https://github.com/reevik/Paw/tree/main/plugins/substrate",
+  "min_paw": "1.10.0",
+  "kind": "page",
+  "main": "index.html",
+  "permissions": [
+    "cluster"
+  ],
+  "tab": {
+    "name": "substrate",
+    "label": "Substrate"
+  },
+  "files": [
+    "index.html",
+    "substrate.css",
+    "substrate.js",
+    "SKILL.md"
+  ],
+  "skill": "SKILL.md",
+  "tools": [
+    {
+      "name": "overview",
+      "description": "What the Substrate tab's cluster has now: worker pools, workers (busy, reserved, capacity), actors with their state and the factory node they work for, templates, atespaces.",
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "activity",
+      "description": "What happened in the Substrate tab's cluster, newest first: actors made, running, asleep, crashed, deleted; templates, workers, pools and snapshots.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "At most this many (default 50, at most 300)."
+          },
+          "find": {
+            "type": "string",
+            "description": "Only what mentions this, such as an actor's, factory's or worker's name."
+          }
+        }
+      }
+    }
+  ]
+}

@@ -25,6 +25,11 @@ const WORDS = {
   "Nothing matches.": ["Nichts passt.", "Eşleşen yok."], "None here.": ["Hier gibt es keine.", "Burada yok."], "The first {n} of {total}.": ["Die ersten {n} von {total}.", "{total} içinden ilk {n}."], "Select": ["Auswählen", "Seç"], "Select all": ["Alle auswählen", "Tümünü seç"],
   "Reading the cluster…": ["Der Cluster wird gelesen…", "Küme okunuyor…"], "Can't read this": ["Das kann nicht gelesen werden", "Bu okunamıyor"], "Live": ["Live", "Canlı"], "Not everything can be read. {error}": ["Nicht alles kann gelesen werden. {error}", "Her şey okunamıyor. {error}"],
   "Nothing would change.": ["Es würde sich nichts ändern.", "Hiçbir şey değişmezdi."], "Done.": ["Erledigt.", "Tamam."],
+  "The YAML isn't right here, or just above.": ["Hier oder direkt darüber stimmt das YAML nicht.", "YAML burada ya da hemen üstünde hatalı."], "YAML is indented with spaces, not tabs.": ["YAML wird mit Leerzeichen eingerückt, nicht mit Tabs.", "YAML sekmeyle değil, boşlukla girintilenir."], "This quote is never closed.": ["Dieses Anführungszeichen wird nie geschlossen.", "Bu tırnak hiç kapatılmıyor."], "This key is here twice.": ["Diesen Schlüssel gibt es hier zweimal.", "Bu anahtar burada iki kez var."], "A value with “: ” in it needs quotes, or a line of its own.": ["Ein Wert mit „: “ darin braucht Anführungszeichen oder eine eigene Zeile.", "İçinde “: ” olan bir değer tırnak ya da kendi satırını ister."],
+};
+// The editor's own words (CodeMirror's).
+const EDITOR_WORDS = {
+  "Find": ["Suchen", "Bul"], "Replace": ["Ersetzen", "Değiştir"], "next": ["weiter", "sonraki"], "previous": ["zurück", "önceki"], "all": ["alle", "tümü"], "match case": ["Groß/klein", "büyük/küçük harf"], "regexp": ["Regex", "düzenli ifade"], "by word": ["ganzes Wort", "tam kelime"], "replace": ["ersetzen", "değiştir"], "replace all": ["alle ersetzen", "tümünü değiştir"], "close": ["schließen", "kapat"], "Go to line": ["Gehe zu Zeile", "Satıra git"], "go": ["los", "git"], "Folded lines": ["Eingeklappte Zeilen", "Katlanmış satırlar"], "Unfolded lines": ["Ausgeklappte Zeilen", "Açılmış satırlar"], "to": ["bis", "ile"], "folded code": ["eingeklappter Code", "katlanmış kod"], "unfold": ["ausklappen", "aç"], "Fold line": ["Zeile einklappen", "Satırı katla"], "Unfold line": ["Zeile ausklappen", "Satırı aç"], "current match": ["aktueller Treffer", "geçerli eşleşme"], "on line": ["in Zeile", "satırda"], "replaced match on line $": ["Treffer in Zeile $ ersetzt", "$. satırdaki eşleşme değiştirildi"], "replaced $ matches": ["$ Treffer ersetzt", "$ eşleşme değiştirildi"], "Selection deleted": ["Auswahl gelöscht", "Seçim silindi"],
 };
 const t = (en, vars = {}) => (LANG === "en" ? en : WORDS[en]?.[LANG === "de" ? 0 : 1] ?? en).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
 
@@ -73,6 +78,7 @@ let ui = { view: "overview", context: "", space: "", kind: "pods", one: null, ta
 let find = "", sort = null, chosen = new Set(), scaling = false;
 let log = { container: "", previous: false, wrap: true };
 let draft = "";                 // Apply YAML's text
+let yaml = null;                // the editor (yaml.js)
 const edits = new Map();        // a resource's YAML being edited, by its key
 let data = null;                // what the view shows: { list } | { over } | { one, text }
 let failed = "", note = null, busy = false;
@@ -289,9 +295,10 @@ function draw(now = false) {
   $("note").classList.toggle("bad", !!say?.bad);
   put($("note"), say ? `<span class="t">${esc(say.text)}</span>${note ? `<button class="link" data-act="note">${esc(t("Close"))}</button>` : ""}` : "");
   put($("bar"), barHtml());
+  const hidden = $("edit").hidden;
   $("main").hidden = editing();
   $("edit").hidden = !editing();
-  if (editing()) drawEditor();
+  if (editing()) { drawEditor(); if (hidden) yaml.shown(); }
   else {
     // Not under text you're selecting; a log stays at its end if you're there.
     const m = $("main"), sel = getSelection();
@@ -306,15 +313,12 @@ function draw(now = false) {
 }
 
 function drawEditor() {
-  const [now, before] = text(), a = ui.view === "apply", y = $("yaml"), k = a ? null : kindOf(ui.one.kind);
-  if (y.value !== now) y.value = now;
-  y.readOnly = !a && (data.one.hidden || !k?.verbs.includes("update"));
-  y.placeholder = a ? "apiVersion: apps/v1\nkind: Deployment\n…" : "";
-  y.setAttribute("aria-label", "YAML");
+  const [now, before] = text(), a = ui.view === "apply", readOnly = !a && (data.one.hidden || !kindOf(ui.one.kind)?.verbs.includes("update"));
+  yaml.show(a ? "" : `${ui.context} ${keyOf(ui.one)}`, now, { readOnly, placeholder: a ? "apiVersion: apps/v1\nkind: Deployment\n…" : "" });
   put($("acts"), a
     ? `<span class="dim">${esc(t("Paste one or more resources. Paw shows what would change before anything does."))} ${esc(t("Resources that name no namespace go to {ns}.", { ns: ui.space || t("kubectl's default namespace") }))}</span>${btn("clear", t("Clear"), "", !now)}${btn("apply", t("Review and apply…"), "main", !now.trim())}`
     : data.one.hidden ? `<span class="dim">${esc(t("A Secret's values are hidden, so it can't be edited here. Apply YAML can replace it."))}</span>`
-      : y.readOnly ? "" : `<span class="dim">${esc(t(now === before ? "Paw shows the difference before it saves." : "Edited, not saved."))}</span>${btn("discard", t("Discard changes"), "", now === before)}${btn("save", t("Review and save…"), "main", now === before)}`);
+      : readOnly ? "" : `<span class="dim">${esc(t(now === before ? "Paw shows the difference before it saves." : "Edited, not saved."))}</span>${btn("discard", t("Discard changes"), "", now === before)}${btn("save", t("Review and save…"), "main", now === before)}`);
 }
 
 function go(more) {
@@ -381,7 +385,7 @@ const ACTS = {
     const v = $("bar").querySelector("[data-replicas]").value;
     change("scale", { ...ui.one, replicas: v === "" ? null : Number(v) }, () => { scaling = false; data = null; });
   },
-  clear: () => { draft = ""; keep(); draw(true); $("yaml").focus(); },
+  clear: () => { draft = ""; keep(); draw(true); yaml.focus(); },
   apply: () => change("apply", { yaml: draft, namespace: ui.space }, () => { draft = ""; keep(); }),
   discard: () => { edits.delete(keyOf(ui.one)); go({}); },
   save: async () => {
@@ -443,6 +447,17 @@ paw.tab("kubernetes", {}, (c) => {
   $("pick").setAttribute("aria-label", t("Kind of resource"));
   $("new").textContent = t("Apply YAML…");
   $("new").addEventListener("click", () => go({ view: "apply" }));
+  yaml = yamlEditor($("yaml"), {
+    words: Object.fromEntries(Object.entries(EDITOR_WORDS).map(([k, v]) => [k, LANG === "en" ? k : v[LANG === "de" ? 0 : 1]])),
+    what: { syntax: t("The YAML isn't right here, or just above."), tab: t("YAML is indented with spaces, not tabs."), quote: t("This quote is never closed."), twice: t("This key is here twice."), colon: t("A value with “: ” in it needs quotes, or a line of its own.") },
+    onChange: (v) => {
+      if (!editing()) return;
+      if (ui.view === "apply") { draft = v; keep(); } else if (v === data.one.yaml) edits.delete(keyOf(ui.one)); else edits.set(keyOf(ui.one), v);
+      draw();
+    },
+    // ⌘S: what the main button does, if it can.
+    onSave: () => $("acts").querySelector(".btn.main:not(:disabled)")?.click(),
+  });
   const toKind = (k) => (k ? go({ view: "list", kind: k }) : go({ view: "overview" }));
   document.addEventListener("click", (e) => {
     const b = e.target.closest("[data-kind], [data-open], [data-act], [data-tab], [data-sort]");
@@ -460,10 +475,6 @@ paw.tab("kubernetes", {}, (c) => {
   });
   document.addEventListener("input", (e) => {
     if (e.target.dataset.find != null) { find = e.target.value; draw(true); }
-    if (e.target.id !== "yaml") return;
-    const v = e.target.value;
-    if (ui.view === "apply") { draft = v; keep(); } else if (v === data.one.yaml) edits.delete(keyOf(ui.one)); else edits.set(keyOf(ui.one), v);
-    draw();
   });
   document.addEventListener("change", (e) => {
     const d = e.target.dataset, on = e.target.checked;
@@ -477,11 +488,6 @@ paw.tab("kubernetes", {}, (c) => {
     else if (d.container != null) { log.container = e.target.value; go({}); }
     else if (d.previous != null) { log.previous = on; go({}); }
     else if (d.wrap != null) { log.wrap = on; draw(true); }
-  });
-  $("yaml").addEventListener("keydown", (e) => {
-    if (e.key !== "Tab" || e.shiftKey || e.target.readOnly) return;
-    e.preventDefault();
-    document.execCommand("insertText", false, "  ");
   });
   $("bar").addEventListener("keydown", (e) => {
     if (e.target.dataset.replicas == null) return;

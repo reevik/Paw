@@ -1,0 +1,24 @@
+{
+  "name": "paw-kubernetes-plugin",
+  "private": true,
+  "description": "The YAML editor of Paw's Kubernetes plugin: CodeMirror 6. `npm install && npm run build` writes ../yaml.js and ../LICENSES.txt.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node problems.test.mjs"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6",
+    "@codemirror/lang-yaml": "^6",
+    "@codemirror/language": "^6",
+    "@codemirror/lint": "^6",
+    "@codemirror/search": "^6",
+    "@codemirror/state": "^6",
+    "@codemirror/view": "^6",
+    "@lezer/highlight": "^1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25"
+  }
+}

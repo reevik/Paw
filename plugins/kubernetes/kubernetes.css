@@ -63,7 +63,8 @@ tr.on td { background: var(--soft); }
 pre { margin: 0; font: 12px/1.5 var(--mono); white-space: pre; user-select: text; -webkit-user-select: text; }
 pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 #edit { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 12px; }
-#yaml { flex: 1; min-height: 80px; resize: none; font: 12px/1.5 var(--mono); color: var(--fg); background: var(--soft); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; tab-size: 2; white-space: pre; user-select: text; -webkit-user-select: text; cursor: text; }
+#yaml { flex: 1; min-height: 80px; overflow: hidden; background: var(--soft); border: 1px solid var(--border); border-radius: 8px; user-select: text; -webkit-user-select: text; cursor: text; }
+#yaml:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
 #acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #acts .dim { flex: 1; min-width: 160px; }
 .empty { color: var(--dim); padding: 12px 0; }

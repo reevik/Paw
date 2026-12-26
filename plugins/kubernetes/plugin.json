@@ -1,8 +1,8 @@
 {
   "id": "kubernetes",
   "name": "Kubernetes",
-  "version": "1.0.0",
-  "description": "Your Kubernetes clusters in a tab: what needs attention, every kind of resource (custom ones too) with kubectl's columns, descriptions, YAML and logs. Edit, apply, scale, restart and delete: Paw shows what would change and asks before anything does. Uses your own kubectl access; what Secrets hold stays hidden. Paw Agent beside it can look things up and draft YAML for you to apply.",
+  "version": "1.1.0",
+  "description": "Your Kubernetes clusters in a tab: what needs attention, every kind of resource (custom ones too) with kubectl's columns, descriptions, YAML and logs. Edit in a YAML editor that colors, folds, searches and marks mistakes as you type (built on CodeMirror 6), apply, scale, restart and delete: Paw shows what would change and asks before anything does. Uses your own kubectl access; what Secrets hold stays hidden. Paw Agent beside it can look things up and draft YAML for you to apply.",
   "author": "Erhan Bağdemir",
   "license": "MIT",
   "homepage": "https://github.com/reevik/Paw/tree/main/plugins/kubernetes",
@@ -11,7 +11,7 @@
   "main": "index.html",
   "permissions": ["kubernetes", "kubernetes-write"],
   "tab": { "name": "kubernetes", "label": "Kubernetes" },
-  "files": ["index.html", "kubernetes.css", "kubernetes.js", "SKILL.md"],
+  "files": ["index.html", "kubernetes.css", "kubernetes.js", "yaml.js", "LICENSES.txt", "SKILL.md"],
   "skill": "SKILL.md",
   "tools": [
     {

@@ -124,7 +124,7 @@ fn hide_secret(o: &mut Value, was: Option<&Value>) -> bool {
         return false;
     }
     if let Some(notes) = o.pointer_mut("/metadata/annotations").and_then(Value::as_object_mut) {
-        notes.remove(LAST_APPLIED);
+        notes.shift_remove(LAST_APPLIED);
     }
     for part in ["data", "stringData"] {
         for (k, v) in o[part].as_object_mut().into_iter().flatten() {
@@ -132,27 +132,29 @@ fn hide_secret(o: &mut Value, was: Option<&Value>) -> bool {
             *v = json!(if same { HIDDEN } else { HIDDEN_NEW });
         }
         if o[part].is_null() {
-            o.as_object_mut().map(|m| m.remove(part));
+            o.as_object_mut().map(|m| m.shift_remove(part));
         }
     }
     true
 }
 
 /// Without what the cluster keeps for itself, for comparing two states.
+/// shift_remove: remove would move the last field into the gap, which then shows
+/// as a difference.
 fn tidy(mut o: Value) -> Value {
     if let Some(m) = o["metadata"].as_object_mut() {
         for k in ["managedFields", "resourceVersion", "generation", "uid", "creationTimestamp", "selfLink"] {
-            m.remove(k);
+            m.shift_remove(k);
         }
         if let Some(notes) = m.get_mut("annotations").and_then(Value::as_object_mut) {
-            notes.remove(LAST_APPLIED);
+            notes.shift_remove(LAST_APPLIED);
             if notes.is_empty() {
-                m.remove("annotations");
+                m.shift_remove("annotations");
             }
         }
     }
     if let Some(m) = o.as_object_mut() {
-        m.remove("status");
+        m.shift_remove("status");
     }
     o
 }
@@ -432,6 +434,14 @@ fn deletions(a: &Value) -> Result<Vec<(String, Vec<String>)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_that_goes_leaves_the_others_in_order() {
+        let old = json!({ "kind": "ConfigMap", "metadata": { "annotations": { LAST_APPLIED: "{}" }, "creationTimestamp": "x", "managedFields": [], "name": "a", "namespace": "b", "resourceVersion": "1", "uid": "u" }, "status": {}, "zz": 1 });
+        let new = json!({ "kind": "ConfigMap", "metadata": { "name": "a", "namespace": "b" }, "zz": 2 });
+        let d = compare(&[old], vec![new]);
+        assert_eq!(d[0]["before"].as_str().unwrap().replace("zz: 1", "zz: 2"), d[0]["after"].as_str().unwrap());
+    }
 
     #[test]
     fn a_table_is_cut_where_its_columns_start() {

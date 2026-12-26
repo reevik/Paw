@@ -19,6 +19,7 @@ page is the reference.
 | [Grafana](grafana) | Your Grafana dashboards in a tab, drawn as Grafana draws them (time series, stat, gauge, bar gauge, bar chart, pie, table, text, logs), with a time range picker, variables and auto-refresh (`/grafana setup <url>`) | commands, tabs, network |
 | [Scraper](scraper) | Slack messages, wiki updates and GitHub PR review comments in one feed that Paw Agent can read (`/scrape add slack channel=…`); your own scrapers as a JSON spec or code; new items go out as events factories can trigger on | commands, tabs, network, events |
 | [Substrate](substrate) | Agent Substrate on your Kubernetes cluster, live: worker pools and busy workers, actors running, asleep or crashed (and which factory node each works for), templates, atespaces, snapshots and an activity view | cluster |
+| [Kubernetes](kubernetes) | Your Kubernetes clusters: what needs attention, every kind of resource (custom ones too), descriptions, YAML and logs; edit, apply, scale, restart and delete, each after Paw showed what changes and you said yes | kubernetes, kubernetes-write |
 
 ### Why images go through Paw
 
@@ -143,6 +144,9 @@ and Paw refuses anything else.
 | `images` | open image files from disk and images from the web (Paw reads them and hands over only images) |
 | `files` | list what's in a folder (names, sizes, dates; not the files' contents), see a file's details (Get Info), show it in Finder, put paths on the clipboard, and open a file: text in the Editor plugin (else the terminal's editor), an image in an image tab, anything else in its app |
 | `files-write` | copy, move, rename and make files and folders, and move them to the Trash (never overwriting anything or deleting outright) |
+| `cluster` | see what runs in Agent Substrate on the Kubernetes clusters kubectl knows |
+| `kubernetes` | see the resources on those clusters and their logs; never what Secrets hold |
+| `kubernetes-write` | change them: apply, replace, delete, scale, restart, each only after your yes in Paw's own dialog |
 | `text` | read and save the text file Paw opened in its tab (`/open notes.md`, or a text file from the File Browser), and nothing else (Paw 1.6.0) |
 
 A catalog entry asking for a permission the Paw reading it doesn't know is
@@ -348,6 +352,26 @@ const now = await paw.cluster.substrate({ context, events: lastSeq, samples: las
 //   "space"), what ("made", "running", "suspended", "crashed", "gone", …), name }
 // samples: [time, actors running, asleep, all, workers busy, all]
 // since: when Paw began to watch. Another value: its numbers started over.
+
+// Any resource on a Kubernetes cluster (Paw 1.11.0), through the user's
+// kubectl, so with their rights. context: default the connected one, else
+// kubectl's current; each answer says which it was. Reading needs "kubernetes":
+const { kinds } = await paw.kube.kinds({ context }); // { id ("deployments.apps"), name, kind, group, version, short, namespaced, verbs }
+const l = await paw.kube.list({ kind: "pods", namespace, selector }); // no namespace: all of them
+// { columns: ["READY", "STATUS", …], rows: [{ namespace, name, cells }], total }: kubectl's wide table
+const o = await paw.kube.object({ kind, namespace, name }); // { yaml, containers, replicas, selector, owners, hidden, … }
+await paw.kube.describe({ kind, namespace, name });          // { text }
+await paw.kube.logs({ kind, namespace, name, container, previous, lines }); // { text }
+// A Secret's values are "<hidden by Paw>", and hidden is true.
+// Changing needs "kubernetes-write". Paw asks the cluster what would change
+// (a dry run), shows that in its own dialog, and does it after a yes:
+await paw.kube.apply({ yaml, namespace });      // namespace: for what names none
+await paw.kube.replace({ yaml, namespace });    // one that's there, edited (its resourceVersion counts)
+await paw.kube.remove({ items: [{ kind, namespace, name }] });
+await paw.kube.scale({ kind, namespace, name, replicas });
+await paw.kube.restart({ kind, namespace, name });
+// { done: true, said } or { done: false } (the answer was no; same: true when
+// nothing would change). What the cluster refuses is thrown, in its words.
 
 // Popups over a plugin's tab (needs "tabs"), at x, y on its canvas (as a
 // pointer event gives them): the window's own menu, "Are you sure?", and a

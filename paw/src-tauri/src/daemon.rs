@@ -41,6 +41,7 @@ pub const COMMANDS: &[&str] = &[
     "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
     "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
     "cluster_contexts", "cluster_connect", "cluster_disconnect", "cluster_deploy", "cluster_substrate",
+    "kube_kinds", "kube_list", "kube_object", "kube_describe", "kube_logs", "kube_plan", "kube_change",
     "events_emit", "events_recent", "events_topics",
 ];
 
@@ -461,7 +462,7 @@ fn ok<T: Serialize>(v: T) -> Result<Value, String> {
 async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String> {
     use crate::{agents, paw_agent, shell};
     // A factory in the cluster, one of its runs or agents: answered from there.
-    if cmd.starts_with("factory_") || cmd.starts_with("paw_agent_") || cmd.starts_with("cluster_") {
+    if cmd.starts_with("factory_") || cmd.starts_with("paw_agent_") || cmd.starts_with("cluster_") || cmd.starts_with("kube_") {
         if let Some(r) = crate::cluster::route(&app, &cmd, &a).await {
             return r;
         }

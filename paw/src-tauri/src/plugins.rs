@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter};
 pub const OFFICIAL_SOURCE: &str = "https://raw.githubusercontent.com/reevik/Paw/main/plugins/";
 
 /// What a plugin may do; Settings shows these before installing.
-pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views", "tabs", "images", "files", "files-write", "text", "cluster"];
+pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views", "tabs", "images", "files", "files-write", "text", "cluster", "kubernetes", "kubernetes-write"];
 
 /// This Paw's version, which a plugin's `min_paw` is compared with.
 pub const PAW_VERSION: &str = env!("CARGO_PKG_VERSION");

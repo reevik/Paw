@@ -138,6 +138,21 @@
         "cluster"
       ],
       "path": "substrate"
+    },
+    {
+      "id": "kubernetes",
+      "name": "Kubernetes",
+      "version": "1.0.0",
+      "description": "Your Kubernetes clusters in a tab: what needs attention, every kind of resource (custom ones too) with kubectl's columns, descriptions, YAML and logs. Edit, apply, scale, restart and delete: Paw shows what would change and asks before anything does. Uses your own kubectl access; what Secrets hold stays hidden. Paw Agent beside it can look things up and draft YAML for you to apply.",
+      "author": "Erhan Bağdemir",
+      "license": "MIT",
+      "homepage": "https://github.com/reevik/Paw/tree/main/plugins/kubernetes",
+      "min_paw": "1.11.0",
+      "permissions": [
+        "kubernetes",
+        "kubernetes-write"
+      ],
+      "path": "kubernetes"
     }
   ]
 }

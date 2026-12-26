@@ -1,0 +1,59 @@
+{
+  "id": "kubernetes",
+  "name": "Kubernetes",
+  "version": "1.0.0",
+  "description": "Your Kubernetes clusters in a tab: what needs attention, every kind of resource (custom ones too) with kubectl's columns, descriptions, YAML and logs. Edit, apply, scale, restart and delete: Paw shows what would change and asks before anything does. Uses your own kubectl access; what Secrets hold stays hidden. Paw Agent beside it can look things up and draft YAML for you to apply.",
+  "author": "Erhan Bağdemir",
+  "license": "MIT",
+  "homepage": "https://github.com/reevik/Paw/tree/main/plugins/kubernetes",
+  "min_paw": "1.11.0",
+  "kind": "page",
+  "main": "index.html",
+  "permissions": ["kubernetes", "kubernetes-write"],
+  "tab": { "name": "kubernetes", "label": "Kubernetes" },
+  "files": ["index.html", "kubernetes.css", "kubernetes.js", "SKILL.md"],
+  "skill": "SKILL.md",
+  "tools": [
+    {
+      "name": "list",
+      "description": "The resources of one kind in the Kubernetes tab's cluster, with kubectl's columns (status, ready, age…).",
+      "input": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string", "description": "As kubectl takes it: pods, deployments, nodes, events, factories.paw.dev…" },
+          "namespace": { "type": "string", "description": "Only this namespace (default: all)." },
+          "find": { "type": "string", "description": "Only rows that mention this." }
+        },
+        "required": ["kind"]
+      }
+    },
+    {
+      "name": "read",
+      "description": "One resource in the Kubernetes tab's cluster: its description with events, its YAML, or its logs. What Secrets hold is hidden.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string" },
+          "name": { "type": "string" },
+          "namespace": { "type": "string", "description": "Leave out for what has none, such as a node." },
+          "what": { "type": "string", "enum": ["describe", "yaml", "logs"], "description": "Default describe." },
+          "container": { "type": "string", "description": "For logs: which container." },
+          "previous": { "type": "boolean", "description": "For logs: of the container before it restarted." },
+          "lines": { "type": "integer", "description": "For logs: the last so many lines (default 200)." }
+        },
+        "required": ["kind", "name"]
+      }
+    },
+    {
+      "name": "propose",
+      "description": "Put YAML in the Kubernetes tab for the user to check and apply. It changes nothing in the cluster by itself.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "yaml": { "type": "string", "description": "One or more whole resources." }
+        },
+        "required": ["yaml"]
+      }
+    }
+  ]
+}

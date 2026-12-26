@@ -387,6 +387,23 @@ button:disabled { opacity: .4; pointer-events: none; }
 .paw-dialog-back { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: rgba(0, 0, 0, .25); }
 .paw-dialog { position: static; min-width: 340px; max-width: 420px; }
 .paw-dialog .pp-text { margin-top: 6px; word-break: break-word; }
+.paw-dialog .pp-text:empty { display: none; }
+.paw-dialog .tk-btn.danger { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--red) 45%, transparent); font-weight: 600; }
+.paw-dialog .pp-detail { white-space: pre-line; overflow-wrap: anywhere; }
+/* A change to a Kubernetes cluster: what it does to each resource. */
+.paw-dialog.wide { width: min(720px, calc(100vw - 48px)); max-width: none; box-sizing: border-box; }
+.kd-list { max-height: min(56vh, 520px); overflow: auto; margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: var(--card-2); user-select: text; -webkit-user-select: text; }
+.kd-item { overflow-wrap: anywhere; }
+.kd-item + .kd-item { margin-top: 3px; }
+.kd-diff + .kd-item { margin-top: 10px; }
+.kd-what { color: var(--text-3); }
+.kd-what.new { color: var(--green); }
+.kd-lost { color: var(--red); }
+.kd-diff { margin: 5px 0 0; font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.kd-diff > span { display: block; }
+.kd-add { background: color-mix(in srgb, var(--green) 16%, transparent); }
+.kd-del { background: color-mix(in srgb, var(--red) 14%, transparent); }
+.kd-gap { color: var(--text-3); }
 .paw-dialog .pd-field { width: 100%; box-sizing: border-box; margin-top: 10px; padding: 5px 7px; font: inherit; border-radius: 5px; border: 1px solid var(--hair); background: var(--card-2); color: inherit; }
 /* paw.ui.input: a name edited in place, over a plugin's canvas. */
 .plugin-field {

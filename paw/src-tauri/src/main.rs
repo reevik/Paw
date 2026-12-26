@@ -28,6 +28,7 @@ mod events;
 mod tab_windows;
 mod cluster;
 mod substrate;
+mod kube;
 
 use agents::AgentManager;
 use history::History;

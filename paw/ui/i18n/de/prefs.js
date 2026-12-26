@@ -383,6 +383,8 @@ I18N.add("de", {
   "v{version} needs a newer Paw": "v{version} braucht ein neueres Paw",
   "Needs a newer Paw": "Braucht ein neueres Paw",
   "open the text files you give it and save your changes to them": "die Textdateien öffnen, die du ihm gibst, und deine Änderungen daran sichern",
+  "see the resources on the Kubernetes clusters kubectl knows, and their logs (never what Secrets hold)": "die Ressourcen auf den Kubernetes-Clustern sehen, die kubectl kennt, und ihre Logs (nie den Inhalt von Secrets)",
+  "change resources on those clusters: apply, delete, scale and restart, each only after your yes in Paw's own dialog": "Ressourcen auf diesen Clustern ändern: anwenden, löschen, skalieren und neu starten, jeweils erst nach deinem Ja in Paws eigenem Dialog",
   "see what runs in Agent Substrate on the Kubernetes clusters kubectl knows (it can't change anything there)": "sehen, was in Agent Substrate auf den Kubernetes-Clustern läuft, die kubectl kennt (ändern kann es dort nichts)",
   "It shows a web page of its own in its tabs, in a sandbox: no network, and nothing of Paw's beyond what's listed.": "Es zeigt in seinen Tabs eine eigene Webseite, in einer Sandbox: kein Netzwerk und nichts von Paw außer dem Aufgeführten.",
   "Click to read all of it": "Klicken, um alles zu lesen",

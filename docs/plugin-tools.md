@@ -117,6 +117,8 @@ What becomes of today's permissions:
 | `prompt` | puts text in the prompt, or sends it to the agent (`{ send: true }`) | putting text in: a proposal; **sending is removed**: a plugin never talks to an agent, you press Enter |
 | `shell` | runs commands in the tab's shell (`paw.run`) | **removed**: a plugin never runs commands, not even with your confirmation |
 | `network` | `fetch` and friends; `paw.http` (Paw 1.7.0): requests made by Paw, only to origins the user allowed, with secrets (tokens) kept in the Keychain that the plugin never sees | a review focus: it's the one way out |
+| `cluster`, `kubernetes` | reads a Kubernetes cluster through your `kubectl` (Paw 1.10.0 and 1.11.0); Secrets stay hidden | unchanged: data in |
+| `kubernetes-write` | changes resources there (Paw 1.11.0) | already a proposal: Paw shows what would change and asks |
 
 The File Browser keeps working: every copy, move, rename, trash and `cd` follows
 your click or key in its tab.

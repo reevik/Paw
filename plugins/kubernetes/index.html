@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Kubernetes</title>
+  <link rel="stylesheet" href="kubernetes.css">
+</head>
+<body>
+  <header>
+    <select id="context" hidden></select>
+    <select id="space" hidden></select>
+    <select id="pick"></select>
+    <span id="live"></span>
+    <button id="new" class="btn"></button>
+  </header>
+  <div id="note" role="status" hidden></div>
+  <div id="body">
+    <nav id="side"></nav>
+    <section>
+      <div id="bar"></div>
+      <main id="main"></main>
+      <div id="edit" hidden>
+        <textarea id="yaml" spellcheck="false" autocapitalize="off" autocorrect="off" wrap="off"></textarea>
+        <div id="acts"></div>
+      </div>
+    </section>
+  </div>
+  <script src="kubernetes.js"></script>
+</body>
+</html>

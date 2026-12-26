@@ -58,14 +58,7 @@ fn now() -> u64 {
 
 /// The view, and the events after number `events` and samples after time `samples`.
 pub async fn ask(app: &AppHandle, a: &Value) -> Result<Value, String> {
-    let context = match a["context"].as_str().map(str::trim).filter(|c| !c.is_empty()) {
-        Some(c) if cluster::contexts().await?.iter().any(|x| x == c) => c.to_string(),
-        Some(c) => return Err(format!("kubectl has no context “{c}”.")),
-        None => match cluster::connected(app) {
-            c if !c.is_empty() => c,
-            _ => cluster::kubectl(&["config", "current-context"], None, CALL).await.map_err(|_| "kubectl has no current context: pick a cluster.")?.trim().to_string(),
-        },
-    };
+    let context = cluster::pick_context(app, a["context"].as_str().unwrap_or("")).await?;
     let w = {
         let state = app.state::<Substrate>();
         let mut all = state.watches.lock().unwrap();

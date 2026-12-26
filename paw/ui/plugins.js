@@ -57,6 +57,8 @@ const PERMISSION_TEXT = {
   "files-write": tx("copy, move, rename and make files and folders, and move them to the Trash"),
   text: tx("open the text files you give it and save your changes to them"),
   cluster: tx("see what runs in Agent Substrate on the Kubernetes clusters kubectl knows (it can't change anything there)"),
+  kubernetes: tx("see the resources on the Kubernetes clusters kubectl knows, and their logs (never what Secrets hold)"),
+  "kubernetes-write": tx("change resources on those clusters: apply, delete, scale and restart, each only after your yes in Paw's own dialog"),
 };
 
 // Runs first in every plugin's worker. `cfg` is filled in per plugin.
@@ -370,6 +372,23 @@ const PLUGIN_BOOTSTRAP = String.raw`
         const o = opts || {};
         return call({ type: "cluster-substrate", context: String(o.context || ""), events: +o.events || 0, samples: +o.samples || 0 });
       },
+    }),
+    /** Any resource on a Kubernetes cluster, through your kubectl: see
+     *  plugins/README.md. o.context: default the connected one, else kubectl's
+     *  current. Reading needs "kubernetes". */
+    kube: Object.freeze({
+      kinds(o) { return call({ type: "kube", what: "kinds", o: o || {} }); },
+      list(o) { return call({ type: "kube", what: "list", o: o || {} }); },
+      object(o) { return call({ type: "kube", what: "object", o: o || {} }); },
+      describe(o) { return call({ type: "kube", what: "describe", o: o || {} }); },
+      logs(o) { return call({ type: "kube", what: "logs", o: o || {} }); },
+      // These change something (needs "kubernetes-write"). Paw shows what would
+      // change and asks; { done: false } when the answer was no.
+      apply(o) { return call({ type: "kube-change", op: "apply", o: o || {} }); },
+      replace(o) { return call({ type: "kube-change", op: "replace", o: o || {} }); },
+      remove(o) { return call({ type: "kube-change", op: "delete", o: o || {} }); },
+      scale(o) { return call({ type: "kube-change", op: "scale", o: o || {} }); },
+      restart(o) { return call({ type: "kube-change", op: "restart", o: o || {} }); },
     }),
     /** The plugin's own storage, kept between launches. */
     storage: Object.freeze({
@@ -916,12 +935,29 @@ async function pluginMessage(entry, m) {
       return;
     }
     case "cluster-contexts": case "cluster-substrate": {
-      if (!need("cluster")) return;
+      // Which clusters there are: also for "kubernetes".
+      if (!(m.type === "cluster-contexts" && entry.perms.has("kubernetes")) && !need("cluster")) return;
       try {
         reply(entry, m.req, m.type === "cluster-contexts"
           ? { contexts: await invoke("cluster_contexts"), connected: factoryState.cluster?.context || null }
           : await invoke("cluster_substrate", { context: String(m.context ?? ""), events: +m.events || 0, samples: +m.samples || 0 }));
       } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
+      return;
+    }
+    case "kube": {
+      if (!need("kubernetes")) return;
+      const o = m.o || {}, text = (k) => String(o[k] ?? "");
+      const cmd = { kinds: "kube_kinds", list: "kube_list", object: "kube_object", describe: "kube_describe", logs: "kube_logs" }[m.what];
+      if (!cmd) return reply(entry, m.req, null, `Unknown question “${m.what}”`);
+      try {
+        reply(entry, m.req, await invoke(cmd, { context: text("context"), kind: text("kind"), namespace: text("namespace"), name: text("name"), selector: text("selector"),
+          container: text("container"), previous: !!o.previous, lines: Math.max(1, o.lines | 0 || 500) }));
+      } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
+      return;
+    }
+    case "kube-change": {
+      if (!need("kubernetes-write")) return;
+      try { reply(entry, m.req, await kubeChange(entry, String(m.op), m.o || {})); } catch (e) { reply(entry, m.req, null, String(e?.message ?? e)); }
       return;
     }
     case "secret-ask": {
@@ -1824,15 +1860,17 @@ function pluginConfirm(at, { question, detail, yes }) {
 }
 
 /** Paw's own dialog in the middle of the window (not a plugin's): a question,
- *  and with field: a password field. Resolves to true / the text, or null. */
-function pawDialog({ head, text, detail = "", field = false, yes = tx("Allow"), no = tx("Cancel") }) {
+ *  and with field: a password field. html: more under the text, escaped by the
+ *  caller; danger: Yes destroys something, so Return alone doesn't say it.
+ *  Resolves to true / the text, or null. */
+function pawDialog({ head, text, detail = "", field = false, yes = tx("Allow"), no = tx("Cancel"), html = "", danger = false }) {
   const back = div("paw-dialog-back");
-  const box = div("plugin-pop menu paw-dialog");
+  const box = div(`plugin-pop menu paw-dialog${html ? " wide" : ""}`);
   box.setAttribute("role", "dialog");
   box.innerHTML = `<div class="pp-q"><b>${esc(head)}</b></div><div class="pp-text">${esc(text)}</div>` +
     (field ? `<input class="pd-field" type="password" autocomplete="off" spellcheck="false">` : "") +
-    (detail ? `<div class="pp-detail">${esc(detail)}</div>` : "") +
-    `<div class="pp-acts"><button type="button" class="tk-btn" data-no>${esc(no)}</button><button type="button" class="tk-btn primary" data-yes>${esc(yes)}</button></div>`;
+    (detail ? `<div class="pp-detail">${esc(detail)}</div>` : "") + html +
+    `<div class="pp-acts"><button type="button" class="tk-btn" data-no>${esc(no)}</button><button type="button" class="tk-btn ${danger ? "danger" : "primary"}" data-yes>${esc(yes)}</button></div>`;
   back.appendChild(box);
   document.body.appendChild(back);
   const input = box.querySelector(".pd-field");
@@ -1845,14 +1883,105 @@ function pawDialog({ head, text, detail = "", field = false, yes = tx("Allow"), 
       resolve(v);
     };
     const onKey = (e) => {
+      // Only you answer: a page passes keys on (page-key), and Return would be a yes.
+      if (!e.isTrusted) return;
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); }
-      else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); done(true); }
+      else if (e.key === "Enter" && !danger) { e.preventDefault(); e.stopPropagation(); done(true); }
     };
     box.querySelector("[data-yes]").onclick = () => done(true);
     box.querySelector("[data-no]").onclick = () => done(false);
     document.addEventListener("keydown", onKey, true);
     (input || box.querySelector("[data-no]")).focus();
   });
+}
+
+// ---------- changing a Kubernetes cluster (paw.kube) ----------
+
+/** The lines of two texts, side by side as one: [" " | "-" | "+", line]. */
+function lineDiff(before, after) {
+  const a = before ? before.replace(/\n$/, "").split("\n") : [], b = after ? after.replace(/\n$/, "").split("\n") : [];
+  let from = 0, end = 0;
+  while (from < a.length && from < b.length && a[from] === b[from]) from++;
+  while (end < a.length - from && end < b.length - from && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  const x = a.slice(from, a.length - end), y = b.slice(from, b.length - end), mid = [];
+  if (x.length * y.length > 4e6) mid.push(...x.map((l) => ["-", l]), ...y.map((l) => ["+", l]));
+  else {
+    // The longest lines both have, in order.
+    const w = y.length + 1, len = new Uint32Array((x.length + 1) * w);
+    for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) len[i * w + j] = x[i] === y[j] ? len[(i + 1) * w + j + 1] + 1 : Math.max(len[(i + 1) * w + j], len[i * w + j + 1]);
+    let i = 0, j = 0;
+    while (i < x.length || j < y.length) {
+      if (i < x.length && j < y.length && x[i] === y[j]) { mid.push([" ", x[i++]]); j++; }
+      else if (i < x.length && (j === y.length || len[(i + 1) * w + j] >= len[i * w + j + 1])) mid.push(["-", x[i++]]);
+      else mid.push(["+", y[j++]]);
+    }
+  }
+  return [...a.slice(0, from).map((l) => [" ", l]), ...mid, ...a.slice(a.length - end).map((l) => [" ", l])];
+}
+
+/** A diff's changed lines with three around them, as HTML. */
+function diffHtml(before, after) {
+  const l = lineDiff(before, after), near = new Uint8Array(l.length);
+  l.forEach(([s], i) => { if (s !== " ") near.fill(1, Math.max(0, i - 3), i + 4); });
+  let out = "", gap = false;
+  l.forEach(([s, text], i) => {
+    if (!near[i]) { gap = true; return; }
+    if (gap) out += `<span class="kd-gap">⋯</span>`;
+    gap = false;
+    out += `<span class="${s === "+" ? "kd-add" : s === "-" ? "kd-del" : "kd-same"}">${esc(`${s} ${text}`)}</span>`;
+  });
+  return `<pre class="kd-diff">${out}</pre>`;
+}
+
+/** What else goes when this kind is deleted (kubectl's names). */
+const KUBE_LOSES = {
+  namespace: tx("Everything in this namespace is deleted with it."),
+  "customresourcedefinition.apiextensions.k8s.io": tx("Every resource of this kind is deleted with it."),
+  persistentvolumeclaim: tx("The data on it may be lost."),
+  persistentvolume: tx("The data on it may be lost."),
+};
+
+let kubeAsking = false;
+/** A plugin wants to change the cluster: Paw finds out what that would do,
+ *  shows it, and does it only after a yes. */
+async function kubeChange(entry, op, o) {
+  if (kubeAsking) throw new Error(tx("Paw is asking about another change already."));
+  kubeAsking = true;
+  try {
+    const text = (k) => String(o[k] ?? "");
+    const args = { op, context: text("context"), kind: text("kind"), namespace: text("namespace"), name: text("name"), yaml: text("yaml"), replicas: o.replicas == null ? null : Number(o.replicas),
+      items: (Array.isArray(o.items) ? o.items : []).map((i) => ({ kind: String(i?.kind ?? ""), namespace: String(i?.namespace ?? ""), name: String(i?.name ?? "") })) };
+    const plan = await invoke("kube_plan", args);
+    const items = plan.items ?? [];
+    if (!items.length) throw new Error(tx("There's nothing to change."));
+    const changes = op === "apply" || op === "replace";
+    if (changes && items.every((i) => i.what === "same")) return { done: false, same: true, context: plan.context };
+    const what = items.length === 1 ? `${items[0].kind} ${items[0].name}` : tx("{n} resources", { n: items.length });
+    const v = { what, context: plan.context, from: plan.from ?? "?", to: plan.to };
+    const [head, yes] = {
+      apply: [tx("Apply {what} to the cluster {context}?", v), tx("Apply")],
+      replace: [tx("Change {what} in the cluster {context}?", v), tx("Save")],
+      delete: [tx("Delete {what} from the cluster {context}?", v), tx("Delete")],
+      scale: [tx("Scale {what} in the cluster {context} from {from} to {to} replicas?", v), tx("Scale")],
+      restart: [tx("Restart {what} in the cluster {context}?", v), tx("Restart")],
+    }[op];
+    const badge = { new: tx("new"), changed: tx("changed"), same: tx("unchanged") };
+    const list = items.map((i) => {
+      const lost = op === "delete" ? KUBE_LOSES[i.kind] : "";
+      return `<div class="kd-item"><b>${esc(i.kind)}</b> ${esc(i.namespace ? `${i.namespace} / ${i.name}` : i.name)}${i.what ? ` <span class="kd-what ${i.what}">${esc(badge[i.what])}</span>` : ""}${lost ? `<div class="kd-lost">${esc(lost)}</div>` : ""}</div>${changes && i.what !== "same" ? diffHtml(i.before, i.after) : ""}`;
+    }).join("");
+    const ok = await pawDialog({
+      head, yes, danger: op === "delete",
+      text: op === "delete" ? tx("This can't be undone.") : op === "restart" ? tx("Its pods are replaced by new ones, a few at a time.") : op === "scale" && plan.to === 0 ? tx("With 0 replicas nothing of it runs.") : "",
+      detail: [plan.unchecked ? tx("The cluster couldn't check this beforehand: {error}", { error: plan.unchecked }) : "", tx("The plugin {name} asks for this.", { name: entry.manifest.name })].filter(Boolean).join("\n"),
+      html: `<div class="kd-list">${list}</div>`,
+    });
+    if (!ok) return { done: false, context: plan.context };
+    // As shown: this cluster, this namespace.
+    const r = await invoke("kube_change", { ...args, context: plan.context, namespace: changes ? plan.namespace ?? "" : args.namespace });
+    pluginLog(entry.manifest.id, `kubernetes ${op} in ${plan.context}: ${items.map((i) => `${i.kind} ${i.namespace ? `${i.namespace}/` : ""}${i.name}`).join(", ").slice(0, 400)}`);
+    return { done: true, said: r.said, context: plan.context };
+  } finally { kubeAsking = false; }
 }
 
 /** May this plugin connect to this origin? Asked once per origin at a time. */

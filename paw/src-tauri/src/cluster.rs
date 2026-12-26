@@ -212,6 +212,17 @@ pub async fn kubectl(args: &[&str], input: Option<String>, limit: Duration) -> R
 
 /// A program's output; its error is what it wrote about it.
 pub async fn run(path: &str, args: &[&str], input: Option<String>, limit: Duration) -> Result<String, String> {
+    let (ok, out, err) = output(path, args, input, limit).await?;
+    if ok { Ok(out) } else { Err(err) }
+}
+
+/// kubectl's answer whole: did it work, what it wrote, and what it wrote about problems.
+pub async fn kubectl_out(args: &[&str], input: Option<String>, limit: Duration) -> Result<(bool, String, String), String> {
+    let path = tauri::async_runtime::spawn_blocking(|| crate::registry::which("kubectl")).await.ok().flatten();
+    output(&path.ok_or("Paw needs kubectl to reach a cluster, and can't find it.")?, args, input, limit).await
+}
+
+async fn output(path: &str, args: &[&str], input: Option<String>, limit: Duration) -> Result<(bool, String, String), String> {
     let mut c = tokio::process::Command::new(path);
     // Sign-in helpers (cloud providers') are found by the shell's PATH.
     c.args(args).env("PATH", crate::registry::login_path()).kill_on_drop(true);
@@ -221,7 +232,7 @@ pub async fn run(path: &str, args: &[&str], input: Option<String>, limit: Durati
         let _ = stdin.write_all(text.as_bytes()).await;
     }
     let out = tokio::time::timeout(limit, child.wait_with_output()).await.map_err(|_| "The cluster didn't answer in time.")?.map_err(|e| e.to_string())?;
-    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
+    Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
 
 /// kubectl's message without its wrapping, or what it means for Paw.
@@ -254,6 +265,19 @@ async fn events(context: &str, after: u64, wait: u64) -> Result<Value, String> {
 
 pub async fn contexts() -> Result<Vec<String>, String> {
     Ok(kubectl(&["config", "get-contexts", "-o", "name"], None, CALL).await?.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+/// The context a plugin asks for: one kubectl has. None named: the connected
+/// one, else kubectl's current.
+pub async fn pick_context(app: &AppHandle, name: &str) -> Result<String, String> {
+    match name.trim() {
+        "" => match connected(app) {
+            c if !c.is_empty() => Ok(c),
+            _ => Ok(kubectl(&["config", "current-context"], None, CALL).await.map_err(|_| "kubectl has no current context: pick a cluster.")?.trim().to_string()),
+        },
+        c if contexts().await?.iter().any(|x| x == c) => Ok(c.to_string()),
+        c => Err(format!("kubectl has no context “{c}”.")),
+    }
 }
 
 // ---------- following it ----------
@@ -488,6 +512,9 @@ pub fn agent_info(app: &AppHandle, id: u32) -> Option<Value> {
 
 /// A command that's about the cluster: its answer. None: it's about what runs here.
 pub async fn route(app: &AppHandle, cmd: &str, a: &Value) -> Option<Result<Value, String>> {
+    if let Some(r) = crate::kube::route(app, cmd, a).await {
+        return Some(r);
+    }
     match cmd {
         "cluster_contexts" => return Some(contexts().await.map(|l| json!(l))),
         "cluster_connect" => return Some(connect(app, a["context"].as_str().unwrap_or("").trim()).await),

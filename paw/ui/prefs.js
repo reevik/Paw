@@ -1499,6 +1499,8 @@ const PERMISSION_TEXT = {
   "files-write": tx("copy, move, rename and make files and folders, and move them to the Trash"),
   text: tx("open the text files you give it and save your changes to them"),
   cluster: tx("see what runs in Agent Substrate on the Kubernetes clusters kubectl knows (it can't change anything there)"),
+  kubernetes: tx("see the resources on the Kubernetes clusters kubectl knows, and their logs (never what Secrets hold)"),
+  "kubernetes-write": tx("change resources on those clusters: apply, delete, scale and restart, each only after your yes in Paw's own dialog"),
 };
 const plState = { catalog: null, installed: [], net: {}, error: "", loading: false, busy: new Set(), appVersion: "", openDesc: new Set() };
 const older = (a, b) => {

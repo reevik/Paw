@@ -383,6 +383,8 @@ I18N.add("tr", {
   "v{version} needs a newer Paw": "v{version} daha yeni bir Paw gerektirir",
   "Needs a newer Paw": "Daha yeni bir Paw gerekir",
   "open the text files you give it and save your changes to them": "ona verdiğiniz metin dosyalarını açmak ve değişikliklerinizi bunlara kaydetmek",
+  "see the resources on the Kubernetes clusters kubectl knows, and their logs (never what Secrets hold)": "kubectl'in bildiği Kubernetes kümelerindeki kaynakları ve günlüklerini görmek (Secret'ların içeriğini asla)",
+  "change resources on those clusters: apply, delete, scale and restart, each only after your yes in Paw's own dialog": "bu kümelerdeki kaynakları değiştirmek: uygulama, silme, ölçekleme ve yeniden başlatma; her biri ancak Paw'ın kendi penceresinde evet dedikten sonra",
   "see what runs in Agent Substrate on the Kubernetes clusters kubectl knows (it can't change anything there)": "kubectl'in bildiği Kubernetes kümelerindeki Agent Substrate'te neyin çalıştığını görmek (orada hiçbir şeyi değiştiremez)",
   "It shows a web page of its own in its tabs, in a sandbox: no network, and nothing of Paw's beyond what's listed.": "Sekmelerinde kendi web sayfasını gösterir, bir korumalı alanda: ağ erişimi yok ve Paw'dan listelenenler dışında hiçbir şeye erişemez.",
   "Click to read all of it": "Tamamını okumak için tıkla",

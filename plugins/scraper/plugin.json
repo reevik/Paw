@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "New Slack messages, wiki (Confluence) page updates and GitHub pull request review comments in one feed, in a tab: /scrape add <scraper> key=value, /scrape run. Each source keeps a cursor, so a run brings in only what's new. Add your own scrapers: a JSON spec with /scrape define (no code), or a few lines of JavaScript with defineScraper. Tokens are kept in the Keychain and sent only to their host; the plugin never sees them. Paw Agent can list the sources, read and search the feed, and scrape again.",
   "author": "Erhan Bağdemir",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "homepage": "https://github.com/reevik/Paw/tree/main/plugins/scraper",
   "min_paw": "1.9.0",
   "permissions": ["commands", "tabs", "network", "events"],

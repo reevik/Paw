@@ -1,4 +1,4 @@
-// About window: version, the MIT license, and the open source projects Paw
+// About window: version, the license, and the open source projects Paw
 // is built on (ui/licenses.json, written by scripts/licenses.py).
 const T = window.__TAURI__;
 const invoke = (cmd, args) => (T ? T.core.invoke(cmd, args) : Promise.reject(new Error("no backend")));
@@ -39,9 +39,10 @@ let licenseLoaded = false;
 async function loadLicense() {
   if (licenseLoaded) return;
   try {
-    // Paragraphs reflow to the window; the file wraps at 80 columns.
+    // Paragraphs reflow to the window: a long line goes on in the next one
+    // (the file wraps at 80 columns), a short one ends there.
     const text = await (await fetch("LICENSE.txt")).text();
-    $("license-text").textContent = text.trim().replace(/([^\n])\n(?!\n)/g, "$1 ");
+    $("license-text").textContent = text.trim().replace(/^[ \t]+/gm, "").replace(/^(.{55,})\n(?!\n)/gm, "$1 ");
     licenseLoaded = true;
   } catch {
     $("license-text").textContent = tx("The license text couldn't be loaded.");

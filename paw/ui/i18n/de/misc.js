@@ -52,8 +52,8 @@ I18N.add("de", {
   // about.html
   "Version 0.1.0": "Version 0.1.0",
   "Coding agents side by side, in one native window.": "Coding-Agents nebeneinander, in einem nativen Fenster.",
-  "MIT License": "MIT-Lizenz",
-  "Paw is free and open source": "Paw ist frei und Open Source",
+  "Apache License 2.0": "Apache-Lizenz 2.0",
+  "Free to use and change, with credit to Paw": "Frei nutzbar und veränderbar, mit Nennung von Paw",
   "Open Source Projects": "Open-Source-Projekte",
   "The projects Paw is built on, and their licenses": "Die Projekte, auf denen Paw aufbaut, und ihre Lizenzen",
   "Built with Tauri and Rig": "Gebaut mit Tauri und Rig",

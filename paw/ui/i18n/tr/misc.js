@@ -52,8 +52,8 @@ I18N.add("tr", {
   // about.html
   "Version 0.1.0": "Sürüm 0.1.0",
   "Coding agents side by side, in one native window.": "Kodlama ajanları yan yana, tek bir yerel pencerede.",
-  "MIT License": "MIT Lisansı",
-  "Paw is free and open source": "Paw ücretsiz ve açık kaynaklıdır",
+  "Apache License 2.0": "Apache Lisansı 2.0",
+  "Free to use and change, with credit to Paw": "Paw'a atıfla serbestçe kullanılabilir ve değiştirilebilir",
   "Open Source Projects": "Açık Kaynak Projeler",
   "The projects Paw is built on, and their licenses": "Paw'ın üzerine kurulduğu projeler ve lisansları",
   "Built with Tauri and Rig": "Tauri ve Rig ile geliştirildi",

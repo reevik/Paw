@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "A focus timer in the status bar: /pomodoro 25 starts it, /pomodoro stop ends it.",
   "author": "Erhan Bağdemir",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "homepage": "https://github.com/reevik/Paw/tree/main/plugins/pomodoro",
   "min_paw": "0.8.0",
   "permissions": ["commands", "statusbar"],

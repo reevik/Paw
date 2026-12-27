@@ -164,7 +164,7 @@ I18N.add("tr", {
   "Available": "Mevcut",
   "Version 0.1.0": "Sürüm 0.1.0",
   "Runs coding agents as ordinary processes and keeps them side by side.": "Kodlama ajanlarını sıradan süreçler olarak çalıştırır ve yan yana tutar.",
-  "MIT License": "MIT Lisansı",
+  "Apache License 2.0": "Apache Lisansı 2.0",
   "Open Source Projects": "Açık Kaynak Projeler",
   "SF Mono (system)": "SF Mono (sistem)",
   "Settings": "Ayarlar",

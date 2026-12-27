@@ -534,10 +534,9 @@ mod tests {
     #[test]
     fn about_window_license_matches_the_repository() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let repo = std::fs::read_to_string(root.join("../../LICENSE")).unwrap();
+        let [notice, license] = ["../../NOTICE", "../../LICENSE"].map(|f| std::fs::read_to_string(root.join(f)).unwrap());
         let shown = std::fs::read_to_string(root.join("../ui/LICENSE.txt")).unwrap();
-        assert_eq!(repo, shown, "copy LICENSE to paw/ui/LICENSE.txt");
-        assert!(repo.starts_with("MIT License"));
+        assert_eq!(format!("{notice}\n{license}"), shown, "paw/ui/LICENSE.txt is NOTICE, an empty line and LICENSE");
     }
 
     #[test]

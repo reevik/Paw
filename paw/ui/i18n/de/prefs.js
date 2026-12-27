@@ -164,7 +164,7 @@ I18N.add("de", {
   "Available": "Verfügbar",
   "Version 0.1.0": "Version 0.1.0",
   "Runs coding agents as ordinary processes and keeps them side by side.": "Führt Coding-Agents als ganz normale Prozesse aus und hält sie nebeneinander.",
-  "MIT License": "MIT-Lizenz",
+  "Apache License 2.0": "Apache-Lizenz 2.0",
   "Open Source Projects": "Open-Source-Projekte",
   "SF Mono (system)": "SF Mono (System)",
   "Settings": "Einstellungen",

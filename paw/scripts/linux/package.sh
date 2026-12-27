@@ -22,7 +22,7 @@ stage=$(mktemp -d)
 mkdir "$stage/paw"
 cp "$target/release/paw" "$stage/paw/paw"
 cp "$paw/src-tauri/icons/128x128@2x.png" "$stage/paw/paw.png"
-cp "$paw/../LICENSE" "$stage/paw/LICENSE"
+cp "$paw/../LICENSE" "$paw/../NOTICE" "$stage/paw/"
 cat > "$stage/paw/paw.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application

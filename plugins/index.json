@@ -7,7 +7,7 @@
       "version": "1.0.0",
       "description": "A focus timer in the status bar: /pomodoro 25 starts it, /pomodoro stop ends it.",
       "author": "Erhan Bağdemir",
-      "license": "MIT",
+      "license": "Apache-2.0",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/pomodoro",
       "min_paw": "0.8.0",
       "permissions": [
@@ -22,7 +22,7 @@
       "version": "1.0.1",
       "description": "Today's prompts and tokens in the status bar, updated as each agent turn ends.",
       "author": "Erhan Bağdemir",
-      "license": "MIT",
+      "license": "Apache-2.0",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/usage-meter",
       "min_paw": "0.8.0",
       "permissions": [
@@ -38,7 +38,7 @@
       "version": "1.0.0",
       "description": "Save prompts you use often and put them back in the prompt with /snip <name>.",
       "author": "Erhan Bağdemir",
-      "license": "MIT",
+      "license": "Apache-2.0",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/snippets",
       "min_paw": "0.8.0",
       "permissions": [
@@ -53,7 +53,7 @@
       "version": "2.0.1",
       "description": "A plan as a glowing 3D graph on its board: the plan, its steps and agents as dots, colored by state; hover to light up a neighborhood, click a step for its details.",
       "author": "Erhan Bağdemir",
-      "license": "MIT",
+      "license": "Apache-2.0",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/task-graph-3d",
       "min_paw": "0.8.0",
       "permissions": [
@@ -67,7 +67,7 @@
       "version": "2.1.0",
       "description": "The folder your tab is in, as Finder shows it, in a pane beside it: open it with /open, and it follows the tab as you cd (double-click a folder to cd there, ⌘↑ for cd ..). Select one or several, right-click for a menu, copy, cut and paste, drag onto a folder to move (⌥ to copy), duplicate, rename in place, new folder, Get Info, move to the Trash. Images open beside it in an Image tab with zoom and pan. Paw Agent can see what it shows, select files in it and move it to another folder.",
       "author": "Erhan Bağdemir",
-      "license": "MIT",
+      "license": "Apache-2.0",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/file-browser",
       "min_paw": "1.5.0",
       "permissions": [
@@ -84,7 +84,7 @@
       "version": "1.0.0",
       "description": "Text files in a tab beside your agent: /open notes.md, or a text file from the File Browser. Syntax highlighting for 30 languages, find and replace, multiple cursors, folding; ⌘S saves. A file changed on disk reloads by itself while nothing is unsaved. Paw Agent beside it can see the file, your cursor and what you selected. Built on CodeMirror 6.",
       "author": "Erhan Bağdemir",
-      "license": "MIT",
+      "license": "Apache-2.0",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/editor",
       "min_paw": "1.6.0",
       "permissions": [
@@ -98,7 +98,7 @@
       "version": "1.4.0",
       "description": "Your Grafana dashboards in a Paw tab, drawn as Grafana draws them: time series, stat, gauge, bar gauge, bar chart, pie chart, table, text and logs panels, in the dashboard's own grid, colors, units and thresholds. Time range picker, drag on a chart to zoom in, variables, collapsible rows, auto-refresh. Zoom (in, out, 100 %, fit to the tab), a layout for crowded dashboards (wrap, scroll sideways or squeeze), chart proportions kept as panels grow or shrink, and chart styles (series colors and lines; the rest follows Paw's theme), under ⚙. Set it up with /grafana setup <url> (several instances: --name, then /grafana use <name> or the instance menu in the tab) and a service account token (kept in the Keychain; the plugin never sees it). Paw Agent beside it can read what a dashboard shows.",
       "author": "Erhan Bağdemir",
-      "license": "MIT",
+      "license": "Apache-2.0",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/grafana",
       "min_paw": "1.7.0",
       "permissions": [
@@ -114,7 +114,7 @@
       "version": "1.0.0",
       "description": "New Slack messages, wiki (Confluence) page updates and GitHub pull request review comments in one feed, in a tab: /scrape add <scraper> key=value, /scrape run. Add your own scrapers with a JSON spec (/scrape define) or in code. Tokens are kept in the Keychain; the plugin never sees them. Paw Agent can read and search the feed. New items go out as events (topic slack, confluence, github-pr-comments) that factories can trigger on.",
       "author": "Erhan Bağdemir",
-      "license": "MIT",
+      "license": "Apache-2.0",
       "homepage": "https://github.com/reevik/Paw/tree/main/plugins/scraper",
       "min_paw": "1.9.0",
       "permissions": [

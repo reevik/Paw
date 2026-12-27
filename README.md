@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache 2.0"></a>
   <a href="https://github.com/reevik/Paw/releases/latest"><img src="https://img.shields.io/badge/Get%20the%20latest%20Paw-black?logo=apple&logoColor=white" alt="Get it for Apple Silicon"></a>
 </p>
 
@@ -110,3 +110,12 @@ nodes:
 
 The full format is in [docs/factories.md](docs/factories.md).
 
+## License
+
+Paw is open source under the [Apache License 2.0](LICENSE). You can use it, change it and share it, also commercially. In short, if you pass on Paw or something built from it:
+
+- **Keep the credit:** include the license and the [NOTICE](NOTICE) file, which names the Paw project and its owner.
+- **Say what you changed** in the files you changed.
+- **Use a name of your own:** the license doesn't cover the name Paw beyond saying where your version comes from.
+
+Copyright 2026 Ryos.io (Erhan Bagdemir). Versions up to 1.11.0 were released under the MIT License.

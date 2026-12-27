@@ -431,7 +431,7 @@ impl Runner {
         let found = dir.as_deref().map(load_all).unwrap_or_default();
         let st = self.state.lock().unwrap();
         let runs: Vec<Run> = st.runs.iter().rev().map(Run::summary).collect();
-        json!({ "dir": dir, "factories": found, "runs": runs })
+        json!({ "dir": dir, "factories": found, "runs": runs, "harnesses": super::harness::dir().map(|d| super::harness::load_all(&d)).unwrap_or_default() })
     }
 
     pub fn set_paused(&self, factory: &str, paused: bool) {
@@ -572,6 +572,9 @@ impl Runner {
         let path = factory_file(factory).ok_or(format!("There's no factory “{factory}”."))?;
         let found = load(factory, &path);
         let def = found.factory.ok_or_else(|| format!("{factory}.yaml: {}", found.error.unwrap_or_default()))?;
+        if !def.runs_here() {
+            return Err(format!("“{}” runs on Substrate: deploy it to a cluster, and start it there from its view.", def.name));
+        }
         let folder = folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).unwrap_or_default();
         let run = Run {
             id: uuid_v4(),
@@ -794,8 +797,11 @@ impl Runner {
                             if !me.is_running(&run, &node) {
                                 return;
                             }
-                            let (cmd, dir, env) = (command.clone(), folder.clone(), env.clone());
-                            let out = tauri::async_runtime::spawn_blocking(move || check_with(&cmd, &dir, &env)).await.unwrap_or_else(|e| (false, e.to_string()));
+                            // Here, or in a sandbox of the node's own on a cluster.
+                            let out = match crate::paw_agent::check_wait(&me.app, &run, &node, &command, &folder, &env, every).await {
+                                Ok(out) => out,
+                                Err(e) => return me.node_ended(&run, &node, Err(e), false),
+                            };
                             if !me.is_running(&run, &node) {
                                 return;
                             }
@@ -1548,7 +1554,7 @@ pub(super) fn check(command: &str, folder: &Path) -> (bool, String) {
 }
 
 /// `check`, with more environment variables (a wait node's run folders).
-fn check_with(command: &str, folder: &Path, env: &[(String, String)]) -> (bool, String) {
+pub(crate) fn check_with(command: &str, folder: &Path, env: &[(String, String)]) -> (bool, String) {
     use std::process::{Command, Stdio};
     let mut child = match Command::new("/bin/sh")
         .arg("-c")
@@ -1817,6 +1823,9 @@ nodes:
 
     #[test]
     fn runs_in_one_folder_take_turns_changing_files_and_other_folders_dont_wait() {
+        if crate::paw_agent::OWN_FOLDERS {
+            return; // the app's rule; the operator's is another
+        }
         const EDIT: &str = "name: E\nmodel: anthropic/claude-sonnet-5-5\nnodes:\n  - { id: fix, prompt: fix }\n";
         let (mut a, mut b, mut c) = (run_of(EDIT), run_of(EDIT), run_of(EDIT));
         a.folder = "/tmp/one".into();

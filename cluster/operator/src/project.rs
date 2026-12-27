@@ -1,10 +1,11 @@
 //! A run's project: a bare repository next to the run, with a ref for each
 //! node's result (`refs/nodes/<node>`). It's how the nodes' work gets from one
-//! sandbox to the next: a bundle in, a bundle out.
+//! sandbox to the next: a bundle in, a bundle out. The branch a node was on goes
+//! with its work, so one it made (`git switch -c fix`) is there for the next.
 
-use crate::config::ClusterSpec;
 use crate::factories::runner::Run;
-use crate::factories::Node;
+use crate::factories::{Node, Project};
+use crate::git_box;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,8 +37,31 @@ pub async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The run's repository, made with its first node: a copy of the project, or empty.
-pub async fn prepare(run_dir: &Path, spec: &ClusterSpec) -> Result<PathBuf, String> {
+/// The branches the nodes left off on, by node; under "" the project's own.
+fn branches(r: &Path) -> HashMap<String, String> {
+    std::fs::read_to_string(r.join("branches.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn set_branch(r: &Path, node: &str, branch: &str) -> Result<(), String> {
+    let mut all = branches(r);
+    all.insert(node.to_string(), branch.to_string());
+    std::fs::write(r.join("branches.json"), json!(all).to_string()).map_err(|e| e.to_string())
+}
+
+/// The project's own branch.
+pub fn base_branch(r: &Path) -> String {
+    branches(r).remove("").filter(|b| !b.is_empty()).unwrap_or_else(|| "main".into())
+}
+
+/// The branch a node starts on: the one those before it made, else the project's own.
+pub fn branch_for(r: &Path, inputs: &[String]) -> String {
+    let (all, base) = (branches(r), base_branch(r));
+    inputs.iter().filter_map(|i| all.get(i.strip_prefix("refs/nodes/")?)).find(|b| !b.is_empty() && **b != base).cloned().unwrap_or(base)
+}
+
+/// The run's repository, made with its first node: a copy of the project, or
+/// empty. `sign_in`: the one its address needs, if the factory has it.
+pub async fn prepare(run_dir: &Path, project: Option<&Project>, sign_in: Option<&str>) -> Result<PathBuf, String> {
     let r = repo(run_dir);
     if r.join("ready").exists() {
         return Ok(r);
@@ -45,8 +69,20 @@ pub async fn prepare(run_dir: &Path, spec: &ClusterSpec) -> Result<PathBuf, Stri
     let _ = std::fs::remove_dir_all(&r);
     std::fs::create_dir_all(run_dir).map_err(|e| e.to_string())?;
     let to = r.to_string_lossy().into_owned();
-    match &spec.project {
-        Some(p) => {
+    let failed = |e: String| format!("The project couldn't be fetched: {e}");
+    match (project, sign_in) {
+        (Some(p), Some(secret)) => {
+            let run = run_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let (bundle, branch) = git_box::clone(&run, p, secret).await.map_err(failed)?;
+            git(run_dir, &["init", "--quiet", "--bare", &to]).await?;
+            let f = r.join("project.bundle");
+            std::fs::write(&f, bundle).map_err(|e| e.to_string())?;
+            let got = git(&r, &["fetch", "--quiet", "--no-tags", &f.to_string_lossy(), &format!("+{BASE}:{BASE}")]).await;
+            let _ = std::fs::remove_file(&f);
+            got.map_err(failed)?;
+            set_branch(&r, "", &branch)?;
+        }
+        (Some(p), None) => {
             if p.git.starts_with('-') || p.branch.starts_with('-') {
                 return Err("The project's Git address isn't valid.".into());
             }
@@ -55,10 +91,12 @@ pub async fn prepare(run_dir: &Path, spec: &ClusterSpec) -> Result<PathBuf, Stri
                 args.extend(["--branch", p.branch.as_str()]);
             }
             args.extend(["--", p.git.as_str(), to.as_str()]);
-            git(run_dir, &args).await.map_err(|e| format!("The project couldn't be fetched: {e}"))?;
+            git(run_dir, &args).await.map_err(failed)?;
             git(&r, &["update-ref", BASE, "HEAD"]).await?;
+            let own = git(&r, &["symbolic-ref", "--short", "HEAD"]).await.unwrap_or_default();
+            set_branch(&r, "", &own)?;
         }
-        None => {
+        (None, _) => {
             git(run_dir, &["init", "--quiet", "--bare", &to]).await?;
             let tree = git(&r, &["hash-object", "-t", "tree", "-w", "/dev/null"]).await?;
             let c = git(&r, &["commit-tree", &tree, "-m", "An empty project"]).await?;
@@ -141,7 +179,16 @@ async fn independent(r: &Path, there: &HashMap<String, String>, refs: Vec<String
     Ok(refs.into_iter().filter(|x| keep.remove(&there[x])).collect())
 }
 
-/// The refs as a bundle, for a sandbox.
+/// What a node starts from, for its sandbox: the project as it was comes too.
+pub async fn bundle_for(r: &Path, inputs: &[String], node: &str) -> Result<Vec<u8>, String> {
+    let mut refs = inputs.to_vec();
+    if !refs.iter().any(|x| x == BASE) {
+        refs.push(BASE.into());
+    }
+    bundle(r, &refs, node).await
+}
+
+/// The refs as a bundle.
 pub async fn bundle(r: &Path, refs: &[String], node: &str) -> Result<Vec<u8>, String> {
     let out = r.join(format!("in-{node}.bundle"));
     let to = out.to_string_lossy().into_owned();
@@ -153,9 +200,9 @@ pub async fn bundle(r: &Path, refs: &[String], node: &str) -> Result<Vec<u8>, St
     Ok(b)
 }
 
-/// Keep what a node made: its commit, and the bundle that brings it (empty:
-/// it changed nothing, so its commit is one of those it was given).
-pub async fn keep(r: &Path, node: &str, commit: &str, bundle: &[u8]) -> Result<(), String> {
+/// Keep what a node made: its commit, the branch it's on, and the bundle that
+/// brings it (empty: it changed nothing, so its commit is one of those it was given).
+pub async fn keep(r: &Path, node: &str, commit: &str, branch: &str, bundle: &[u8]) -> Result<(), String> {
     if !(40..=64).contains(&commit.len()) || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("The sandbox gave no valid commit.".into());
     }
@@ -166,12 +213,13 @@ pub async fn keep(r: &Path, node: &str, commit: &str, bundle: &[u8]) -> Result<(
         let _ = std::fs::remove_file(&f);
         got?;
     }
-    git(r, &["update-ref", &node_ref(node), commit]).await.map(|_| ())
+    git(r, &["update-ref", &node_ref(node), commit]).await?;
+    set_branch(r, node, branch)
 }
 
 /// A finished run's result: its last nodes' work put together on the branch
 /// `paw/<run>`, and pushed when the factory says so.
-pub async fn finish(run: &Run, run_dir: &Path, spec: &ClusterSpec) -> Result<Value, String> {
+pub async fn finish(run: &Run, run_dir: &Path, project: Option<&Project>) -> Result<Value, String> {
     let r = repo(run_dir);
     let there: HashMap<String, String> = git(&r, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/nodes"])
         .await?
@@ -197,14 +245,34 @@ pub async fn finish(run: &Run, run_dir: &Path, spec: &ClusterSpec) -> Result<Val
     if !apart.is_empty() {
         out["note"] = json!(format!("These nodes' work conflicts with the rest and isn't in the branch: {}. End with a node that needs them all.", apart.join(", ")));
     }
-    if spec.project.as_ref().is_some_and(|p| p.push) && !files.is_empty() {
-        match git(&r, &["push", "--quiet", "origin", &format!("refs/heads/{branch}:refs/heads/{branch}")]).await {
-            Ok(_) => out["pushed"] = json!(true),
-            Err(e) => {
-                out["pushed"] = json!(false);
-                out["note"] = json!(format!("The branch couldn't be pushed: {e}"));
-            }
+    if let Some(p) = project.filter(|p| p.push && !files.is_empty()) {
+        let from = format!("refs/heads/{branch}");
+        let done = match git_box::sign_in(&run.def, p) {
+            Some(secret) => git_box::push(&run.id, p, &secret, bundle(&r, &[from.clone(), BASE.into()], "push").await?, &from, &branch).await,
+            None => git(&r, &["push", "--quiet", "--", p.git.as_str(), &format!("{from}:{from}")]).await.map(|_| ()),
+        };
+        out["pushed"] = json!(done.is_ok());
+        if let Err(e) = done {
+            out["note"] = json!(format!("The branch couldn't be pushed: {e}"));
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_a_node_made_goes_on_to_the_next() {
+        let r = std::env::temp_dir().join(format!("paw-branches-{}", std::process::id()));
+        std::fs::create_dir_all(&r).unwrap();
+        let on = |ids: &[&str]| branch_for(&r, &ids.iter().map(|i| node_ref(i)).collect::<Vec<_>>());
+        assert_eq!(branch_for(&r, &[BASE.into()]), "main");
+        set_branch(&r, "", "trunk").unwrap();
+        set_branch(&r, "plan", "trunk").unwrap();
+        set_branch(&r, "code", "fix/login").unwrap();
+        assert_eq!((on(&["plan"]), on(&["plan", "code"]), branch_for(&r, &[BASE.into()])), ("trunk".into(), "fix/login".into(), "trunk".into()));
+        let _ = std::fs::remove_dir_all(&r);
+    }
 }

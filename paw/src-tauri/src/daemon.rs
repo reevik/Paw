@@ -39,8 +39,8 @@ pub const COMMANDS: &[&str] = &[
     "paw_agent_plugins", "paw_agent_plugin_result",
     "tray_update", "daemon_attach",
     "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
-    "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
-    "cluster_contexts", "cluster_connect", "cluster_disconnect", "cluster_deploy", "cluster_substrate",
+    "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node", "factory_to_substrate", "harness_new", "harness_delete",
+    "cluster_contexts", "cluster_connect", "cluster_disconnect", "cluster_deploy", "cluster_harness", "cluster_substrate",
     "kube_kinds", "kube_list", "kube_object", "kube_describe", "kube_logs", "kube_plan", "kube_change",
     "events_emit", "events_recent", "events_topics",
 ];
@@ -576,7 +576,13 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
         "factory_stop" => ok(factory_runner(&app).stop(&arg::<String>(&a, "run")?)?),
         "factory_retry" => ok(factory_runner(&app).retry(&arg::<String>(&a, "run")?, &arg::<String>(&a, "node")?)?),
         "factory_skip" => ok(factory_runner(&app).skip(&arg::<String>(&a, "run")?, &arg::<String>(&a, "node")?)?),
-        "factory_new" => ok(crate::factories::create(&arg::<String>(&a, "name")?)?),
+        "factory_new" => ok(crate::factories::create(&arg::<String>(&a, "name")?, arg::<Option<_>>(&a, "runs_on")?.unwrap_or_default())?),
+        "factory_to_substrate" => {
+            let (notes, id) = crate::factories::to_substrate(&arg::<String>(&a, "factory")?, arg::<Option<bool>>(&a, "check")? != Some(true))?;
+            ok(json!({ "notes": notes, "id": id }))
+        }
+        "harness_new" => ok(crate::factories::create_harness(&arg::<String>(&a, "name")?)?),
+        "harness_delete" => ok(crate::factories::delete_harness(&arg::<String>(&a, "harness")?)?),
         "factory_set_layout" => ok(crate::factories::set_layout(&arg::<String>(&a, "factory")?, &arg::<Value>(&a, "layout")?)?),
         "factory_delete" => {
             let id: String = arg(&a, "factory")?;

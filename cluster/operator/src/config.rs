@@ -1,6 +1,7 @@
 //! What the operator is set up with (`/etc/paw/config.json`, from the
 //! ConfigMap `paw-config`), and what a Factory resource says besides the factory.
 
+use crate::factories::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -11,8 +12,12 @@ use std::sync::OnceLock;
 pub struct Config {
     /// The Substrate atespace the sandboxes live in.
     pub atespace: String,
-    /// The image a node's sandbox starts from (with its digest).
-    pub node_image: String,
+    /// The harness `basic`: the image a sandbox has when its harness names none (with its digest).
+    pub basic_image: String,
+    /// Paw's own program for a sandbox, put beside whatever image it has (with its digest).
+    pub paw_image: String,
+    /// Where harnesses are built and kept.
+    pub builds: Builds,
     /// The labels of the worker pool that runs them.
     pub workers: BTreeMap<String, String>,
     /// Models by provider: `ollama: { url }`, `anthropic: { secret: "<namespace>/<name>/<key>" }`.
@@ -28,13 +33,41 @@ pub struct Config {
     /// Sign-ins a factory's harness may name (`secrets: [github]`).
     #[serde(default)]
     pub secrets: BTreeMap<String, SignIn>,
-    /// Where the harness's packages come from.
-    #[serde(default = "alpine")]
-    pub package_hosts: Vec<String>,
 }
 
-fn alpine() -> Vec<String> {
-    vec!["dl-cdn.alpinelinux.org".into()]
+/// The cluster's registry for the harnesses it builds, and what builds them.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Builds {
+    /// The registry as a build pushes to it (`registry.example.com`).
+    pub push: String,
+    /// As Substrate pulls from it, when that's another name.
+    #[serde(default)]
+    pub pull: String,
+    /// It speaks plain HTTP (one inside the cluster's own network).
+    #[serde(default)]
+    pub insecure: bool,
+    /// The images' name there.
+    #[serde(default = "harness")]
+    pub repository: String,
+    /// BuildKit, the kind that needs no root.
+    #[serde(default = "buildkit")]
+    pub image: String,
+    /// The Secret in `paw-builds` with the registries' sign-ins, if there is one.
+    #[serde(default = "registry")]
+    pub secret: String,
+}
+
+fn harness() -> String {
+    "paw-harness".into()
+}
+
+fn buildkit() -> String {
+    "moby/buildkit:v0.35.2-rootless".into()
+}
+
+fn registry() -> String {
+    "paw-registry".into()
 }
 
 fn ten() -> u32 {
@@ -136,21 +169,8 @@ pub struct ClusterSpec {
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Project {
-    /// A Git address the operator can read.
-    pub git: String,
-    /// Default: the repository's own.
-    #[serde(default)]
-    pub branch: String,
-    /// Push a finished run's result as `paw/<run>`.
-    #[serde(default)]
-    pub push: bool,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct SandboxSpec {
-    /// Another image, built from the node image (with more tools in it).
+    /// Another image, with its digest. It goes before the harness's.
     #[serde(default)]
     pub image: Option<String>,
     #[serde(default)]
@@ -160,11 +180,11 @@ pub struct SandboxSpec {
 }
 
 impl ClusterSpec {
-    /// A node's image, CPU and memory: its own, else the factory's, else the operator's.
-    pub fn sandbox_of(&self, node: &str, c: &Config) -> (String, u32, u32) {
+    /// A node's image (when it isn't its harness's), CPU and memory: its own, else the factory's, else the operator's.
+    pub fn sandbox_of(&self, node: &str, c: &Config) -> (Option<String>, u32, u32) {
         let own = self.nodes.get(node).cloned().unwrap_or_default();
         (
-            own.image.or_else(|| self.sandbox.image.clone()).unwrap_or_else(|| c.node_image.clone()),
+            own.image.or_else(|| self.sandbox.image.clone()),
             own.cpu.or(self.sandbox.cpu).or(c.sandbox.cpu).unwrap_or(1000),
             own.memory.or(self.sandbox.memory).or(c.sandbox.memory).unwrap_or(512),
         )
@@ -180,7 +200,10 @@ pub fn get() -> &'static Config {
 pub fn load() -> Result<(), String> {
     let path = std::env::var("PAW_CLUSTER_CONFIG").unwrap_or_else(|_| "/etc/paw/config.json".into());
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-    let c: Config = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let mut c: Config = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    if c.builds.pull.is_empty() {
+        c.builds.pull = c.builds.push.clone();
+    }
     let _ = CONFIG.set(c);
     Ok(())
 }
@@ -206,7 +229,7 @@ mod tests {
     #[test]
     fn a_sign_in_gives_the_sandbox_placeholders_only() {
         let c: Config = serde_json::from_str(
-            r#"{ "atespace": "paw", "node_image": "i", "workers": {}, "secrets": { "github": {
+            r#"{ "atespace": "paw", "basic_image": "i", "paw_image": "p", "builds": { "push": "r:5000" }, "workers": {}, "secrets": { "github": {
                 "env": { "GH_TOKEN": "set-by-the-gateway" },
                 "requests": [
                     { "hosts": ["api.github.com"], "prefix": "Bearer ", "secret": "paw-keys/github/token" },
@@ -219,6 +242,6 @@ mod tests {
         assert_eq!(env["GIT_CONFIG_KEY_0"], "http.https://github.com/.extraHeader");
         assert_eq!(env["GIT_CONFIG_VALUE_0"], "Authorization: set-by-the-gateway");
         assert!(sign_in_env(&c, &[]).is_empty());
-        assert_eq!(c.package_hosts, ["dl-cdn.alpinelinux.org"]);
+        assert_eq!((c.builds.repository.as_str(), c.builds.insecure), ("paw-harness", false));
     }
 }

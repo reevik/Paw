@@ -7,7 +7,8 @@
 //! setting changed. A file written in a way this doesn't follow is left alone,
 //! with a message to edit it yourself.
 
-use super::{check, factory_path, parse, Factory, Harness};
+use super::harness::{Build, Harness};
+use super::{check, factory_path, parse, Factory};
 use crate::paw_agent::sandbox::{NetworkSpec, Spec};
 use serde_json::Value;
 
@@ -70,7 +71,7 @@ impl Setting {
         match self {
             Setting::Model(v) | Setting::Approval(v) => v.as_deref().map(scalar),
             Setting::Sandbox(v) => v.as_ref().map(spec_yaml),
-            Setting::Harness(v) => v.as_ref().map(|h| format!("{{ {} }}", harness_keys(h).into_iter().filter_map(|(k, v)| Some(format!("{k}: {}", v?.0))).collect::<Vec<_>>().join(", "))),
+            Setting::Harness(v) => v.as_ref().map(harness_yaml),
             Setting::Edits(v) => (!v).then(|| "false".into()),
             Setting::Approve(v) => v.then(|| "true".into()),
         }
@@ -103,10 +104,25 @@ fn list(v: &[String]) -> String {
     format!("[{}]", v.iter().map(|x| scalar(x)).collect::<Vec<_>>().join(", "))
 }
 
+/// A harness on one line: just its name when that's all it says.
+fn harness_yaml(h: &Harness) -> String {
+    let keys: Vec<_> = harness_keys(h).into_iter().filter_map(|(k, v)| Some((k, v?.0))).collect();
+    match keys.as_slice() {
+        [("use", name)] => name.clone(),
+        k => format!("{{ {} }}", k.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+fn build_yaml(b: &Build) -> String {
+    let text = |s: &Option<String>| s.as_deref().map(scalar);
+    let keys = [("from", text(&b.from)), ("packages", b.packages.as_deref().map(list)), ("run", text(&b.run)), ("dockerfile", text(&b.dockerfile))];
+    format!("{{ {} }}", keys.into_iter().filter_map(|(k, v)| Some(format!("{k}: {}", v?))).collect::<Vec<_>>().join(", "))
+}
+
 /// A harness's keys, in the order they're written, each with its value: on one
 /// line, and as a block when it has lines of its own.
 #[allow(clippy::type_complexity)]
-fn harness_keys(h: &Harness) -> [(&'static str, Option<(String, Option<String>)>); 5] {
+fn harness_keys(h: &Harness) -> [(&'static str, Option<(String, Option<String>)>); 8] {
     let one = |v: String| (v, None);
     let names = |v: &Option<Vec<String>>| v.as_ref().map(|v| one(list(v)));
     let setup = h.setup.as_ref().map(|s| {
@@ -114,7 +130,9 @@ fn harness_keys(h: &Harness) -> [(&'static str, Option<(String, Option<String>)>
         let block = s.ends_with('\n') && !s.starts_with([' ', '\t']);
         (scalar(s), block.then(|| s.trim_end().to_string()))
     });
-    [("agent", h.agent.as_ref().map(|a| one(scalar(a)))), ("packages", names(&h.packages)), ("setup", setup), ("egress", names(&h.egress)), ("secrets", names(&h.secrets))]
+    let text = |v: &Option<String>| v.as_ref().map(|v| one(scalar(v)));
+    let build = h.build.as_ref().map(|b| one(build_yaml(b)));
+    [("use", text(&h.uses)), ("agent", text(&h.agent)), ("image", text(&h.image)), ("build", build), ("packages", names(&h.packages)), ("setup", setup), ("egress", names(&h.egress)), ("secrets", names(&h.secrets))]
 }
 
 /// `key: value` at a column, over lines when the value is a block.
@@ -162,7 +180,7 @@ pub fn set_node(id: &str, node: &str, setting: &Setting) -> Result<(), String> {
 pub fn with_setting(text: &str, node: &str, setting: &Setting) -> Result<String, String> {
     let old = parse(text)?;
     let i = old.nodes.iter().position(|n| n.id == node).ok_or(format!("There's no node “{node}” in the file any more."))?;
-    if old.nodes[i].is_wait() {
+    if old.nodes[i].is_wait() && !(matches!(setting, Setting::Harness(_)) && old.nodes[i].works()) {
         return Err(format!("“{node}” is a wait node: it runs no agent, so it has no such settings."));
     }
     let mut want = old.clone();
@@ -177,7 +195,8 @@ pub fn with_setting(text: &str, node: &str, setting: &Setting) -> Result<String,
     // A harness over several lines: only the keys that change, so its comments stay.
     if let Setting::Harness(h) = setting {
         let was = old.nodes[i].harness.clone().unwrap_or_default();
-        if let Some(new) = h.as_ref().and_then(|h| edit_harness(text, i, &was, h)).filter(same) {
+        let named = h.as_ref().is_some_and(|h| !harness_yaml(h).starts_with('{'));
+        if let Some(new) = h.as_ref().filter(|_| !named).and_then(|h| edit_harness(text, i, &was, h)).filter(same) {
             return Ok(new);
         }
     }
@@ -541,7 +560,15 @@ repeat: false
         assert_eq!(set(&inline, "b", "harness", json!({ "packages": ["jq"], "setup": "x" })).unwrap(), inline.replace("[jq] }", "[jq], setup: \"x\" }").replace("\"x\"", "x"));
         // Mistakes say what's wrong and change nothing.
         assert!(set(&f, "look", "harness", json!({ "egress": ["https://x.y"] })).unwrap_err().contains("a host's name"));
-        assert!(set(&f, "look", "harness", json!({ "image": "x" })).is_err());
+        assert!(set(&f, "look", "harness", json!({ "imge": "x" })).is_err());
+        // By name: just that. An image to build, on its line.
+        let n = set(by_hand, "b", "harness", json!("node-tools")).unwrap();
+        assert_eq!(n, by_hand.replace("{ id: b,", "{ id: b, harness: node-tools,"));
+        assert_eq!(set(&n, "b", "harness", json!({ "use": "node-tools" })).unwrap(), n);
+        let n = set(by_hand, "a", "harness", json!("node-tools")).unwrap();
+        assert!(n.contains("    harness: node-tools"), "{n}");
+        let n = set(by_hand, "a", "harness", json!({ "build": { "from": "node:22", "packages": ["git"] }, "setup": "npm ci\n# last\n", "secrets": ["github"] })).unwrap();
+        assert!(n.contains("build: { from: node:22, packages: [git] }"), "{n}");
     }
 
     #[test]
@@ -576,7 +603,7 @@ repeat: false
         let flush = "name: x\r\nnodes:\r\n- id: a\r\n  prompt: p\r\n-   id: b\r\n    prompt: p\r\ntrigger:\r\n  webhook: true\r\n";
         let a = set(flush, "b", "model", json!("a/b")).unwrap();
         assert_eq!(a, flush.replace("-   id: b\r\n", "-   id: b\r\n    model: a/b\r\n"), "no indent, and Windows line ends stay");
-        let t = super::super::template("T");
+        let t = super::super::template("T", Default::default());
         for key in ["research", "work", "review"] {
             let m = set(&t, key, "model", json!("a/b")).unwrap();
             assert_eq!(set(&m, key, "model", Value::Null).unwrap(), t);

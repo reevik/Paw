@@ -12,7 +12,8 @@
 //! What's from the cluster is told apart by its ids: a factory's id starts with
 //! `cluster:`, and its nodes' agents are numbered from `AGENTS` on.
 
-use crate::factories::{self, Factory};
+use crate::factories::harness::{Named, BASIC};
+use crate::factories::{self, Factory, RunsOn};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
@@ -52,6 +53,8 @@ struct State {
     block: u32,
     factories: Vec<Value>,
     triggers: serde_json::Map<String, Value>,
+    /// Its harnesses: `{ id, spec, status }`. Null: an operator from before them.
+    harnesses: Value,
     /// Its runs as last heard of, by id.
     runs: HashMap<String, Value>,
     /// What you've been told of (`needs`' keys), so nothing is told twice.
@@ -80,6 +83,7 @@ impl State {
     fn take_list(&mut self, v: &Value) -> bool {
         let base = self.base();
         let was = (std::mem::take(&mut self.factories), std::mem::take(&mut self.triggers), self.runs.len());
+        let harnesses = std::mem::replace(&mut self.harnesses, v["harnesses"].clone());
         self.factories = v["factories"].as_array().into_iter().flatten().filter_map(factory_out).collect();
         for (id, t) in v.pointer("/triggers/factories").and_then(Value::as_object).into_iter().flatten() {
             let mut t = t.clone();
@@ -98,7 +102,32 @@ impl State {
             fresh |= old.get(&id).is_none_or(|o| o["state"] != r["state"]);
             self.runs.insert(id, r);
         }
-        fresh || was.0 != self.factories || was.1 != self.triggers || was.2 != self.runs.len()
+        fresh || harnesses != self.harnesses || was.0 != self.factories || was.1 != self.triggers || was.2 != self.runs.len()
+    }
+}
+
+impl State {
+    fn harness(&self, id: &str) -> Option<&Value> {
+        self.harnesses.as_array()?.iter().find(|h| h["id"] == id)
+    }
+
+    /// Where a factory of here is in the cluster, and whether it's the same
+    /// there, with its harnesses: `{ id, same }`. Null: it isn't there.
+    fn deployed(&self, f: &Value, mine: &[Value]) -> Value {
+        let def = serde_json::from_value::<Factory>(f["factory"].clone()).ok();
+        if !def.as_ref().map_or(f["substrate"] == true, |d| d.runs_on == RunsOn::Substrate) {
+            return Value::Null;
+        }
+        let Ok(name) = resource_name(f["id"].as_str().unwrap_or("")) else { return Value::Null };
+        let id = format!("{PREFIX}{name}");
+        let Some(there) = self.factories.iter().find(|x| x["id"] == id.as_str()) else { return Value::Null };
+        // One whose file has a mistake is still that one.
+        let Some(def) = def else { return json!({ "id": id, "same": false, "problem": there["problem"] }) };
+        let harnesses = names(&def).iter().all(|n| match mine.iter().find(|h| h["id"] == n.as_str()) {
+            Some(h) => self.harness(n).is_some_and(|t| same_harness(&t["spec"], &h["harness"])),
+            None => true, // only there
+        });
+        json!({ "id": id, "same": harnesses && same_def(&there["factory"], &f["factory"]), "problem": there["problem"] })
     }
 }
 
@@ -461,12 +490,24 @@ fn pass_on(app: &AppHandle, turn: u64, mut e: Value, quiet: bool) {
 
 // ---------- commands ----------
 
-/// The factories here and the cluster's, in one list.
+/// The factories and harnesses here and the cluster's, in one list. One of
+/// here that's there too says so (`deployed`): it's shown once.
 pub fn add_to_list(app: &AppHandle, v: &mut Value) {
     let c = app.state::<Cluster>();
     let s = c.s.lock().unwrap();
     v["cluster"] = s.status();
+    let mine: Vec<Value> = v["harnesses"].as_array().cloned().unwrap_or_default();
+    if let Some(l) = v["harnesses"].as_array_mut() {
+        for h in l.iter_mut() {
+            h["deployed"] = s.harness(h["id"].as_str().unwrap_or("")).map_or(Value::Null, |t| json!({ "same": same_harness(&t["spec"], &h["harness"]), "status": t["status"] }));
+        }
+        let only_there = s.harnesses.as_array().into_iter().flatten().filter(|t| !mine.iter().any(|h| h["id"] == t["id"]));
+        l.extend(only_there.map(|t| json!({ "id": t["id"], "path": "", "harness": t["spec"], "error": null, "cluster": true, "deployed": { "same": true, "status": t["status"] } })));
+    }
     if let Some(l) = v["factories"].as_array_mut() {
+        for f in l.iter_mut() {
+            f["deployed"] = s.deployed(f, &mine);
+        }
         l.extend(s.factories.iter().cloned());
     }
     if let Some(l) = v["runs"].as_array_mut() {
@@ -520,6 +561,7 @@ pub async fn route(app: &AppHandle, cmd: &str, a: &Value) -> Option<Result<Value
         "cluster_connect" => return Some(connect(app, a["context"].as_str().unwrap_or("").trim()).await),
         "cluster_substrate" => return Some(crate::substrate::ask(app, a).await),
         "cluster_deploy" => return Some(deploy(app, a).await),
+        "cluster_harness" => return Some(harness(app, a).await),
         "cluster_disconnect" => {
             {
                 let c = app.state::<Cluster>();
@@ -635,7 +677,9 @@ fn for_cluster(text: &str, model: Option<&str>) -> Result<(Value, Factory), Stri
     let def = factories::parse(text)?;
     let mut v: Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
     let m = v.as_object_mut().ok_or("The factory's file can't be read.")?;
-    m.remove("folder");
+    m.shift_remove("folder");
+    // Everything there does.
+    m.shift_remove("runs_on");
     if def.model.trim().is_empty() && def.nodes.iter().any(|n| !n.is_wait() && n.model.trim().is_empty()) {
         if let Some(model) = model.filter(|m| m.contains('/')) {
             m.insert("model".into(), json!(model));
@@ -646,15 +690,35 @@ fn for_cluster(text: &str, model: Option<&str>) -> Result<(Value, Factory), Stri
     Ok((v, def))
 }
 
-/// Two definitions the same, but for the folder (the operator sets its own).
-fn same_def(a: &Value, b: &Value) -> bool {
-    let plain = |v: &Value| {
-        serde_json::from_value::<Factory>(v.clone()).ok().map(|mut f| {
-            f.folder.clear();
-            json!(f)
-        })
-    };
-    plain(a).is_some_and(|a| Some(a) == plain(b))
+/// Two definitions the same, but for what the cluster has its own of: the
+/// folder, and the project and default model when only one says them.
+fn same_def(there: &Value, here: &Value) -> bool {
+    let read = |v: &Value| serde_json::from_value::<Factory>(v.clone()).ok();
+    let (Some(mut a), Some(mut b)) = (read(there), read(here)) else { return false };
+    for f in [&mut a, &mut b] {
+        f.folder.clear();
+        f.runs_on = RunsOn::Substrate;
+    }
+    if b.project.is_none() {
+        a.project = None;
+    }
+    if b.model.trim().is_empty() {
+        (a.model, b.model) = Default::default();
+    }
+    a == b
+}
+
+fn same_harness(a: &Value, b: &Value) -> bool {
+    let read = |v: &Value| serde_json::from_value::<Named>(v.clone()).ok();
+    read(a).is_some_and(|a| Some(a) == read(b))
+}
+
+/// The harnesses with a file of their own that its nodes use.
+fn names(def: &Factory) -> Vec<String> {
+    let mut out: Vec<String> = def.nodes.iter().filter(|n| n.works()).filter_map(|n| def.harness_for(n).uses).filter(|n| n != BASIC).collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The model providers its nodes use.
@@ -692,7 +756,7 @@ async fn missing_secret(context: &str, secret: &str) -> Option<String> {
 /// The secrets its nodes' harnesses name.
 fn secrets(def: &Factory) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    for s in def.nodes.iter().filter(|n| !n.is_wait()).flat_map(|n| def.harness_for(n).secrets.unwrap_or_default()) {
+    for s in def.nodes.iter().filter(|n| n.works()).flat_map(|n| def.harness_for(n).secrets.unwrap_or_default()) {
         if !out.contains(&s) {
             out.push(s);
         }
@@ -759,15 +823,25 @@ async fn deploy(app: &AppHandle, a: &Value) -> Result<Value, String> {
     let found = factories::load_all(&dir).into_iter().find(|f| f.id == id).ok_or_else(|| format!("There's no factory “{id}”."))?;
     let text = std::fs::read_to_string(&found.path).map_err(|e| e.to_string())?;
     let (value, def) = for_cluster(&text, a["model"].as_str())?;
+    if found.factory.as_ref().is_some_and(|f| f.runs_on == RunsOn::Local) {
+        return Err(format!("“{}” runs on this computer. Make a Substrate copy of it, and deploy that.", def.name));
+    }
     let name = resource_name(id)?;
     let config = operator_config(&context).await;
+    if config.as_ref().is_some_and(|c| c["basic_image"].is_null()) {
+        return Err(OLD_OPERATOR.into());
+    }
     if let Some(s) = config.as_ref().and_then(|c| unknown_secret(c, &def)) {
         return Err(format!("Its harness names the secret “{s}”, which this cluster isn't set up for (ConfigMap paw-config in paw-system, secrets)."));
     }
     let there = kubectl(&[&at(&context), "-n", NAMESPACE, "get", "factories.paw.dev", &name, "--ignore-not-found", "-o", "json"], None, CALL).await?;
     let mut there: Value = if there.trim().is_empty() { Value::Null } else { serde_json::from_str(&there).map_err(|e| e.to_string())? };
     // Its generation counts what the resource says, not its status (which changes with every run).
-    let version = if there.is_object() { json!(format!("{}/{}", there["metadata"]["uid"].as_str().unwrap_or(""), there["metadata"]["generation"])) } else { Value::Null };
+    let mut harnesses = vec![];
+    for n in names(&def) {
+        harnesses.push(HarnessThere::look(&context, &n).await?);
+    }
+    let version = json!([version_of(&there), harnesses.iter().map(|h| version_of(&h.there)).collect::<Vec<_>>()]);
     if a["check"] == true {
         let was = match &there["spec"]["factory"] {
             Value::String(t) => serde_yaml::from_str(t).unwrap_or(Value::Null),
@@ -779,18 +853,22 @@ async fn deploy(app: &AppHandle, a: &Value) -> Result<Value, String> {
             "version": version,
             "exists": there.is_object(),
             "same": same_def(&was, &value),
-            "project": there.pointer("/spec/project/git"),
+            "project": def.project.as_ref().map(|p| json!(p.git)).or_else(|| there.pointer("/spec/project/git").cloned()),
             "starts": def.trigger.is_some() || factories::repeat_of(&def).is_some(),
             "own": def.nodes.iter().any(|n| n.skills.as_ref().is_some_and(|s| !s.is_empty()) || n.mcp.as_ref().is_some_and(|m| !m.is_empty())),
             "sandbox": def.sandbox.is_some() || def.nodes.iter().any(|n| n.sandbox.is_some()),
             "models": match &config { Some(c) => missing_models(&context, c, &def).await, None => vec![] },
             "secrets": secrets(&def),
+            "harnesses": harnesses.iter().map(|h| json!({ "name": h.name, "state": h.state(), "used_by": c.s.lock().unwrap().users(&h.name, &name) })).collect::<Vec<_>>(),
             "missing_secrets": match &config { Some(c) => missing_secrets(&context, c, &def).await, None => vec![] },
         }));
     }
     // You agreed to replace what was there then (or to a new one).
     if a["version"] != version {
         return Err("It has changed in the cluster meanwhile. Deploy it again to see what's there now.".into());
+    }
+    for h in &harnesses {
+        h.put(&context).await?;
     }
     let verb = if there.is_object() { "replace" } else { "create" };
     if there.is_object() {
@@ -805,28 +883,130 @@ async fn deploy(app: &AppHandle, a: &Value) -> Result<Value, String> {
         let _ = set_layout(&full, l);
     }
     // Until the operator has it, so it's in the list when we say it's done.
-    let since = Instant::now();
-    let mut picked = false;
-    while !picked && since.elapsed() < PICKED_UP {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let Ok(list) = ask(&context, "factory_list", &json!({})).await else { continue };
-        picked = list["factories"].as_array().into_iter().flatten().any(|f| f["id"] == name.as_str() && same_def(&f["factory"], &value));
-        if picked {
-            let mut s = c.s.lock().unwrap();
-            if s.turn == turn {
-                s.take_list(&list);
-            }
-        }
-    }
-    if picked {
-        publish(app, "factory:cluster", json!({}));
-    } else {
+    let picked = picked_up(app, &context, turn, |list| list["factories"].as_array().into_iter().flatten().any(|f| f["id"] == name.as_str() && f["problem"].is_null() && same_def(&f["factory"], &value))).await;
+    if !picked {
         let status = kubectl(&[&at(&context), "-n", NAMESPACE, "get", "factories.paw.dev", &name, "-o", "jsonpath={.status.message}"], None, CALL).await.unwrap_or_default();
         if !status.trim().is_empty() {
             return Err(format!("The cluster can't use it: {}", status.trim()));
         }
     }
     Ok(json!({ "id": full, "context": context, "picked": picked }))
+}
+
+/// Wait until the operator has what was just deployed, and show its list then.
+async fn picked_up(app: &AppHandle, context: &str, turn: u64, there: impl Fn(&Value) -> bool) -> bool {
+    let since = Instant::now();
+    while since.elapsed() < PICKED_UP {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let Ok(list) = ask(context, "factory_list", &json!({})).await else { continue };
+        if there(&list) {
+            let c = app.state::<Cluster>();
+            {
+                let mut s = c.s.lock().unwrap();
+                if s.turn == turn {
+                    s.take_list(&list);
+                }
+            }
+            publish(app, "factory:cluster", json!({}));
+            return true;
+        }
+    }
+    false
+}
+
+const OLD_OPERATOR: &str = "Paw's operator in this cluster is older than this Paw. Update it with cluster/deploy.sh.";
+
+/// Changes with what a resource says, not with its status.
+fn version_of(r: &Value) -> Value {
+    if r.is_object() { json!(format!("{}/{}", r["metadata"]["uid"].as_str().unwrap_or(""), r["metadata"]["generation"])) } else { Value::Null }
+}
+
+/// A harness on its way: its file here and its resource there.
+struct HarnessThere {
+    name: String,
+    /// None: it has no file here, only the cluster has it.
+    here: Option<Value>,
+    there: Value,
+}
+
+impl HarnessThere {
+    async fn look(context: &str, name: &str) -> Result<Self, String> {
+        let dir = factories::harness::dir().ok_or("Paw can't find its folder (~/.paw).")?;
+        let here = match factories::harness::load_all(&dir).into_iter().find(|h| h.id == name) {
+            Some(h) => Some(json!(h.harness.ok_or(format!("The harness “{name}” has a mistake: {}", h.error.unwrap_or_default()))?)),
+            None => None,
+        };
+        let there = kubectl(&[&at(context), "-n", NAMESPACE, "get", "harnesses.paw.dev", name, "--ignore-not-found", "-o", "json"], None, CALL).await.map_err(|e| if e.contains("resource type") { OLD_OPERATOR.to_string() } else { e })?;
+        let there: Value = if there.trim().is_empty() { Value::Null } else { serde_json::from_str(&there).map_err(|e| e.to_string())? };
+        if here.is_none() && there.is_null() {
+            return Err(format!("There's no harness “{name}”, neither here nor in the cluster."));
+        }
+        Ok(HarnessThere { name: name.into(), here, there })
+    }
+
+    /// `new`, `changed`, `same`, or `there`: only the cluster has it.
+    fn state(&self) -> &'static str {
+        match &self.here {
+            None => "there",
+            Some(_) if self.there.is_null() => "new",
+            Some(h) if same_harness(&self.there["spec"], h) => "same",
+            Some(_) => "changed",
+        }
+    }
+
+    async fn put(&self, context: &str) -> Result<(), String> {
+        let Some(here) = self.here.as_ref().filter(|_| ["new", "changed"].contains(&self.state())) else { return Ok(()) };
+        let (verb, mut r) = if self.there.is_object() { ("replace", self.there.clone()) } else { ("create", json!({ "apiVersion": "paw.dev/v1alpha1", "kind": "Harness", "metadata": { "name": self.name, "namespace": NAMESPACE } })) };
+        r["spec"] = here.clone();
+        kubectl(&[&at(context), "-n", NAMESPACE, verb, "-f", "-"], Some(r.to_string()), CALL).await.map(|_| ())
+    }
+}
+
+impl State {
+    /// The other factories there that use a harness, by name.
+    fn users(&self, harness: &str, but: &str) -> Vec<String> {
+        let but = format!("{PREFIX}{but}");
+        self.factories
+            .iter()
+            .filter(|f| f["id"] != but.as_str())
+            .filter_map(|f| serde_json::from_value::<Factory>(f["factory"].clone()).ok())
+            .filter(|d| names(d).iter().any(|n| n == harness))
+            .map(|d| d.name)
+            .collect()
+    }
+}
+
+/// A harness on its own: `deploy` puts it into the cluster (with `check`, only
+/// says what that would do), `build` has its image looked up or built again.
+async fn harness(app: &AppHandle, a: &Value) -> Result<Value, String> {
+    let c = app.state::<Cluster>();
+    let (context, turn) = {
+        let s = c.s.lock().unwrap();
+        (s.context.clone(), s.turn)
+    };
+    if context.is_empty() {
+        return Err("Paw isn't connected to a cluster.".into());
+    }
+    let name = a["harness"].as_str().unwrap_or("");
+    if a["action"] == "build" {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        kubectl(&[&at(&context), "-n", NAMESPACE, "annotate", "--overwrite", "harnesses.paw.dev", name, &format!("paw.dev/build-again={now}")], None, CALL).await?;
+        // Its state in the next list is that of the new try, or its end.
+        picked_up(app, &context, turn, |_| true).await;
+        return Ok(Value::Null);
+    }
+    let h = HarnessThere::look(&context, name).await?;
+    if a["check"] == true {
+        return Ok(json!({ "state": h.state(), "context": context, "version": version_of(&h.there), "used_by": c.s.lock().unwrap().users(name, "") }));
+    }
+    if a["version"] != version_of(&h.there) {
+        return Err("It has changed in the cluster meanwhile. Deploy it again to see what's there now.".into());
+    }
+    h.put(&context).await?;
+    if let Some(here) = &h.here {
+        picked_up(app, &context, turn, |list| list["harnesses"].as_array().into_iter().flatten().any(|x| x["id"] == name && same_harness(&x["spec"], here))).await;
+    }
+    Ok(Value::Null)
 }
 
 #[cfg(test)]
@@ -907,13 +1087,37 @@ mod tests {
         assert_eq!(unknown_secret(&json!({ "secrets": { "github": {} } }), &def).as_deref(), Some("jira"));
         assert_eq!(unknown_secret(&json!({ "secrets": { "github": {}, "jira": {} } }), &def), None);
         assert_eq!(unknown_secret(&json!({}), &def).as_deref(), Some("github"), "an operator from before harnesses");
-        assert!(for_cluster("name: W\nnodes:\n- id: w\n  wait: test -f x\n", None).unwrap_err().contains("waits for a command"));
+        // One that waits for a command does that in a sandbox, with the factory's harness.
+        let (v, def) = for_cluster("name: W\nruns_on: substrate\nharness: { use: gh-tools, secrets: [github] }\nnodes:\n- id: w\n  wait: gh pr checks\n- { id: t, wait: { approval: ok }, needs: [w] }\n", None).unwrap();
+        assert_eq!((v.get("runs_on"), names(&def), secrets(&def)), (None, vec!["gh-tools".to_string()], vec!["github".to_string()]));
         assert!(for_cluster(&format!("{text}trigger: {{ file: ~/in }}\n"), None).unwrap_err().contains("watches"));
         // Every reason at once.
         assert_eq!(for_cluster("name: W\ntrigger: { file: ~/in }\nnodes:\n- id: a\n  wait: test -f x\n- id: b\n  wait: { file: ~/x }\n- id: c\n  wait: test -f y\n", None).unwrap_err(),
-            "“a” and “c” wait for a command. “b” waits for a file. On a cluster a node can wait for your approval, a time or a webhook. Its trigger watches a file. On a cluster a factory starts on a schedule, a webhook or a topic.");
+            "“b” waits for a file. On a cluster a node can wait for a command, your approval, a time or a webhook. Its trigger watches a file. On a cluster a factory starts on a schedule, a webhook or a topic.");
         assert_eq!(resource_name("My_Factory-").unwrap(), "my-factory");
         assert!(resource_name("__").is_err());
+    }
+
+    #[test]
+    fn a_factory_of_here_knows_where_it_is_there() {
+        let def = json!({ "name": "Ship", "runs_on": "substrate", "harness": "gh-tools", "nodes": [{ "id": "a", "prompt": "x" }] });
+        let mine = [json!({ "id": "gh-tools", "harness": { "packages": ["github-cli"] } })];
+        let mut s = State::default();
+        let here = json!({ "id": "My_Ship", "factory": def });
+        assert_eq!(s.deployed(&here, &mine), Value::Null);
+        // The operator's has a folder, the project of its resource and the model of the one who deployed it.
+        let mut there = def.clone();
+        there["folder"] = json!("/work/my-ship");
+        there["project"] = json!({ "git": "https://github.com/a/b.git" });
+        there["model"] = json!("ollama/x");
+        s.take_list(&json!({ "factories": [{ "id": "my-ship", "factory": there }], "harnesses": [{ "id": "gh-tools", "spec": { "packages": ["github-cli"] }, "status": {} }] }));
+        assert_eq!(s.deployed(&here, &mine), json!({ "id": "cluster:my-ship", "same": true, "problem": null }));
+        assert_eq!((s.users("gh-tools", "other"), s.users("gh-tools", "my-ship")), (vec!["Ship".to_string()], vec![]));
+        // A change of its harness is one of its own.
+        assert_eq!(s.deployed(&here, &[json!({ "id": "gh-tools", "harness": { "packages": ["github-cli", "jq"] } })])["same"], false);
+        let mut local = here.clone();
+        local["factory"]["runs_on"] = json!("local");
+        assert_eq!(s.deployed(&local, &mine), Value::Null);
     }
 
     #[test]

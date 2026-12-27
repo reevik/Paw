@@ -206,6 +206,14 @@ pub const ASK_TOOL: &str = "ask_user";
 /// Does each node have a copy of the project of its own? Not here: they share the
 /// folder, so those that change files take turns (on a cluster, `cluster/`, they do).
 pub const OWN_FOLDERS: bool = false;
+
+/// Check once what a wait node waits for: (it's true, what the command said).
+/// Here in the run's folder, as you would; `every` matters only on a cluster,
+/// and so does an error (there's no sandbox to check in).
+pub async fn check_wait(_app: &tauri::AppHandle, _run: &str, _node: &str, command: &str, folder: &Path, env: &[(String, String)], _every: std::time::Duration) -> Result<(bool, String), String> {
+    let (command, folder, env) = (command.to_string(), folder.to_path_buf(), env.to_vec());
+    tauri::async_runtime::spawn_blocking(move || crate::factories::runner::check_with(&command, &folder, &env)).await.map_err(|e| e.to_string())
+}
 /// Paw Agent's factory tools (tabs, not factory nodes): start a run, see how
 /// runs are doing, pass the user's answer or decision on to a node.
 pub const RUN_FACTORY: &str = "run_factory";

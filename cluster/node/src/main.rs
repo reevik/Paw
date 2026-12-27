@@ -6,9 +6,11 @@
 //! takes everything out; the sandbox itself opens no connection but the ones
 //! its egress policy allows (the model, and what the factory lists).
 //!
-//! What the factory's harness wants is done by `POST /packages` (once, in a
-//! sandbox whose snapshot the nodes then start from) and `POST /setup` (in the
-//! project, before the agent); `GET /job` tells when they're done.
+//! The sandbox's image is the harness, any image with bash, git and tar: this
+//! program is put beside it. What the harness runs before the agent is `POST
+//! /setup` (in the project); `GET /job` tells when it's done. A wait node has
+//! no agent, but `POST /check`: its command, once. `GET /bundle` is for the
+//! operator's own sandboxes, which fetch and push projects with a sign-in.
 //!
 //! In order: `PUT /project` (the work of the nodes before, as a git bundle),
 //! `PUT /files` (the run's shared folder, a tar), `POST /start`, then
@@ -82,7 +84,7 @@ struct Node {
     session: Mutex<Option<(u32, PathBuf)>>,
     /// Files with conflicts from the last `PUT /project`, for the agent to settle.
     conflicts: Mutex<Vec<String>>,
-    /// Packages or setup at work: `None` until it's over, then what went wrong.
+    /// The setup at work: `None` until it's over, then what went wrong.
     job: tokio::sync::watch::Sender<Option<Option<String>>>,
 }
 
@@ -111,6 +113,13 @@ fn main() {
 }
 
 async fn serve() -> Result<(), String> {
+    // The sandbox is the whole machine here, so Paw's own (bubblewrap) is off.
+    if let Some(home) = paths::home() {
+        let settings = home.join("settings.json");
+        if !settings.exists() {
+            std::fs::create_dir_all(&home).and_then(|_| std::fs::write(&settings, r#"{"sandbox":{"enabled":false}}"#)).map_err(|e| format!("{}: {e}", settings.display()))?;
+        }
+    }
     let app = tauri::AppHandle::default();
     app.manage(agents::AgentManager::default());
     app.manage(registry::Registry::default());
@@ -124,8 +133,9 @@ async fn serve() -> Result<(), String> {
         .route("/healthz", get(|| async { "ok" }))
         .route("/project", put(put_project))
         .route("/files", put(put_files).get(get_files))
-        .route("/packages", post(packages))
+        .route("/bundle", get(bundle))
         .route("/setup", post(setup))
+        .route("/check", post(check))
         .route("/job", get(job_end))
         .route("/start", post(start))
         .route("/events", get(events_after))
@@ -169,7 +179,7 @@ async fn run(dir: &Path, program: &str, args: &[&str], input: Option<&[u8]>) -> 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("{program}: {e}"))?;
+        .map_err(|e| missing(program, e))?;
     if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
         let bytes = bytes.to_vec();
         tokio::spawn(async move {
@@ -184,6 +194,13 @@ async fn run(dir: &Path, program: &str, args: &[&str], input: Option<&[u8]>) -> 
     Err(format!("{program} {}: {}", args.first().unwrap_or(&""), said.trim()))
 }
 
+fn missing(program: &str, e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        return format!("The harness's image has no {program}. An image for a harness needs bash, git and tar.");
+    }
+    format!("{program}: {e}")
+}
+
 async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     run(dir, "git", args, None).await.map(|o| String::from_utf8_lossy(&o).trim().to_string())
 }
@@ -194,6 +211,14 @@ struct ProjectQuery {
     dir: PathBuf,
     /// The refs in the bundle to put together, the first one checked out.
     inputs: String,
+    /// The branch it's checked out as.
+    #[serde(default)]
+    branch: String,
+    /// Where the project is from, and its own branch there (`refs/heads/base` in the bundle).
+    #[serde(default)]
+    origin: String,
+    #[serde(default)]
+    base: String,
 }
 
 /// The project as the nodes before left it: the first one's commit, with the
@@ -219,7 +244,18 @@ async fn put_project(State(node): State<Shared>, Query(q): Query<ProjectQuery>, 
     let mut rest = inputs.iter();
     if fresh {
         let first = rest.next().ok_or("The project came without a commit.".to_string())?;
-        git(dir, &["checkout", "--quiet", "-B", "work", first]).await?;
+        let branch = if q.branch.is_empty() { "work" } else { q.branch.as_str() };
+        git(dir, &["checkout", "--quiet", "--no-track", "-B", branch, first]).await?;
+        if !q.origin.is_empty() {
+            git(dir, &["remote", "add", "origin", &q.origin]).await?;
+        }
+        if !q.base.is_empty() {
+            // As after a clone: `git diff origin/main...` works, and so does `gh`.
+            git(dir, &["update-ref", &format!("refs/remotes/origin/{}", q.base), "refs/paw/heads/base"]).await?;
+            if q.base != branch {
+                git(dir, &["update-ref", &format!("refs/heads/{}", q.base), "refs/paw/heads/base"]).await?;
+            }
+        }
     }
     let mut conflicts: Vec<String> = vec![];
     for r in rest {
@@ -256,8 +292,21 @@ struct Finish {
     message: String,
 }
 
+/// The branch that's checked out (none: a commit is, or its name can't be told).
+async fn branch_of(dir: &Path) -> String {
+    git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await.ok().filter(|b| b.bytes().all(|c| c.is_ascii_graphic())).unwrap_or_default()
+}
+
+/// A repository's checked-out branch as a bundle (`refs/heads/base`), its name in `x-paw-branch`.
+async fn bundle(Query(q): Query<Dir>) -> Reply<Response> {
+    let branch = branch_of(&q.dir).await;
+    git(&q.dir, &["update-ref", "refs/heads/base", "HEAD"]).await?;
+    let bytes = run(&q.dir, "git", &["bundle", "create", "--quiet", "-", "refs/heads/base"], None).await?;
+    Ok(([("x-paw-branch", branch)], bytes).into_response())
+}
+
 /// What the node made: a bundle of its commits (nothing: it changed nothing),
-/// and the commit's id in `x-paw-commit`.
+/// the commit's id in `x-paw-commit` and the branch it's on in `x-paw-branch`.
 async fn finish(State(node): State<Shared>, Json(f): Json<Finish>) -> Reply<Response> {
     let dir = f.dir.as_path();
     let left: Vec<String> = node.conflicts.lock().unwrap().iter().filter(|p| has_markers(&dir.join(p))).cloned().collect();
@@ -278,7 +327,7 @@ async fn finish(State(node): State<Shared>, Json(f): Json<Finish>) -> Reply<Resp
         let _ = std::fs::remove_file(&out);
         b
     };
-    Ok(([("x-paw-commit", head)], bytes).into_response())
+    Ok(([("x-paw-commit", head), ("x-paw-branch", branch_of(dir).await)], bytes).into_response())
 }
 
 fn has_markers(p: &Path) -> bool {
@@ -297,7 +346,7 @@ fn job(node: &Shared, mut command: tokio::process::Command) -> Reply<StatusCode>
     let path = std::env::temp_dir().join("paw-job.log");
     let log = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let also = log.try_clone().map_err(|e| e.to_string())?;
-    let mut child = command.stdin(Stdio::null()).stdout(log).stderr(also).spawn().map_err(|e| e.to_string())?;
+    let mut child = command.stdin(Stdio::null()).stdout(log).stderr(also).spawn().map_err(|e| missing("bash", e))?;
     node.job.send_replace(None);
     let node = node.clone();
     tokio::spawn(async move {
@@ -324,17 +373,6 @@ fn tail(s: &str, max: usize) -> &str {
 }
 
 #[derive(Deserialize)]
-struct Packages {
-    packages: Vec<String>,
-}
-
-async fn packages(State(node): State<Shared>, Json(p): Json<Packages>) -> Reply<StatusCode> {
-    let mut c = tokio::process::Command::new("apk");
-    c.args(["add", "--no-cache", "--no-progress", "--"]).args(p.packages);
-    job(&node, c)
-}
-
-#[derive(Deserialize)]
 struct Setup {
     dir: PathBuf,
     /// Variables for it, the agent and what the agent runs.
@@ -352,6 +390,19 @@ async fn setup(State(node): State<Shared>, Json(s): Json<Setup>) -> Reply<Status
     let mut c = tokio::process::Command::new("bash");
     c.args(["-eo", "pipefail", "-c", &s.run]).current_dir(&s.dir);
     job(&node, c)
+}
+
+#[derive(Deserialize)]
+struct Check {
+    dir: PathBuf,
+    env: Vec<(String, String)>,
+    command: String,
+}
+
+/// A wait node's command, once: is it true, and what it said.
+async fn check(Json(c): Json<Check>) -> Reply<Json<Value>> {
+    let (ok, output) = tokio::task::spawn_blocking(move || factories::runner::check_with(&c.command, &c.dir, &c.env)).await.map_err(|e| e.to_string())?;
+    Ok(Json(json!({ "ok": ok, "output": output })))
 }
 
 #[derive(Deserialize)]

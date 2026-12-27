@@ -31,6 +31,8 @@ const KEPT: Duration = Duration::from_secs(3600);
 const NEW_STARTS: u32 = 2;
 const SHORT: Duration = Duration::from_secs(60);
 const LONG: Duration = Duration::from_secs(280);
+/// A wait that checks less often than this sleeps in between.
+const NAP: Duration = Duration::from_secs(20);
 /// How long a node's setup may take (its own timeout counts too).
 const SETUP: Duration = Duration::from_secs(1800);
 
@@ -89,6 +91,10 @@ pub struct Sandbox {
     /// Held while it's put to sleep, deleted or spoken to.
     turn: tokio::sync::Mutex<()>,
     ended: Mutex<Option<Instant>>,
+    /// A wait node's: its command runs in it now and then, no agent.
+    waits: bool,
+    /// Which of the node's waits has its inputs in it (when that began).
+    fed: AtomicU64,
 }
 
 impl Sandbox {
@@ -145,7 +151,7 @@ fn whose(dir: &Path) -> Option<(String, String, String, PathBuf)> {
 }
 
 /// A name for a sandbox, never used twice: `<node>-<run>-<random>`.
-fn actor_name(run: &str, node: &str) -> String {
+pub fn actor_name(run: &str, node: &str) -> String {
     use ring::rand::SecureRandom;
     let mut b = [0u8; 4];
     let _ = ring::rand::SystemRandom::new().fill(&mut b);
@@ -155,20 +161,44 @@ fn actor_name(run: &str, node: &str) -> String {
 
 /// A node's sandbox as its factory and the cluster want it, and what's run in
 /// it before the agent starts.
-fn make_of(factory: &str, def: &factories::Factory, node: &factories::Node, provider: String, offline: bool) -> (Make, String) {
+fn make_of(factory: &str, def: &factories::Factory, node: &factories::Node, provider: Option<String>, offline: bool) -> Result<(Make, String), String> {
     let spec = config::spec(factory);
     let (image, cpu, memory) = spec.sandbox_of(&node.id, config::get());
-    let h = def.harness_for(node);
+    let h = def.harness_for(node).filled(crate::kube::harness)?;
     // `network: false` in the factory: only its model.
-    let (hosts, secrets) = if offline { (vec![], vec![]) } else { ([spec.egress, h.egress.unwrap_or_default()].concat(), h.secrets.unwrap_or_default()) };
-    (Make { image, cpu, memory, provider, hosts, packages: h.packages.unwrap_or_default(), secrets }, h.setup.unwrap_or_default())
+    let (hosts, secrets) = if offline { (vec![], vec![]) } else { ([spec.egress, h.egress.clone().unwrap_or_default()].concat(), h.secrets.clone().unwrap_or_default()) };
+    let setup = h.setup.clone().unwrap_or_default();
+    Ok((Make { image, harness: h, cpu, memory, provider, hosts, secrets }, setup))
 }
 
-/// The snapshots with packages that the factories' nodes start from.
-fn wanted_packages() -> Vec<String> {
-    let all = factories::runner::factories_dir().map(|d| factories::load_all(&d)).unwrap_or_default();
-    let defs = all.iter().filter_map(|f| Some((&f.id, f.factory.as_ref()?)));
-    defs.flat_map(|(id, def)| def.nodes.iter().filter_map(|n| substrate::tag_name(&make_of(id, def, n, String::new(), true).0)).collect::<Vec<_>>()).collect()
+/// The sandbox a node has in this run, or a new one (made when it's first used).
+fn sandbox_of(paw: &PawAgents, factory: String, run: String, node: String, run_dir: PathBuf, provider: Option<String>, offline: bool) -> Result<Arc<Sandbox>, String> {
+    let key = (run.clone(), node.clone());
+    if let Some(s) = paw.sandboxes.lock().unwrap().get(&key).filter(|s| *s.state.lock().unwrap() != "gone") {
+        return Ok(s.clone());
+    }
+    let r = factories::runner::global().and_then(|r| r.get(&run)).ok_or("The run is gone.")?;
+    let me = r.def.nodes.iter().find(|n| n.id == node).ok_or("The node is gone.")?;
+    let (make, setup) = make_of(&factory, &r.def, me, provider, offline)?;
+    let s = Arc::new(Sandbox {
+        actor: Mutex::default(),
+        make,
+        setup,
+        ready: AtomicBool::new(false),
+        factory,
+        run,
+        node,
+        run_dir,
+        state: Mutex::new("new"),
+        slept: AtomicU64::new(0),
+        round: AtomicU64::new(0),
+        turn: Default::default(),
+        ended: Mutex::default(),
+        waits: me.is_wait(),
+        fed: AtomicU64::new(0),
+    });
+    paw.sandboxes.lock().unwrap().insert(key, s.clone());
+    Ok(s)
 }
 
 /// Give a node its sandbox: a new one, or the one it had in an earlier round
@@ -186,34 +216,8 @@ pub async fn paw_agent_start(
     if opts.base_url.is_empty() {
         opts.base_url = config::get().models.get(&provider).map(|m| m.url.clone()).unwrap_or_default();
     }
-    let key = (run.clone(), node.clone());
-    let had = paw.sandboxes.lock().unwrap().get(&key).filter(|s| *s.state.lock().unwrap() != "gone").cloned();
-    let sandbox = match had {
-        Some(s) => s,
-        None => {
-            let r = factories::runner::global().and_then(|r| r.get(&run)).ok_or("The run is gone.")?;
-            let me = r.def.nodes.iter().find(|n| n.id == node).ok_or("The node is gone.")?;
-            let offline = opts.sandbox.as_ref().is_some_and(|p| p.network == "off");
-            let (make, setup) = make_of(&factory, &r.def, me, provider, offline);
-            let s = Arc::new(Sandbox {
-                actor: Mutex::default(),
-                make,
-                setup,
-                ready: AtomicBool::new(false),
-                factory,
-                run,
-                node,
-                run_dir,
-                state: Mutex::new("new"),
-                slept: AtomicU64::new(0),
-                round: AtomicU64::new(0),
-                turn: Default::default(),
-                ended: Mutex::default(),
-            });
-            paw.sandboxes.lock().unwrap().insert(key, s.clone());
-            s
-        }
-    };
+    let offline = opts.sandbox.as_ref().is_some_and(|p| p.network == "off");
+    let sandbox = sandbox_of(&paw, factory, run, node, run_dir, Some(provider), offline)?;
     // The sandbox is the whole actor: Paw's own, for the commands in it, is off.
     opts.sandbox = None;
     let round = sandbox.round.fetch_add(1, Ordering::SeqCst) + 1;
@@ -334,6 +338,10 @@ impl PawAgents {
         let all: Vec<_> = self.sandboxes.lock().unwrap().iter().map(|(k, s)| (k.clone(), s.clone())).collect();
         for (key, s) in all {
             let run = runner.as_ref().and_then(|r| r.get(&s.run));
+            // A wait that was stopped or took too long: nobody closes it.
+            if s.waits && !run.as_ref().and_then(|r| r.nodes.iter().find(|n| n.id == s.node)).is_some_and(|n| n.state == "running") {
+                s.ended.lock().unwrap().get_or_insert_with(Instant::now);
+            }
             let over = s.ended.lock().unwrap().is_some_and(|t| match run.as_ref().map(|r| r.state.as_str()) {
                 Some("running") => false,
                 Some("failed") => t.elapsed() > KEPT,
@@ -346,14 +354,11 @@ impl PawAgents {
                 }
             }
         }
-        // Packages nobody starts from: not while a run may go on in its older version.
-        if self.sandboxes.lock().unwrap().values().all(|s| *s.state.lock().unwrap() == "gone") {
-            substrate::sweep_packages(&wanted_packages()).await;
-        }
         // Ones from before the operator started: no run knows them any more.
-        let known: Vec<String> = self.sandboxes.lock().unwrap().values().map(|s| s.actor()).collect();
+        let mut known: Vec<String> = self.sandboxes.lock().unwrap().values().map(|s| s.actor()).collect();
+        known.extend(crate::git_box::live());
         for (name, _) in substrate::list().await.unwrap_or_default() {
-            if name.starts_with("n-") && !known.contains(&name) && self.unknown_twice(&name) {
+            if (name.starts_with("n-") || name.starts_with("g-")) && !known.contains(&name) && self.unknown_twice(&name) {
                 println!("{name}: a sandbox no run uses, deleted");
                 let _ = substrate::delete(&name).await;
             }
@@ -382,7 +387,9 @@ async fn sleep(s: &Sandbox) -> bool {
         Ok(()) => {
             *s.state.lock().unwrap() = "asleep";
             s.slept.fetch_add(1, Ordering::SeqCst);
-            log(s, "asleep");
+            if !s.waits {
+                log(s, "asleep");
+            }
             true
         }
         Err(e) => {
@@ -422,7 +429,7 @@ async fn call(s: &Sandbox, method: Method, path: &str, query: &[(&str, &str)], b
             Ok(r) => {
                 let mut st = s.state.lock().unwrap();
                 if *st != "working" {
-                    if *st == "asleep" {
+                    if *st == "asleep" && !s.waits {
                         log(s, "awake");
                     }
                     *st = "working";
@@ -448,30 +455,86 @@ fn bytes(v: Value) -> Option<Vec<u8>> {
     Some(v.to_string().into_bytes())
 }
 
+/// The project into a sandbox, as the nodes before left it: the files in conflict.
+async fn bring_project(s: &Sandbox, def: &factories::Factory, cwd: &str) -> Result<Vec<String>, String> {
+    let project = config::spec(&s.factory).project;
+    let (inputs, bundle, branch, base) = {
+        let lock = run_lock(&s.run);
+        let _one = lock.lock().await;
+        let sign_in = project.as_ref().and_then(|p| crate::git_box::sign_in(def, p));
+        let repo = project::prepare(&s.run_dir, project.as_ref(), sign_in.as_deref()).await?;
+        let inputs = project::inputs(&repo, &def.nodes, &s.node).await?;
+        let bundle = project::bundle_for(&repo, &inputs, &s.node).await?;
+        let branch = project::branch_for(&repo, &inputs);
+        (inputs, bundle, branch, project::base_branch(&repo))
+    };
+    log(s, &format!("starts from {} on {branch}", inputs.iter().map(|r| r.trim_start_matches("refs/nodes/").trim_start_matches("refs/heads/")).collect::<Vec<_>>().join(" + ")));
+    let inputs = inputs.join(",");
+    let mut query = vec![("dir", cwd), ("inputs", inputs.as_str()), ("branch", branch.as_str())];
+    if let Some(p) = &project {
+        query.extend([("origin", p.git.as_str()), ("base", base.as_str())]);
+    }
+    let got = call(s, Method::PUT, "/project", &query, Some(bundle), LONG).await?.json()?;
+    Ok(got["conflicts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
+}
+
+/// Check once what a wait node waits for, in a sandbox of its own: the project
+/// as the nodes before left it, the run's files and the node's harness. It
+/// sleeps until the next check, unless that's soon. An error: there's no
+/// sandbox to check in, so the node can't go on.
+pub async fn check_wait(app: &AppHandle, run: &str, node: &str, command: &str, folder: &Path, env: &[(String, String)], every: Duration) -> Result<(bool, String), String> {
+    let paw = app.state::<PawAgents>();
+    let r = factories::runner::global().and_then(|r| r.get(run)).ok_or("The run is gone.")?;
+    let since = r.nodes.iter().find(|n| n.id == node).and_then(|n| n.waiting_since).unwrap_or(1);
+    let run_dir = factories::runner::run_dir(&r.factory, run).ok_or("The run has no folder.")?;
+    let s = sandbox_of(&paw, r.factory.clone(), run.into(), node.into(), run_dir.clone(), None, false)?;
+    let _turn = s.turn.lock().await;
+    *s.ended.lock().unwrap() = None;
+    if s.actor().is_empty() || *s.state.lock().unwrap() == "crashed" {
+        if !s.actor().is_empty() {
+            let _ = substrate::delete(&s.actor()).await;
+        }
+        s.make(|_| ()).await?;
+        s.fed.store(0, Ordering::SeqCst);
+    }
+    let cwd = folder.to_string_lossy();
+    let files = run_dir.join("files");
+    let done: Result<(bool, String), String> = async {
+        if s.fed.load(Ordering::SeqCst) != since {
+            bring_project(&s, &r.def, &cwd).await?;
+            let vars = json!({ "dir": &*cwd, "env": config::sign_in_env(config::get(), &s.make.secrets), "run": "" });
+            call(&s, Method::POST, "/setup", &[], bytes(vars), SHORT).await?;
+            s.fed.store(since, Ordering::SeqCst);
+        }
+        call(&s, Method::PUT, "/files", &[("dir", &files.to_string_lossy())], Some(crate::tar_of(&files).await?), LONG).await?;
+        let v = call(&s, Method::POST, "/check", &[], bytes(json!({ "dir": &*cwd, "env": env, "command": command })), LONG).await?.json()?;
+        Ok((v["ok"] == true, v["output"].as_str().unwrap_or("").to_string()))
+    }
+    .await;
+    // One that failed before it got there may work the next time.
+    let out = done.unwrap_or_else(|e| (false, e));
+    let again = !out.0 || project::in_loop(&r.def.nodes, node);
+    if out.0 {
+        *s.ended.lock().unwrap() = Some(Instant::now());
+    }
+    if !again || ((out.0 || every >= NAP) && !sleep(&s).await && out.0) {
+        gone(&s).await;
+    }
+    Ok(out)
+}
+
 /// The node's turn: its inputs in, the agent to its end, its results out.
 async fn work(app: &AppHandle, a: &Agent, prompt: &str) -> Result<(), String> {
     let s = &*a.sandbox;
     let run = crate::factories::runner::global().and_then(|r| r.get(&s.run)).ok_or("The run is gone.")?;
-    let nodes = &run.def.nodes;
-    let me = nodes.iter().find(|n| n.id == s.node).ok_or("The node is gone.")?;
+    let me = run.def.nodes.iter().find(|n| n.id == s.node).ok_or("The node is gone.")?;
     let cwd = a.opts.cwd.as_str();
     let shared = a.opts.shared.clone().unwrap_or_else(|| s.run_dir.join("files"));
     let shared_text = shared.to_string_lossy().into_owned();
     let mut after;
     {
         let _turn = s.turn.lock().await;
-        // The project, as the nodes before left it.
-        let (inputs, bundle) = {
-            let lock = run_lock(&s.run);
-            let _one = lock.lock().await;
-            let repo = project::prepare(&s.run_dir, &config::spec(&s.factory)).await?;
-            let inputs = project::inputs(&repo, nodes, &s.node).await?;
-            let bundle = project::bundle(&repo, &inputs, &s.node).await?;
-            (inputs, bundle)
-        };
-        log(s, &format!("starts from {}", inputs.iter().map(|r| r.trim_start_matches("refs/nodes/").trim_start_matches("refs/heads/")).collect::<Vec<_>>().join(" + ")));
-        let got = call(s, Method::PUT, "/project", &[("dir", cwd), ("inputs", &inputs.join(","))], Some(bundle), LONG).await?.json()?;
-        let conflicts: Vec<&str> = got["conflicts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let conflicts = bring_project(s, &run.def, cwd).await?;
         if !conflicts.is_empty() {
             log(s, &format!("conflicts in {}", conflicts.join(", ")));
             if !me.edits {
@@ -579,7 +642,7 @@ async fn take(a: &Agent, s: &Sandbox, label: &str, cwd: &str, shared: &Path) -> 
     {
         let lock = run_lock(&s.run);
         let _one = lock.lock().await;
-        project::keep(&project::repo(&s.run_dir), &s.node, &commit, &r.body).await?;
+        project::keep(&project::repo(&s.run_dir), &s.node, &commit, r.branch.as_deref().unwrap_or(""), &r.body).await?;
     }
     log(s, &format!("done, {}", if r.body.is_empty() { "nothing changed".into() } else { format!("commit {}", &commit[..8]) }));
     let files = call(s, Method::GET, "/files", &[("dir", &shared.to_string_lossy())], None, LONG).await?;

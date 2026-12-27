@@ -3,6 +3,7 @@
 //! Substrate's router, which wakes a sleeping one for a request.
 
 use crate::config;
+use crate::factories::harness::Harness;
 use reqwest::{Certificate, Client, Identity, Method};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -18,6 +19,8 @@ const ROUTER: &str = "https://atenet-router.ate-system.svc";
 const IDENTITY: &str = "/var/run/ate";
 /// Where a sandbox finds the certificates to trust: the gateway's and the public ones.
 const TRUST_DIR: &str = "/run/ate/trust";
+/// Where a sandbox finds Paw's program, whatever its image is.
+const PAW_DIR: &str = "/opt/paw";
 
 /// Run `kubectl-ate` with `args`; `input` goes to its stdin.
 async fn ate(args: &[&str], input: Option<&Value>) -> Result<String, String> {
@@ -47,20 +50,20 @@ async fn ate(args: &[&str], input: Option<&Value>) -> Result<String, String> {
 /// What a sandbox is made with.
 #[derive(Debug, Clone, Default)]
 pub struct Make {
-    pub image: String,
+    /// The image, when the resource names one; else the harness's.
+    pub image: Option<String>,
+    pub harness: Harness,
     pub cpu: u32,
     pub memory: u32,
-    /// Whose model it uses.
-    pub provider: String,
+    /// Whose model it uses; None: it has no agent.
+    pub provider: Option<String>,
     /// Hosts it may reach besides.
     pub hosts: Vec<String>,
-    /// Alpine packages it starts with.
-    pub packages: Vec<String>,
     /// Sign-ins the gateway puts into its requests.
     pub secrets: Vec<String>,
 }
 
-fn short_hash(text: &str) -> String {
+pub fn short_hash(text: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
     digest.as_ref()[..6].iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -73,10 +76,15 @@ fn template_of(image: &str, cpu: u32, memory: u32) -> (String, Value) {
     let trust = format!("{TRUST_DIR}/bundle.pem");
     let mut env = vec![
         json!({ "name": "PAW_GATEWAY_KEYS", "value": keys.join(",") }),
+        json!({ "name": "PAW_CONFIG_DIR", "value": "/var/lib/paw" }),
+        json!({ "name": "PORT", "value": "80" }),
         json!({ "name": "SSL_CERT_FILE", "value": trust }),
         json!({ "name": "GIT_SSL_CAINFO", "value": trust }),
         json!({ "name": "REQUESTS_CA_BUNDLE", "value": trust }),
         json!({ "name": "NODE_EXTRA_CA_CERTS", "value": trust }),
+        json!({ "name": "CURL_CA_BUNDLE", "value": trust }),
+        json!({ "name": "CARGO_HTTP_CAINFO", "value": trust }),
+        json!({ "name": "PIP_CERT", "value": trust }),
     ];
     if keys.contains(&"anthropic") {
         env.push(json!({ "name": "ANTHROPIC_API_KEY", "value": "set-by-the-gateway" }));
@@ -87,13 +95,19 @@ fn template_of(image: &str, cpu: u32, memory: u32) -> (String, Value) {
         "containers": [{
             "name": "node",
             "image": image,
+            "command": [format!("{PAW_DIR}/paw-node")],
+            // The sandbox is its machine: root there is nobody outside it.
+            "securityContext": { "runAsUser": 0, "runAsGroup": 0 },
             "env": env,
             "wakeupProbe": { "httpGet": { "path": "/healthz", "port": 80 } },
-            "volumeMounts": [{ "name": "trust", "mountPath": TRUST_DIR }],
+            "volumeMounts": [{ "name": "trust", "mountPath": TRUST_DIR }, { "name": "paw", "mountPath": PAW_DIR }],
         }],
         "volumes": [{
             "name": "trust",
             "systemInfo": { "dataSources": [{ "trustBundle": { "names": ["egress-mitm.ate.dev", "system-roots.ate.dev"], "path": "bundle.pem" } }] },
+        }, {
+            "name": "paw",
+            "image": { "reference": c.paw_image },
         }],
         "resources": { "limits": { "cpuMillicores": cpu, "memoryBytes": memory as u64 * 1024 * 1024 } },
         // Its memory too: an agent sleeps in the middle of its turn and goes on from there.
@@ -121,30 +135,15 @@ async fn template(image: &str, cpu: u32, memory: u32) -> Result<String, String> 
 
 /// What a sandbox may reach: its model, with the key put in by the gateway,
 /// the hosts of its sign-ins, with those put in too, and the factory's own list.
-fn egress(provider: &str, hosts: &[String], secrets: &[String]) -> Result<Value, String> {
-    let m = config::get().models.get(provider).ok_or_else(|| format!("The model provider “{provider}” isn't set up on this cluster (ConfigMap paw-config, models)."))?;
-    let own = match provider {
-        "anthropic" => "https://api.anthropic.com",
-        "openrouter" => "https://openrouter.ai",
-        _ => "",
-    };
-    let url = if m.url.is_empty() { own } else { m.url.as_str() };
-    let u = reqwest::Url::parse(url).map_err(|_| format!("The model provider “{provider}” has no address (ConfigMap paw-config, models)."))?;
-    let host = u.host_str().unwrap_or_default().to_string();
-    let port = u.port_or_known_default().unwrap_or(443);
-    let mut rule = json!({ "hostnames": [host], "ports": { "numbers": [port] } });
-    if !m.secret.is_empty() {
-        let (header, prefix) = if provider == "anthropic" { ("x-api-key", "") } else { ("Authorization", "Bearer ") };
-        let mut put = json!({ "header": header, "credentialUri": format!("ate-secret://k8s.io/default/{}", m.secret) });
-        if !prefix.is_empty() {
-            put["prefix"] = json!(prefix);
-        }
-        rule["effects"] = json!({ "replaceHeaders": [put] });
-    }
-    let mut rules = vec![if u.scheme() == "http" { json!({ "http": rule }) } else { json!({ "https": rule }) }];
+fn egress(provider: Option<&str>, hosts: &[String], secrets: &[String]) -> Result<Value, String> {
     // For one host one rule decides, and an exact name goes before a wildcard:
     // a sign-in's host is only in the rule that signs in.
-    let mut taken = vec![host];
+    let (mut rules, mut taken) = (vec![], vec![]);
+    if let Some(p) = provider {
+        let (rule, host) = model_rule(p)?;
+        rules.push(rule);
+        taken.push(host);
+    }
     for name in secrets {
         let s = config::get().secrets.get(name).ok_or_else(|| format!("The secret “{name}” isn't set up on this cluster (ConfigMap paw-config, secrets)."))?;
         for r in &s.requests {
@@ -165,23 +164,44 @@ fn egress(provider: &str, hosts: &[String], secrets: &[String]) -> Result<Value,
     Ok(json!({ "rules": rules }))
 }
 
-/// Make a sandbox (it starts with the first request). `note` hears what takes long.
-pub async fn create(actor: &str, m: &Make, note: impl Fn(&str)) -> Result<(), String> {
-    let policy = egress(&m.provider, &m.hosts, &m.secrets)?;
-    let template = template(&m.image, m.cpu, m.memory).await?;
-    let tag = match m.packages.is_empty() {
-        true => None,
-        false => Some(prepared(m, &template, note).await?),
+/// The rule for a node's model, and its host.
+fn model_rule(provider: &str) -> Result<(Value, String), String> {
+    let m = config::get().models.get(provider).ok_or_else(|| format!("The model provider “{provider}” isn't set up on this cluster (ConfigMap paw-config, models)."))?;
+    let own = match provider {
+        "anthropic" => "https://api.anthropic.com",
+        "openrouter" => "https://openrouter.ai",
+        _ => "",
     };
-    new_actor(actor, &template, tag.as_deref(), &policy).await
+    let url = if m.url.is_empty() { own } else { m.url.as_str() };
+    let u = reqwest::Url::parse(url).map_err(|_| format!("The model provider “{provider}” has no address (ConfigMap paw-config, models)."))?;
+    let host = u.host_str().unwrap_or_default().to_string();
+    let port = u.port_or_known_default().unwrap_or(443);
+    let mut rule = json!({ "hostnames": [host], "ports": { "numbers": [port] } });
+    if !m.secret.is_empty() {
+        let (header, prefix) = if provider == "anthropic" { ("x-api-key", "") } else { ("Authorization", "Bearer ") };
+        let mut put = json!({ "header": header, "credentialUri": format!("ate-secret://k8s.io/default/{}", m.secret) });
+        if !prefix.is_empty() {
+            put["prefix"] = json!(prefix);
+        }
+        rule["effects"] = json!({ "replaceHeaders": [put] });
+    }
+    Ok((if u.scheme() == "http" { json!({ "http": rule }) } else { json!({ "https": rule }) }, host))
 }
 
-async fn new_actor(actor: &str, template: &str, tag: Option<&str>, policy: &Value) -> Result<(), String> {
+/// Make a sandbox (it starts with the first request). `note` hears what takes long.
+pub async fn create(actor: &str, m: &Make, note: impl Fn(&str)) -> Result<(), String> {
+    let policy = egress(m.provider.as_deref(), &m.hosts, &m.secrets)?;
+    let image = match &m.image {
+        Some(i) => i.clone(),
+        None => crate::images::image_of(&m.harness, note).await?,
+    };
+    let template = template(&image, m.cpu, m.memory).await?;
+    new_actor(actor, &template, &policy).await
+}
+
+async fn new_actor(actor: &str, template: &str, policy: &Value) -> Result<(), String> {
     let space = config::get().atespace.as_str();
-    let mut args = vec!["create", "actor", actor, "-a", space, "--template", template];
-    if let Some(t) = tag {
-        args.extend(["--tag", t]);
-    }
+    let args = ["create", "actor", actor, "-a", space, "--template", template];
     // A new template takes a moment to be ready.
     let mut tries = 0;
     loop {
@@ -199,65 +219,6 @@ async fn new_actor(actor: &str, template: &str, tag: Option<&str>, policy: &Valu
         return Err(e);
     }
     Ok(())
-}
-
-// ---------- packages ----------
-
-/// How long installing them may take.
-const INSTALL: Duration = Duration::from_secs(600);
-
-/// One at a time: nodes that start together often want the same ones.
-fn installing() -> &'static tokio::sync::Mutex<()> {
-    static ONE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    ONE.get_or_init(Default::default)
-}
-
-/// The snapshot (a Substrate tag) with a node's packages in it, named after
-/// the template and the packages; none when it has no packages.
-pub fn tag_name(m: &Make) -> Option<String> {
-    if m.packages.is_empty() {
-        return None;
-    }
-    let mut p = m.packages.clone();
-    p.sort();
-    p.dedup();
-    Some(format!("pk-{}", short_hash(&format!("{} {}", template_of(&m.image, m.cpu, m.memory).0, p.join(" ")))))
-}
-
-async fn tags() -> Result<Vec<String>, String> {
-    let text = ate(&["get", "tags", "-a", &config::get().atespace, "-o", "json"], None).await?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("Substrate's list of tags: {e}"))?;
-    let items = v.as_array().or_else(|| v["items"].as_array()).or_else(|| v["tags"].as_array()).cloned().unwrap_or_default();
-    Ok(items.iter().filter_map(|t| t["metadata"]["name"].as_str().map(str::to_string)).collect())
-}
-
-/// Install the packages once, in a sandbox of their own that reaches only
-/// where they come from, and keep it as a snapshot for the nodes to start from.
-async fn prepared(m: &Make, template: &str, note: impl Fn(&str)) -> Result<String, String> {
-    let tag = tag_name(m).ok_or("There are no packages to install.")?;
-    let _one = installing().lock().await;
-    if tags().await?.contains(&tag) {
-        return Ok(tag);
-    }
-    let list = m.packages.join(", ");
-    note(&format!("Installing {list}. Later runs start with them there."));
-    let actor = format!("p-{}", &tag[3..]);
-    println!("{actor}: installs {list}");
-    delete(&actor).await?; // one an operator that stopped left half done
-    let policy = json!({ "rules": [{ "https": { "hostnames": config::get().package_hosts } }] });
-    new_actor(&actor, template, None, &policy).await?;
-    let done = async {
-        let body = json!({ "packages": m.packages }).to_string().into_bytes();
-        job(&actor, "/packages", body, INSTALL, || false).await.map_err(|e| format!("The packages {list} couldn't be installed: {e}"))?;
-        let space = config::get().atespace.as_str();
-        ate(&["suspend", "actor", &actor, "-a", space, "--mode", "sync"], None).await?;
-        ate(&["create", "tag", &tag, "-a", space, "--actor", &actor], None).await
-    }
-    .await;
-    if let Err(e) = delete(&actor).await {
-        eprintln!("{actor}: {e}");
-    }
-    done.map(|_| tag)
 }
 
 /// Something longer in a sandbox (`path` starts it), to its end.
@@ -290,21 +251,6 @@ pub async fn job(actor: &str, path: &str, body: Vec<u8>, limit: Duration, stoppe
             }
             Err(e) => return Err(e.text()),
         }
-    }
-}
-
-/// Delete the snapshots no factory's nodes start from any more (`wanted`:
-/// the ones they do), and what an operator that stopped left behind.
-pub async fn sweep_packages(wanted: &[String]) {
-    let Ok(_one) = installing().try_lock() else { return };
-    for t in tags().await.unwrap_or_default().iter().filter(|t| t.starts_with("pk-") && !wanted.contains(t)) {
-        match ate(&["delete", "tag", t, "-a", &config::get().atespace], None).await {
-            Ok(_) => println!("{t}: no factory uses these packages, deleted"),
-            Err(e) => eprintln!("{t}: {e}"),
-        }
-    }
-    for (name, _) in list().await.unwrap_or_default().iter().filter(|(n, _)| n.starts_with("p-")) {
-        let _ = delete(name).await;
     }
 }
 
@@ -359,6 +305,7 @@ fn client() -> Result<Client, String> {
 
 pub struct Reply {
     pub commit: Option<String>,
+    pub branch: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -401,10 +348,11 @@ pub async fn call(actor: &str, method: Method, path: &str, query: &[(&str, &str)
     }
     let res = r.send().await.map_err(|e| away(chain(&e)))?;
     let status = res.status();
-    let commit = res.headers().get("x-paw-commit").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let said = |h: &str| res.headers().get(h).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let (commit, branch) = (said("x-paw-commit"), said("x-paw-branch"));
     let bytes = res.bytes().await.map_err(|e| away(chain(&e)))?.to_vec();
     if status.is_success() {
-        return Ok(Reply { commit, body: bytes });
+        return Ok(Reply { commit, branch, body: bytes });
     }
     // The node's own errors are JSON with `error`; anything else is the router's.
     match serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["error"].as_str().map(str::to_string)) {

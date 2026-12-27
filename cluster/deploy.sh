@@ -32,7 +32,8 @@ push() {
   docker push --quiet "$registry/paw-$1" >&2 &&
   docker inspect --format '{{index .RepoDigests 0}}' "$registry/paw-$1"
 }
-NODE_IMAGE="$(push node)"
+BASIC_IMAGE="$(push basic)"
+PAW_IMAGE="$(push sandbox)"
 OPERATOR_IMAGE="$(push operator)"
 WORKER_IMAGE="ghcr.io/agent-substrate/substrate/ateworker-gvisor:$version"
 
@@ -40,6 +41,6 @@ ate get atespace paw >/dev/null 2>&1 || ate create atespace paw
 ate get access-policy -a paw -o yaml 2>/dev/null | grep -q paw-operator || ate create access-policy -a paw -f manifests/access.yaml
 k -n ate-system patch configmap k8s-credential-provider-namespace-policy --patch-file manifests/keys-policy.yaml
 k apply -f manifests/crd.yaml
-sed -e "s|\${NODE_IMAGE}|$NODE_IMAGE|" -e "s|\${OPERATOR_IMAGE}|$OPERATOR_IMAGE|" -e "s|\${WORKER_IMAGE}|$WORKER_IMAGE|" manifests/operator.yaml | k apply -f -
+sed -e "s|\${BASIC_IMAGE}|$BASIC_IMAGE|" -e "s|\${PAW_IMAGE}|$PAW_IMAGE|" -e "s|\${OPERATOR_IMAGE}|$OPERATOR_IMAGE|" -e "s|\${WORKER_IMAGE}|$WORKER_IMAGE|" manifests/operator.yaml | k apply -f -
 k -n paw-system rollout restart deployment/paw-operator
 k -n paw-system rollout status deployment/paw-operator --timeout 3m

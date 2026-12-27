@@ -1,4 +1,4 @@
-# Filled in by setup.sh: ${OPERATOR_IMAGE}, ${NODE_IMAGE}, ${WORKER_IMAGE}.
+# Filled in by deploy.sh: ${OPERATOR_IMAGE}, ${BASIC_IMAGE}, ${PAW_IMAGE}, ${WORKER_IMAGE}.
 apiVersion: v1
 kind: Namespace
 metadata: { name: paw }
@@ -18,6 +18,14 @@ metadata: { name: paw-workers }
 apiVersion: v1
 kind: Namespace
 metadata: { name: paw-keys }
+---
+# Where harnesses are built (BuildKit, not as root). Your registries' sign-ins, if
+# they want one, go here: a docker-registry Secret named paw-registry.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: paw-builds
+  labels: { pod-security.kubernetes.io/enforce: privileged }
 ---
 # The pods the sandboxes run in. One holds many of them.
 apiVersion: ate.dev/v1
@@ -40,12 +48,27 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: { name: paw-operator, namespace: paw }
 rules:
-- { apiGroups: [paw.dev], resources: [factories], verbs: [get, list, watch] }
-- { apiGroups: [paw.dev], resources: [factories/status], verbs: [patch, update] }
+- { apiGroups: [paw.dev], resources: [factories, harnesses], verbs: [get, list, watch] }
+- { apiGroups: [paw.dev], resources: [factories/status, harnesses/status], verbs: [patch, update] }
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata: { name: paw-operator, namespace: paw }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: paw-operator }
+subjects:
+- { kind: ServiceAccount, name: paw-operator, namespace: paw-system }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: paw-operator, namespace: paw-builds }
+rules:
+- { apiGroups: [batch], resources: [jobs], verbs: [get, create, delete] }
+- { apiGroups: [""], resources: [pods], verbs: [get, list] }
+- { apiGroups: [""], resources: [pods/log], verbs: [get] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: paw-operator, namespace: paw-builds }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: paw-operator }
 subjects:
 - { kind: ServiceAccount, name: paw-operator, namespace: paw-system }
@@ -57,7 +80,9 @@ data:
   config.json: |
     {
       "atespace": "paw",
-      "node_image": "${NODE_IMAGE}",
+      "basic_image": "${BASIC_IMAGE}",
+      "paw_image": "${PAW_IMAGE}",
+      "builds": { "push": "kind-registry:5000", "pull": "localhost:5001", "insecure": true },
       "workers": { "workload": "paw-factories" },
       "models": {
         "ollama": { "url": "http://host.minikube.internal:11434" },

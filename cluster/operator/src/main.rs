@@ -9,6 +9,8 @@
 mod config;
 mod events;
 mod factories;
+mod git_box;
+mod images;
 mod kube;
 mod paths;
 mod paw_agent;
@@ -150,7 +152,7 @@ async fn serve() -> Result<(), String> {
     app.manage(Triggers::new(&app, runner.clone()));
 
     // The factories in the cluster, and their status.
-    let mut kube = kube::Kube::new()?;
+    let mut kube = kube::Kube::default();
     let r = runner.clone();
     tauri::async_runtime::spawn(async move {
         let mut last = String::new();
@@ -213,7 +215,7 @@ async fn finish_runs(runner: &Arc<Runner>) {
         let Some(run) = runner.get(&id) else { continue };
         let lock = paw_agent::run_lock(&id);
         let _one = lock.lock().await;
-        let mut result = project::finish(&run, &dir, &config::spec(&factory)).await.unwrap_or_else(|e| json!({ "note": e }));
+        let mut result = project::finish(&run, &dir, config::spec(&factory).project.as_ref()).await.unwrap_or_else(|e| json!({ "note": e }));
         println!("{factory}/{}: result {}", &id[..8.min(id.len())], result);
         result["ended_at"] = json!(ended);
         let _ = std::fs::write(dir.join("result.json"), result.to_string());
@@ -281,6 +283,15 @@ async fn call(State(app): State<AppHandle>, UrlPath(command): UrlPath<String>, b
         "factory_list" => {
             let mut v = runner.list();
             v["triggers"] = app.state::<Arc<Triggers>>().status();
+            v["harnesses"] = kube::harnesses();
+            let mut problems = kube::problems();
+            if let Some(l) = v["factories"].as_array_mut() {
+                for f in l.iter_mut() {
+                    f["problem"] = json!(problems.remove(f["id"].as_str().unwrap_or("")));
+                }
+                // One it could never use has no file of its own here.
+                l.extend(problems.into_iter().map(|(id, p)| json!({ "id": id, "path": "", "factory": null, "error": p, "substrate": true, "modified": 0, "problem": p })));
+            }
             v
         }
         "factory_get" => {
@@ -292,6 +303,9 @@ async fn call(State(app): State<AppHandle>, UrlPath(command): UrlPath<String>, b
                 v["result"] = made.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
             }
             v
+        }
+        "factory_run" if kube::problems().contains_key(&arg::<String>(&a, "factory")?) => {
+            return Err(Failed(format!("The cluster can't use it as it is there: {}", kube::problems().remove(&arg::<String>(&a, "factory")?).unwrap_or_default())))
         }
         "factory_run" => json!(runner.start(&arg::<String>(&a, "factory")?, "manual", arg(&a, "payload")?, None).map_err(Failed)?),
         "factory_stop" => json!(runner.stop(&arg::<String>(&a, "run")?).map_err(Failed)?),

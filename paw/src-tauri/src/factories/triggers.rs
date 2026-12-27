@@ -288,7 +288,7 @@ impl Triggers {
         {
             let mut entries = self.entries.lock().unwrap();
             let paused = self.paused.lock().unwrap().clone();
-            let wants = |x: &Factory| x.trigger.is_some() || repeat_of(x).is_some();
+            let wants = |x: &Factory| x.runs_here() && (x.trigger.is_some() || repeat_of(x).is_some());
             entries.retain(|id, _| found.iter().any(|f| &f.id == id && f.factory.as_ref().is_some_and(wants)));
             for f in &found {
                 let Some(def) = f.factory.as_ref().filter(|d| wants(d)) else { continue };

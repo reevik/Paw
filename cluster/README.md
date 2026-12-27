@@ -1,7 +1,7 @@
 # Paw factories on Kubernetes (prototype)
 
-Paw designs a factory; the cluster runs it. You apply the factory's YAML as a
-`Factory` resource, and the operator runs its graph with one
+Paw designs a factory; the cluster runs it. The factory's YAML goes in as a
+`Factory` resource (Paw's **Deploy to cluster** does that), and the operator runs its graph with one
 [Agent Substrate](https://github.com/agent-substrate/substrate) sandbox per
 node and run. Paw doesn't have to be open.
 
@@ -13,8 +13,9 @@ node and run. Paw doesn't have to be open.
   the nodes it needs. When those conflict, it settles the conflict first.
 - **The network is closed**, except for the model and the hosts the factory
   lists.
-- **What a sandbox has is in the factory**: packages, a setup command, hosts
-  and sign-ins, in its [`harness:`](../docs/factories.md#harness).
+- **What a sandbox has comes from a [harness](../docs/harnesses.md)**: any Docker
+  image, pulled or built in the cluster, with the hosts it may reach. It's a
+  resource of its own (`Harness`), so factories can share it.
 - **A crashed sandbox** is replaced by a new one, twice at most. The node then
   starts over from its inputs.
 
@@ -25,7 +26,7 @@ node and run. Paw doesn't have to be open.
 | `node/` | `paw-node`: Paw Agent behind a small HTTP server, in each sandbox |
 | `operator/` | `paw-operator`: Paw's factory runner, with sandboxes for its agents |
 | `shims/` | stand-ins for the parts of Tauri that Paw's sources name |
-| `manifests/`, `images/` | what's installed, and the two images |
+| `manifests/`, `images/` | what's installed, and the three images: the operator, `paw-node`, and the harness `basic` |
 | `build.sh`, `deploy.sh` | build for Linux; build, push and install |
 | `paw-cluster` | follow and answer runs from a terminal |
 
@@ -75,11 +76,31 @@ repositories and rights your factories need. For another service, add an entry
 beside `github` in `manifests/operator.yaml`, run `./deploy.sh`, and store its
 token with `./paw-cluster secret <name>` (key `token`).
 
-A node's packages are installed once, in a sandbox that reaches only
-`package_hosts` (Alpine's by default), and kept as a Substrate tag (`pk-…`) that
-the nodes start from. The operator deletes a tag when no factory uses it. They
-aren't updated in between: a new node image, or deleting the tag with
-`kubectl-ate`, installs them again.
+## Harness images
+
+Substrate starts a sandbox from an image with its digest. The operator looks up
+an `image:`'s digest in its registry, and has a `build:` built by a Job in the
+namespace `paw-builds`: [BuildKit](https://github.com/moby/buildkit) without
+root, which pushes the result to the cluster's own registry (`builds` in the
+ConfigMap: `push` is that registry as a build reaches it, `pull` as Substrate
+does). `paw-node` isn't in the image. Substrate mounts it beside it.
+
+```bash
+kubectl --context paw -n paw get harnesses
+```
+
+A registry that wants a sign-in needs one Secret, which only the builds have:
+
+```bash
+kubectl --context paw -n paw-builds create secret docker-registry paw-registry --docker-server=artifactory.example.com --docker-username=<user> --docker-password=<token>
+```
+
+An image from such a registry is copied to the cluster's own once, with the same
+Job, so Substrate itself needs no sign-in for it.
+
+Builds reach the whole network, unlike the sandboxes. BuildKit without root needs
+`seccomp` and AppArmor off for its pod, which is why builds have a namespace of
+their own. The operator doesn't delete old images from the registry.
 
 ## Run a factory
 
@@ -96,31 +117,33 @@ kubectl --context paw apply -f examples/greeter.yaml
 ./paw-cluster answer last plan "Ada"
 ```
 
-`spec.factory` is Paw's own file, as YAML or as text. Beside it:
+`spec.factory` is Paw's own file, as YAML or as text; its `project` is the one to
+work on. Beside it:
 
 | | |
 |---|---|
-| `project: {git, branch, push}` | the project to work on; `push` pushes the result as `paw/<run>` |
+| `project: {git, branch, push}` | the project, when the file names none |
 | `egress: [host]` | hosts the nodes may reach over HTTPS, besides the harness's |
-| `sandbox: {image, cpu, memory}` | every node's sandbox |
+| `sandbox: {image, cpu, memory}` | every node's sandbox; `image` (with its digest) goes before the harness's |
 | `nodes: {<id>: {image, cpu, memory}}` | a single node's sandbox |
 
 ## In Paw's window
 
 In the sidebar's Factories tab, ⋯ › **Connect to a Cluster…** lists kubectl's
-contexts. The cluster's factories then have a section of their own there. They
-open like local ones: the diagram, each node's session live, questions and
+contexts. The section **Substrate** then has the cluster's factories, together with
+the ones of yours that aren't deployed yet. They open like local ones: the diagram, each node's session live, questions and
 approvals to answer, Run a task, Stop, Retry. A node's panel also says whether
 its sandbox is working or asleep.
 
 Paw goes through `kubectl` and keeps no credentials, only the context's name.
 Closing or disconnecting Paw doesn't stop anything in the cluster.
 
-**Deploy to cluster**, in the view of a factory on this Mac, puts it there: Paw
-says what will be different in the cluster, asks, and writes the `Factory`
-resource. Deploying again replaces only `spec.factory`; a project, hosts or
-sandbox sizes set on the resource stay. The factory's folder isn't sent, and
-nodes that name no model get the one they use here.
+**Deploy to cluster**, in the view of a factory with `runs_on: substrate`, puts it
+there: Paw says what will be different, asks, and writes the `Factory` resource
+and those of the harnesses it uses. Deploying again replaces only
+`spec.factory`; hosts or sandbox sizes set on the resource stay. Nodes that name
+no model get the one they use here. When the operator can't use what it gets (a
+harness is missing, say), the factory's view says why.
 
 To see Substrate itself (workers, sandboxes running or asleep, templates, what
 happened), install the **Substrate** plugin in Settings › Plugins and open it
@@ -131,10 +154,9 @@ from the new-tab menu. It needs `kubectl-ate`, which Paw also finds in
 
 - Runs that are working when the operator restarts are interrupted. Retry goes
   on from the node that was working.
-- No waiting for commands or files, and no file triggers.
-- The operator itself has no Git credentials: `project.git` has to be readable
-  without them. Nodes can have some (`secrets: [github]`), but their copy of the
-  project has no `origin`.
+- No waiting for files, and no triggers that watch files or commands.
+- A private project is cloned, and `push` done, with the sign-in a node of the
+  factory has for its host (`secrets: [github]`), over HTTPS only.
 - Paw Agent is the only agent a harness can name.
 - A node's own sandbox settings in Paw (what it may write or run) don't apply here.
 - The operator's API has no sign-in of its own. Access goes through

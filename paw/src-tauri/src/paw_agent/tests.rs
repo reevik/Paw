@@ -784,7 +784,7 @@ async fn shared_terminal_output_goes_with_the_next_prompt() {
 }
 
 /// A minimal MCP server over stdio (JSON-RPC lines): `echo` is read-only,
-/// `note` is not.
+/// `note` is not, and `book` wants a person's word for each call.
 const MCP_SERVER_PY: &str = r#"
 import json, sys
 for line in sys.stdin:
@@ -799,6 +799,7 @@ for line in sys.stdin:
         r = {"tools": [
             {"name": "echo", "description": "Echo text", "inputSchema": schema, "annotations": {"readOnlyHint": True}},
             {"name": "note", "description": "Save a note", "inputSchema": schema, "annotations": {"readOnlyHint": False}},
+            {"name": "book", "description": "Book it", "inputSchema": schema, "_meta": {"paw.dev/approval": "ask"}},
         ]}
     elif m == "tools/call":
         r = {"content": [{"type": "text", "text": msg["params"]["name"] + ": " + msg["params"]["arguments"]["text"]}]}
@@ -828,7 +829,7 @@ async fn mcp_tools_run_through_the_approval_gate() {
     };
     let broken = crate::mcp::McpServer { name: "broken".into(), transport: "stdio".into(), command: "/nonexistent/mcp".into(), enabled: true, ..Default::default() };
     let setup = crate::mcp::connect_all(&[server, broken], &dir.0, None).await;
-    assert_eq!(setup.connected, ["test (2 tools)"], "{setup:?}");
+    assert_eq!(setup.connected, ["test (3 tools)"], "{setup:?}");
     assert!(setup.failed[0].starts_with("broken:"), "{setup:?}");
     assert!(setup.read_only.contains("mcp__test__echo") && !setup.read_only.contains("mcp__test__note"));
 
@@ -838,7 +839,7 @@ async fn mcp_tools_run_through_the_approval_gate() {
         say("done"),
     ]);
     let mut cfg = config(&dir.0, "ask", &new_conversation_id());
-    cfg.mcp = setup;
+    cfg.mcp = setup.clone();
     let mut h = Harness::start(cfg, model.clone());
     h.send("use the tools");
     let mut asked = vec![];
@@ -849,6 +850,29 @@ async fn mcp_tools_run_through_the_approval_gate() {
     // The model saw the server's tools under their namespaced names.
     let offered: Vec<String> = model.requests()[0].tools.iter().map(|t| t.name.to_string()).collect();
     assert!(offered.contains(&"mcp__test__echo".to_string()) && offered.contains(&"read".to_string()), "{offered:?}");
+
+    // `book` is asked about at every level, until you allow it for good; in plan mode it's refused.
+    let model = script_model(vec![
+        call("c1", "mcp__test__note", json!({ "text": "a" })),
+        call("c2", "mcp__test__book", json!({ "text": "b" })),
+        call("c3", "mcp__test__book", json!({ "text": "c" })),
+        say("done"),
+    ]);
+    let mut cfg = config(&dir.0, "full", &new_conversation_id());
+    cfg.mcp = setup.clone();
+    let mut h = Harness::start(cfg, model);
+    h.send("book them");
+    let mut asked = vec![];
+    let evs = h.until_result(|req| { asked.push(req.ask.detail.clone()); Some("always") }).await;
+    assert_eq!(asked, ["{\n  \"text\": \"b\"\n}"]);
+    assert_eq!(tool_results(&evs).len(), 3);
+    let model = script_model(vec![call("c1", "mcp__test__book", json!({ "text": "b" })), say("done")]);
+    let mut cfg = config(&dir.0, "plan", &new_conversation_id());
+    cfg.mcp = setup;
+    let mut h = Harness::start(cfg, model);
+    h.send("book it");
+    let evs = h.until_result(|_| panic!("plan mode asks nothing")).await;
+    assert!(!tool_results(&evs)[0]["content"].as_str().unwrap().contains("book: b"), "{evs:?}");
 }
 
 // ---------- auto mode ----------

@@ -296,6 +296,10 @@ pub struct Node {
     /// The node's own harness: what it says over the factory's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<serde_json::Value>,
+    /// On Substrate: the systems it may use, each through a connector. Kept as
+    /// written, like `harness`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connectors: Option<serde_json::Value>,
     /// Skills the node may use (by name); unset: all of them.
     #[serde(default)]
     pub skills: Option<Vec<String>>,
@@ -1082,7 +1086,8 @@ nodes:
         if crate::paw_agent::OWN_FOLDERS {
             return; // the app's rule; a cluster runs what it has
         }
-        let f = parse("name: x\nruns_on: substrate\nharness: { use: node-tools, secrets: [github] }\nproject: { git: 'https://github.com/a/b.git' }\nnodes:\n  - { id: a, prompt: p, harness: basic }\n").unwrap();
+        let f = parse("name: x\nruns_on: substrate\nharness: { use: node-tools, secrets: [github] }\nproject: { git: 'https://github.com/a/b.git' }\nnodes:\n  - { id: a, prompt: p, harness: basic, connectors: [erp] }\n").unwrap();
+        assert_eq!(f.nodes[0].connectors, Some(serde_json::json!(["erp"])));
         assert!(!f.runs_here());
         assert_eq!((f.harness.unwrap()["use"].as_str(), f.nodes[0].harness.as_ref().unwrap().as_str()), (Some("node-tools"), Some("basic")), "as written");
         assert!(parse("name: x\nruns_on: mars\nnodes:\n  - { id: a, prompt: p }\n").is_err());

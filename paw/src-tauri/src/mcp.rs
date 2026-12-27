@@ -1078,6 +1078,9 @@ pub struct McpSetup {
     /// Model-visible names of tools the server marks read-only: they run
     /// without approval, like `read`.
     pub read_only: std::collections::HashSet<String>,
+    /// The ones whose server wants a person to agree to each call (`_meta`:
+    /// `"paw.dev/approval": "ask"`): asked about at every approval level.
+    pub ask: std::collections::HashSet<String>,
     /// `server (n tools)` per connected server.
     pub connected: Vec<String>,
     /// `server: why` per server that couldn't be reached.
@@ -1162,6 +1165,11 @@ async fn connect_one(s: &McpServer, cwd: &Path, path_env: Option<&str>) -> Resul
         .collect()
 }
 
+/// Does its server want a person to agree to each call of this tool?
+fn wants_approval(t: &rmcp::model::Tool) -> bool {
+    serde_json::to_value(t).is_ok_and(|v| v["_meta"]["paw.dev/approval"] == "ask")
+}
+
 /// Connect to every server, side by side; a server that fails is reported, not fatal.
 pub async fn connect_all(servers: &[McpServer], cwd: &Path, path_env: Option<&str>) -> McpSetup {
     let attempts = servers.iter().map(|s| async move {
@@ -1179,7 +1187,9 @@ pub async fn connect_all(servers: &[McpServer], cwd: &Path, path_env: Option<&st
                 for t in tools {
                     // name() is the model-visible (namespaced) name.
                     let ro = t.definition().annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true);
-                    if ro {
+                    if wants_approval(t.definition()) {
+                        setup.ask.insert(t.name().to_string());
+                    } else if ro {
                         setup.read_only.insert(t.name().to_string());
                     }
                     setup.tools.push(t);

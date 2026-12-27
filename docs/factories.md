@@ -150,7 +150,7 @@ Nodes run without a window, so pick approval levels that let them work on their 
 
 ## Factories that need Paw Enterprise
 
-A file with `runs_on: substrate` is for a Kubernetes cluster, where Paw Enterprise deploys and runs it. Paw lists it in a **Substrate** section of its own, shows its diagram and lets you change its file, but doesn't run it. `project` and `harness` belong to such a file. A factory without `runs_on` (or with `runs_on: local`) runs on this computer.
+A file with `runs_on: substrate` is for a Kubernetes cluster, where Paw Enterprise deploys and runs it. Paw lists it in a **Substrate** section of its own, shows its diagram and lets you change its file, but doesn't run it. `project`, `harness` and a node's `connectors` belong to such a file. A factory without `runs_on` (or with `runs_on: local`) runs on this computer.
 
 ## Starting runs from a chat
 

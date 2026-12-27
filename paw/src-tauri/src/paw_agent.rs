@@ -1154,6 +1154,25 @@ impl AgentHook for GateHook {
             };
             return if self.sess.ask(&tool, ask).await { DispatchAction::proceed() } else { DispatchAction::skip(USER_DENIED) };
         }
+        // MCP tools whose server wants a person's word for each call: whatever the level.
+        if self.sess.cfg.mcp.ask.contains(&tool) {
+            let level = self.sess.level.lock().unwrap().clone();
+            let gate = {
+                let rules = self.sess.rules.lock().unwrap();
+                classify(if level == "plan" { "plan" } else { "ask" }, &tool, &args, &rules)
+            };
+            return match gate {
+                Gate::Allow => DispatchAction::proceed(),
+                Gate::Deny(reason) => DispatchAction::skip(reason),
+                Gate::Ask(ask) => {
+                    if self.sess.ask(&tool, ask).await {
+                        DispatchAction::proceed()
+                    } else {
+                        DispatchAction::skip(USER_DENIED)
+                    }
+                }
+            };
+        }
         // MCP tools their server marks read-only run like `read`.
         if self.sess.cfg.mcp.read_only.contains(&tool) {
             return DispatchAction::proceed();

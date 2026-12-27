@@ -52,7 +52,7 @@ pub trait Edition: Send + Sync {
     // ---------- factories ----------
 
     /// What a factory's file says for it (`runs_on: substrate`, `project`,
-    /// `harness`): is that right?
+    /// `harness`, `connectors`): is that right?
     fn check_factory(&self, _f: &Factory) -> Result<(), String> {
         Ok(())
     }

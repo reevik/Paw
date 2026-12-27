@@ -94,7 +94,7 @@ const elsewhere = {
   // ---------- Paw Agent ----------
   /** What a factory file may also say: at the top, for the factory, for a node. */
   format: {
-    where: "runs_on: local     # this computer, the default. A file with runs_on: substrate runs in a Kubernetes cluster, which needs Paw Enterprise: leave its runs_on, project and harness as they are\n",
+    where: "runs_on: local     # this computer, the default. A file with runs_on: substrate runs in a Kubernetes cluster, which needs Paw Enterprise: leave its runs_on, project, harness and connectors as they are\n",
     factory: "",
     node: "",
   },

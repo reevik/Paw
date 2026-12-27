@@ -309,6 +309,8 @@ function plannerTurnEnded(S, r) {
     }
   }
   taskChanged(S);
+  // What it said instead of a plan is in the stream.
+  if (!r.stopped && t.note && !t.steps.length) showStream(S);
 }
 
 // ---------- running ----------
@@ -652,12 +654,31 @@ function renderTaskView() {
 // ---------- the lower half: stream or timeline ----------
 // A task tab shows the planner's stream below the board, or the timeline of
 // everything that ran: planning, then each step's runs on one time axis,
-// with the task's token budget and what it has used beside it.
+// with the task's token budget and what it has used beside it. The timeline
+// is what you get; the stream comes up when it has something for you.
+const lowerView = (S) => S.lowerView ?? "timeline";
+
+/** The stream has something you should see: up with it, if the timeline is there. */
+function showStream(S) {
+  if (!(S?.task || S?.factory) || lowerView(S) === "stream") return;
+  S.lowerView = "stream";
+  inPane(S, renderTaskView);
+}
+
+/** The answer to something you did, in tab S: where you see it. */
+const answer = (S, text) => { showStream(S); sys(S, text); };
+
+/** Is a new line of a board's tab one of those? What you sent and its answer,
+ *  what waits for you, and what went wrong; not a new plan's greeting, nor its
+ *  goal, whose answer goes on the board. */
+const wantsStream = (S, l) => l.stream === "cmd" || l.stream === "approval" || (l.stream === "info" && S.task?.state !== "new") ||
+  (l.stream === "stdin" && S.task?.state !== "planning") || (l.stream === "system" && /^[✗?⏳] /u.test(l.text ?? ""));
+
 function renderTaskLower(S) {
   const lower = $("task-lower"), tl = $("task-timeline"), term = $("terminal");
   if (!lower || !tl) return;
   const t = S?.task ?? S?.factory;
-  const timeline = !!t && S.lowerView === "timeline";
+  const timeline = !!t && lowerView(S) === "timeline";
   lower.classList.toggle("hidden", !t);
   for (const b of lower.querySelectorAll("[data-lower]")) b.classList.toggle("on", b.dataset.lower === (timeline ? "timeline" : "stream"));
   term?.classList.toggle("tk-tl", timeline);
@@ -1162,7 +1183,7 @@ setInterval(() => {
     // A factory's run going: its times tick too.
     if (T?.factory && runsOf(T.factory.id)[0]?.state === "running") { withPane(P, renderTaskView); continue; }
     if (!T?.task) continue;
-    if (T.task.state === "running" || (T.task.state === "planning" && T.lowerView === "timeline")) withPane(P, renderTaskView);
+    if (T.task.state === "running" || (T.task.state === "planning" && lowerView(T) === "timeline")) withPane(P, renderTaskView);
     else if (T.task.state === "planning" && !T.task.steps.length) withPane(P, () => {
       const sp = $("task-view")?.querySelector(".tk-empty .spin-ch");
       if (sp) sp.textContent = SPIN[spinFrame % SPIN.length];

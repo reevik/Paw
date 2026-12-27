@@ -301,12 +301,12 @@ async function exportFactories(ids) {
   const S = curS();
   if (!factoryState.loaded) await loadFactories();
   ids = (ids ?? factoryState.list.map((f) => f.id)).filter((id) => !isRemote(id));
-  if (!ids.length) { if (S) sys(S, tx("— There are no factories to export.")); return null; }
+  if (!ids.length) { if (S) answer(S, tx("— There are no factories to export.")); return null; }
   try {
     const path = await invoke("factories_export", { ids });
     if (path && S) {
       const names = ids.map((id) => factoryById(id)?.factory?.name || id);
-      sys(S, names.length === 1 ? tx("— Exported the factory {name} to {path}.", { name: names[0], path: tildify(path) })
+      answer(S, names.length === 1 ? tx("— Exported the factory {name} to {path}.", { name: names[0], path: tildify(path) })
         : tx("— Exported {n} factories to {path}.", { n: names.length, path: tildify(path) }));
     }
     return path;
@@ -373,7 +373,7 @@ async function importFactories() {
   await loadFactories();
   if (S) {
     const names = ids.map((id, i) => (good[i].name || id) + (id !== good[i].id ? ` (${id})` : ""));
-    sys(S, (ids.length === 1 ? tx("— Imported the factory {names}.", { names: names[0] }) : tx("— Imported {n} factories: {names}.", { n: ids.length, names: names.join(", ") })) +
+    answer(S, (ids.length === 1 ? tx("— Imported the factory {names}.", { names: names[0] }) : tx("— Imported {n} factories: {names}.", { n: ids.length, names: names.join(", ") })) +
       (paused ? " " + tx("Their triggers are paused until you resume them.") : ""));
   }
   if (ids.length === 1) await openFactory(ids[0]);
@@ -394,7 +394,7 @@ function factoriesMoreMenu(x, y) {
  *  timeline). text, or html for one with links. */
 function boardSay(S, { text, html, bad = false }) {
   const last = S.lines.at(-1);
-  if ((text ?? html) !== (last?.text ?? last?.html)) text != null ? sys(S, text) : info(S, html);
+  if ((text ?? html) !== (last?.text ?? last?.html)) text != null ? answer(S, text) : info(S, html);
   if (!S.factory) return;
   S.said = { html: html ?? esc(text), bad };
   inPane(S, renderTaskView);
@@ -413,7 +413,7 @@ async function deleteFactory(id) {
   if (!f) return false;
   if (isRemote(id)) {
     const S = curS();
-    if (S) sys(S, elsewhere.cantDelete(id));
+    if (S) answer(S, elsewhere.cantDelete(id));
     return false;
   }
   const name = f.factory?.name || id;
@@ -659,6 +659,7 @@ function factoryPrompt(S, text) {
 }
 
 function factorySubmit(S, text, atts) {
+  showStream(S); // where it answers
   return sendToAgent(S, text, atts, { wrap: (x) => factoryPrompt(S, x) });
 }
 
@@ -1442,7 +1443,7 @@ async function setNodeSetting(S, node, key, value, quiet = false, failed = (err)
     return false;
   }
   // The board shows a run as it started: say that the file changed.
-  if (!quiet && nextRunOnly(S)) sys(S, (isElsewhere(S.factory.id) && elsewhere.words(S.factory.id).changed?.(node)) || tx("— {node}: changed in the factory's file; it counts from the next run.", { node: node.title?.trim() || node.id }));
+  if (!quiet && nextRunOnly(S)) answer(S, (isElsewhere(S.factory.id) && elsewhere.words(S.factory.id).changed?.(node)) || tx("— {node}: changed in the factory's file; it counts from the next run.", { node: node.title?.trim() || node.id }));
   await factoryState.loading; // one that began before the change
   await loadFactories();
   return true;

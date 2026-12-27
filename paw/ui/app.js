@@ -251,6 +251,7 @@ function pushLine(S, line) {
   S.lines.push(line);
   if (S.lines.length > 10000) S.lines.shift();
   trackShellContext(S, line);
+  if ((S.task || S.factory) && wantsStream(S, line)) showStream(S);
   inPane(S, () => appendLine(S, line));
   saveWorkspaceSoon();
 }
@@ -720,7 +721,7 @@ function askSure(question, { S = curS(), yes = tx("Yes"), no = "", detail = "", 
   if (!S) return Promise.resolve(confirm(question + (detail ? `\n\n${detail}` : "")));
   if (S !== curS()) select(S.sid);
   // It's asked in the stream: not behind the timeline of a board's tab.
-  const covered = !!(S.task || S.factory) && S.lowerView === "timeline";
+  const covered = !!(S.task || S.factory) && lowerView(S) === "timeline";
   const lower = (view) => { S.lowerView = view; inPane(S, renderTaskView); };
   if (covered) lower("stream");
   // One question at a time in a tab: a new one answers the old one with no.
@@ -827,6 +828,7 @@ async function submit(text) {
   // password…): it stays out of history, which is saved and shown by ⌃R.
   const forRunning = feedsCommand(S) && !text.startsWith("/");
   if (!forRunning && text.trim() && S.history[S.history.length - 1] !== text) S.history.push(text);
+  if (text.startsWith("/")) showStream(S); // where a command answers
   S.histIdx = S.history.length;
   S.draft = "";
 

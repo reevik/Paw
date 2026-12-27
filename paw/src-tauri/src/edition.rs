@@ -24,6 +24,10 @@ pub trait Edition: Send + Sync {
     fn name(&self) -> &'static str {
         "Paw"
     }
+    /// Its icon (a PNG), for the Dock when it isn't an app bundle.
+    fn icon(&self) -> &'static [u8] {
+        include_bytes!("../icons/128x128@2x.png")
+    }
 
     // ---------- the background process ----------
 

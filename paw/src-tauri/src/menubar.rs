@@ -148,7 +148,7 @@ pub fn set_dock_icon<R: Runtime>(app: &AppHandle<R>) {
         use objc2_app_kit::{NSApplication, NSImage};
         use objc2_foundation::NSData;
         let Some(mtm) = MainThreadMarker::new() else { return };
-        let data = NSData::with_bytes(include_bytes!("../icons/128x128@2x.png"));
+        let data = NSData::with_bytes(crate::edition::current().icon());
         if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
             unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&img)) };
         }

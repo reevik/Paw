@@ -19,12 +19,19 @@ use tauri::{AppHandle, Emitter};
 /// Paw's own repository: its `plugins/` folder is the official catalog.
 pub const OFFICIAL_SOURCE: &str = "https://raw.githubusercontent.com/reevik/Paw/main/plugins/";
 
-/// What a plugin may do; Settings shows these before installing.
-pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views", "tabs", "images", "files", "files-write", "text", "cluster", "kubernetes", "kubernetes-write"];
+/// What a plugin may do; Settings shows these before installing. (An edition
+/// may know more: `known`.)
+pub const PERMISSIONS: &[&str] = &["commands", "statusbar", "events", "prompt", "shell", "network", "tasks", "views", "tabs", "images", "files", "files-write", "text"];
+
+fn known(permission: &str) -> bool {
+    PERMISSIONS.contains(&permission) || crate::edition::current().permissions().contains(&permission)
+}
 
 /// This Paw's version, which a plugin's `min_paw` is compared with.
 pub const PAW_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// A catalog's list of its plugins.
+const INDEX: &str = "index.json";
 /// Largest plugin file Paw downloads.
 const FILE_LIMIT: usize = 2 * 1024 * 1024;
 /// Largest stored data per plugin.
@@ -168,7 +175,7 @@ fn check_shape(m: &Manifest) -> Result<(), String> {
 
 fn check(m: &Manifest) -> Result<(), String> {
     check_shape(m)?;
-    if let Some(p) = m.permissions.iter().find(|p| !PERMISSIONS.contains(&p.as_str())) {
+    if let Some(p) = m.permissions.iter().find(|p| !known(p)) {
         return Err(format!("{}: unknown permission “{p}”", m.id));
     }
     check_page(m)?;
@@ -291,8 +298,15 @@ fn join(source: &str, rel: &str) -> String {
     format!("{}/{}", source.trim_end_matches('/'), rel)
 }
 
+/// A file of a plugin that comes with this edition, listed with the official ones.
+fn built_in(source: &str, rel: &str) -> Option<&'static [u8]> {
+    (source == OFFICIAL_SOURCE).then(|| crate::edition::current().plugins().iter().find(|f| f.0 == rel).map(|f| f.1))?
+}
+
 async fn read(source: &str, rel: &str) -> Result<Vec<u8>, String> {
-    if is_url(source) {
+    if let Some(bytes) = built_in(source, rel).filter(|_| rel != INDEX) {
+        Ok(bytes.to_vec())
+    } else if is_url(source) {
         let url = join(source, rel);
         let resp = reqwest::get(&url).await.map_err(|e| format!("Couldn't reach {url}: {e}"))?;
         if !resp.status().is_success() {
@@ -310,13 +324,18 @@ async fn read(source: &str, rel: &str) -> Result<Vec<u8>, String> {
 }
 
 pub async fn catalog_from(source: &str) -> Result<Catalog, String> {
-    let bytes = read(source, "index.json").await?;
-    let mut catalog: Catalog = serde_json::from_slice(&bytes).map_err(|e| format!("The catalog's index.json isn't valid: {e}"))?;
+    let parse = |bytes: &[u8]| serde_json::from_slice::<Catalog>(bytes).map_err(|e| format!("The catalog's index.json isn't valid: {e}"));
+    let mut catalog = parse(&read(source, INDEX).await?)?;
+    if let Some(own) = built_in(source, INDEX) {
+        let own = parse(own)?.plugins;
+        catalog.plugins.retain(|m| !own.iter().any(|o| o.id == m.id));
+        catalog.plugins.extend(own);
+    }
     // A plugin for a newer Paw (its min_paw, or a permission added since) is
     // listed as one; the rest of the catalog stays usable.
     for m in &mut catalog.plugins {
         check_shape(m)?;
-        m.unsupported = needs_newer_paw(m).is_some() || m.permissions.iter().any(|p| !PERMISSIONS.contains(&p.as_str()));
+        m.unsupported = needs_newer_paw(m).is_some() || m.permissions.iter().any(|p| !known(p));
     }
     Ok(catalog)
 }
@@ -607,16 +626,19 @@ pub const PAGE_SCHEME: &str = "pawplugin";
 /// The script Paw puts first in every plugin page: the `paw` API.
 const PAGE_BOOTSTRAP: &str = "__paw.js";
 
-/// The plugin API's code, as workers get it (ui/plugins.js › PLUGIN_BOOTSTRAP).
+/// The plugin API's code, as workers get it (ui/plugins.js › PLUGIN_BOOTSTRAP),
+/// with what the edition adds to it.
 fn bootstrap_source() -> &'static str {
-    static SRC: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    SRC.get_or_init(|| {
-        let js: &'static str = include_str!("../../ui/plugins.js");
-        let start = "const PLUGIN_BOOTSTRAP = String.raw`";
-        let from = js.find(start).map(|i| i + start.len()).unwrap_or(0);
-        let to = js[from..].find("`;\n").map(|i| from + i).unwrap_or(from);
-        &js[from..to]
-    })
+    static SRC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SRC.get_or_init(|| js_text(include_str!("../../ui/plugins.js"), "PLUGIN_BOOTSTRAP").replace("/*EDITION*/", crate::edition::current().plugin_api()))
+}
+
+/// The text of ``const <name> = String.raw`…`;`` in a script.
+pub fn js_text<'a>(js: &'a str, name: &str) -> &'a str {
+    let start = format!("const {name} = String.raw`");
+    let from = js.find(&start).map(|i| i + start.len()).unwrap_or(0);
+    let to = js[from..].find("`;\n").map(|i| from + i).unwrap_or(from);
+    &js[from..to]
 }
 
 /// A page plugin's CSP: only its own files, nothing from the network.
@@ -864,7 +886,7 @@ mod tests {
         let home = tmp("official");
         let mut installable = 0;
         for m in &c.plugins {
-            assert!(m.permissions.iter().all(|p| PERMISSIONS.contains(&p.as_str())), "{}: asks for a permission Paw doesn't know", m.id);
+            assert!(m.permissions.iter().all(|p| known(p)), "{}: asks for a permission Paw doesn't know", m.id);
             assert!(!m.author.is_empty() && !m.description.is_empty(), "{}: author and description", m.id);
             assert!(!m.min_paw.is_empty(), "{}: says which Paw it needs (min_paw)", m.id);
             // For the next Paw (it needs what this one brings): listed as such,

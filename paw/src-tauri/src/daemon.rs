@@ -31,7 +31,7 @@ pub const EVENTS: &[&str] = &[
     "shell:output", "shell:raw", "shell:names", "shell:data", "shell:ready", "shell:done", "shell:exit",
 ];
 
-/// Commands that run in the daemon (the window passes them on).
+/// Commands that run in the daemon (the window passes them on), besides the edition's own.
 pub const COMMANDS: &[&str] = &[
     "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
     "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_end",
@@ -39,9 +39,7 @@ pub const COMMANDS: &[&str] = &[
     "paw_agent_plugins", "paw_agent_plugin_result",
     "tray_update", "daemon_attach",
     "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
-    "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node", "factory_to_substrate", "harness_new", "harness_delete",
-    "cluster_contexts", "cluster_connect", "cluster_disconnect", "cluster_deploy", "cluster_harness", "cluster_substrate",
-    "kube_kinds", "kube_list", "kube_object", "kube_describe", "kube_logs", "kube_plan", "kube_change",
+    "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
     "events_emit", "events_recent", "events_topics",
 ];
 
@@ -461,11 +459,9 @@ fn ok<T: Serialize>(v: T) -> Result<Value, String> {
 
 async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String> {
     use crate::{agents, paw_agent, shell};
-    // A factory in the cluster, one of its runs or agents: answered from there.
-    if cmd.starts_with("factory_") || cmd.starts_with("paw_agent_") || cmd.starts_with("cluster_") || cmd.starts_with("kube_") {
-        if let Some(r) = crate::cluster::route(&app, &cmd, &a).await {
-            return r;
-        }
+    // The edition's own, or about something of its own.
+    if let Some(r) = crate::edition::current().call(&app, &cmd, &a).await {
+        return r;
     }
     match cmd.as_str() {
         "daemon_hello" => {
@@ -488,7 +484,7 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
             for id in &procs {
                 let info = app.state::<agents::AgentManager>().info(*id).map(|i| json!({ "info": i, "paw": false }))
                     .or_else(|| app.state::<paw_agent::PawAgents>().get(*id).map(|s| json!({ "info": s.info(), "paw": true, "working": s.working() })))
-                    .or_else(|| crate::cluster::agent_info(&app, *id));
+                    .or_else(|| crate::edition::current().agent_info(&app, *id));
                 if let Some(v) = info {
                     alive.insert(id.to_string(), v);
                 }
@@ -496,6 +492,12 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
             let shells_alive: Vec<u32> = shells.iter().copied().filter(|id| app.state::<shell::ShellManager>().alive(*id)).collect();
             let events = app.state::<DaemonState>().server.log.lock().unwrap().since(&procs, &shells_alive, after);
             Ok(json!({ "procs": alive, "shells": shells_alive, "events": events }))
+        }
+        "daemon_edition" => Ok(json!(crate::edition::current().name())),
+        // Another edition of Paw starts, and you let it take this one's place.
+        "daemon_quit" => {
+            quit_all(&app);
+            Ok(Value::Null)
         }
         "tray_update" => {
             crate::menubar::tray_update(app.clone(), arg(&a, "tabs")?, arg(&a, "working")?)?;
@@ -560,7 +562,7 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
             crate::factories::runner::remember_window_model(arg(&a, "model")?);
             let mut v = factory_runner(&app).list();
             v["triggers"] = app.state::<Arc<crate::factories::triggers::Triggers>>().status();
-            crate::cluster::add_to_list(&app, &mut v);
+            crate::edition::current().add_to_list(&app, &mut v);
             Ok(v)
         }
         "factory_pause" => {
@@ -576,13 +578,7 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
         "factory_stop" => ok(factory_runner(&app).stop(&arg::<String>(&a, "run")?)?),
         "factory_retry" => ok(factory_runner(&app).retry(&arg::<String>(&a, "run")?, &arg::<String>(&a, "node")?)?),
         "factory_skip" => ok(factory_runner(&app).skip(&arg::<String>(&a, "run")?, &arg::<String>(&a, "node")?)?),
-        "factory_new" => ok(crate::factories::create(&arg::<String>(&a, "name")?, arg::<Option<_>>(&a, "runs_on")?.unwrap_or_default())?),
-        "factory_to_substrate" => {
-            let (notes, id) = crate::factories::to_substrate(&arg::<String>(&a, "factory")?, arg::<Option<bool>>(&a, "check")? != Some(true))?;
-            ok(json!({ "notes": notes, "id": id }))
-        }
-        "harness_new" => ok(crate::factories::create_harness(&arg::<String>(&a, "name")?)?),
-        "harness_delete" => ok(crate::factories::delete_harness(&arg::<String>(&a, "harness")?)?),
+        "factory_new" => ok(crate::factories::create(&arg::<String>(&a, "name")?, crate::factories::HERE)?),
         "factory_set_layout" => ok(crate::factories::set_layout(&arg::<String>(&a, "factory")?, &arg::<Value>(&a, "layout")?)?),
         "factory_delete" => {
             let id: String = arg(&a, "factory")?;
@@ -685,6 +681,29 @@ async fn connect_or_start() -> std::io::Result<(Client, mpsc::UnboundedReceiver<
     Err(last.unwrap_or_else(|| std::io::Error::other("no daemon")))
 }
 
+/// Another edition of Paw whose daemon is running (they share `~/.paw`, so
+/// only one of them can): a connection to it, and its name.
+pub async fn other_edition() -> Option<(Client, String)> {
+    let (client, _) = Client::connect(&socket_path()).await.ok()?;
+    // One from before there were editions doesn't know the question.
+    let name = client.call("daemon_edition", json!({})).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_else(|| "Paw".into());
+    (name != crate::edition::current().name()).then_some((client, name))
+}
+
+/// Quit another edition (its windows, its agents, its daemon), and wait until it's gone.
+pub async fn quit_other(client: &Client) -> bool {
+    if client.call("daemon_quit", json!({})).await.is_err() {
+        return false;
+    }
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if UnixStream::connect(socket_path()).await.is_err() {
+            return true;
+        }
+    }
+    false
+}
+
 /// The window: keep a connection to the daemon (starting it when it isn't
 /// running) and turn its events into the window's events.
 pub fn start_link(app: &AppHandle) {
@@ -755,7 +774,7 @@ pub fn show_target(app: &AppHandle, target: Value) {
 /// A daemon command from the window (JavaScript's `invoke` passes them here).
 #[tauri::command]
 pub async fn daemon_call(link: tauri::State<'_, Link>, cmd: String, args: Option<Value>) -> Result<Value, String> {
-    if !COMMANDS.contains(&cmd.as_str()) {
+    if !COMMANDS.contains(&cmd.as_str()) && !crate::edition::current().commands().contains(&cmd.as_str()) {
         return Err(format!("“{cmd}” isn't a daemon command"));
     }
     let client = link.current(std::time::Duration::from_secs(15)).await?;

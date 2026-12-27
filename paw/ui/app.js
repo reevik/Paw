@@ -26,12 +26,11 @@ const DAEMON_COMMANDS = new Set([
   "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
   "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_end",
   "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level", "paw_agent_plugins", "paw_agent_plugin_result",
-  "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node", "factory_to_substrate", "harness_new", "harness_delete",
-  "cluster_contexts", "cluster_connect", "cluster_disconnect", "cluster_deploy", "cluster_harness", "cluster_substrate",
-  "kube_kinds", "kube_list", "kube_object", "kube_describe", "kube_logs", "kube_plan", "kube_change",
+  "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
   "events_emit", "events_recent", "events_topics",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
+  ...edition.commands,
 ]);
 const invoke = (cmd, args) => (DAEMON_COMMANDS.has(cmd) ? tauriInvoke("daemon_call", { cmd, args: args ?? {} }) : tauriInvoke(cmd, args));
 const eventHandlers = new Map(); // event → [handler]
@@ -551,10 +550,10 @@ function renderSandboxPill(S) {
   b.classList.toggle("hidden", !show);
   if (!show) return;
   // A factory node's tab: its factory's sandbox, shown (set in the factory, not here).
-  if (S.nodeOf && inCluster(S.nodeOf.factory)) {
+  if (S.nodeOf && isRemote(S.nodeOf.factory)) {
     b.classList.add("on");
     b.textContent = tx("Sandbox");
-    b.title = tx("A sandbox of its own in the cluster, new for each run. It sleeps while the node waits for you.");
+    b.title = elsewhere.words(S.nodeOf.factory).nodeBox;
     return;
   }
   if (S.nodeOf) {
@@ -1514,8 +1513,8 @@ async function interrupt(S) {
   // (With the terminal put away it's the agent's: the program has its own buttons.)
   if (termShown(S) && S.shell != null) return invoke("shell_write_raw", { id: S.shell, data: "\x03" });
   if (feedsCommand(S) && S.shell != null) return invoke("shell_interrupt", { id: S.shell });
-  // A node in the cluster stops with its task, in the factory's view.
-  if (S.nodeOf && inCluster(S.nodeOf.factory)) return isRunning(S) && sys(S, tx("This node works in the cluster: Stop task in the factory's view stops it."));
+  // A node that runs elsewhere stops with its task, in the factory's view.
+  if (S.nodeOf && isRemote(S.nodeOf.factory)) return isRunning(S) && sys(S, elsewhere.words(S.nodeOf.factory).stopNode);
   if (isPaw(S.agent)) return isRunning(S) && invoke("paw_agent_cancel", { id: S.proc }).catch(() => {});
   return stopProc(S);
 }
@@ -7086,7 +7085,6 @@ function runAction(id) {
 // hours, and says when there's a newer one: Download (the DMG), Skip This
 // Version (Settings remembers it), or Remind Me Later (a day later).
 // Paw › Check for Updates… looks now and says so either way.
-const UPDATE_REPO = "reevik/Paw";
 const UPDATE_EVERY = 6 * 3600e3, UPDATE_LATER = 24 * 3600e3;
 let updateShown = false;
 
@@ -7115,11 +7113,12 @@ async function updateAsset(assets) {
 async function checkForUpdates({ manual = false } = {}) {
   if (!manual && settings.general?.check_updates === false) return;
   if (updateShown) return;
+  if (!edition.updates) { if (manual) showUpdate({ error: tx("{name} doesn't look for new versions by itself.", { name: edition.name }) }); return; }
   try { localStorage.setItem("paw.update.checked", String(Date.now())); } catch {}
   const mine = (await invoke("about_info").catch(() => null))?.version;
   let rel;
   try {
-    const r = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, { headers: { Accept: "application/vnd.github+json" } });
+    const r = await fetch(`https://api.github.com/repos/${edition.updates}/releases/latest`, { headers: { Accept: "application/vnd.github+json" } });
     if (!r.ok) throw new Error(r.status === 403 || r.status === 429 ? tx("GitHub asks to wait a little (too many checks)") : `HTTP ${r.status}`);
     rel = await r.json();
   } catch (e) {
@@ -7228,7 +7227,7 @@ function menuState() {
       "factory-lock": has("lock"),
       "factory-reset-layout": has("layout-reset"),
       "factory-edit": has("edit"),
-      "factory-delete": !!f && !inCluster(f.id),
+      "factory-delete": !!f && !isRemote(f.id),
     };
     const key = JSON.stringify(on);
     if (key === menuSent || !window.__TAURI_INTERNALS__) return;

@@ -13,16 +13,13 @@
 //! This file reads and checks factory files; `runner` (below) runs them.
 
 use crate::paw_agent::sandbox::Policy;
-pub use harness::Harness;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub mod harness;
 pub mod node_edit;
 pub mod runner;
-pub mod to_substrate;
 pub mod triggers;
 
 /// The tools Paw Agent has built in; a node may name a subset.
@@ -58,16 +55,16 @@ pub struct Factory {
     /// (`write`, `run`, `network`); `enabled: false` turns it off.
     #[serde(default)]
     pub sandbox: Option<crate::paw_agent::sandbox::Spec>,
-    /// Where it runs: `local` (this computer) or `substrate` (a cluster).
+    /// Where it runs: `local` (this computer) or `substrate` (a cluster, with Paw Enterprise).
     #[serde(default)]
     pub runs_on: RunsOn,
-    /// On Substrate: the repository its nodes work on, instead of `folder`.
+    /// On Substrate: what its nodes work on, instead of `folder`. Like
+    /// `harness`, kept as written: Paw Enterprise reads it (`edition.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<Project>,
-    /// What its nodes' sandboxes have on a cluster (`harness.rs`). On this
-    /// computer nodes use what's installed, so it says nothing here.
+    pub project: Option<serde_json::Value>,
+    /// On Substrate: what its nodes' sandboxes have.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness: Option<Harness>,
+    pub harness: Option<serde_json::Value>,
     pub nodes: Vec<Node>,
 }
 
@@ -78,38 +75,8 @@ pub enum RunsOn {
     /// This computer, with what's installed on it.
     #[default]
     Local,
-    /// A Kubernetes cluster with Agent Substrate: each node in a sandbox with a harness.
+    /// A Kubernetes cluster with Agent Substrate (Paw Enterprise).
     Substrate,
-}
-
-/// The project of a factory on Substrate: a Git repository its nodes get a copy of.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Project {
-    /// Its address (`https://github.com/you/app.git`).
-    pub git: String,
-    /// The branch to start from; left out: the repository's own.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub branch: String,
-    /// Push a finished run's result as `paw/<run>`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub push: bool,
-}
-
-impl Project {
-    fn check(&self) -> Result<(), String> {
-        let bad = |s: &str| s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control());
-        if self.git.trim().is_empty() || bad(&self.git) || !(self.git.contains("://") || self.git.contains('/')) {
-            return Err(format!("The project's git “{}” isn't an address like https://github.com/you/app.git.", self.git));
-        }
-        if self.git.split_once("://").is_some_and(|(_, r)| r.split('/').next().unwrap_or("").contains('@')) && !self.git.starts_with("ssh://") {
-            return Err("The project's address has a sign-in in it. Leave it out: the cluster adds the ones in secrets.".into());
-        }
-        if bad(&self.branch) {
-            return Err(format!("The project's branch “{}” can't be one.", self.branch));
-        }
-        Ok(())
-    }
 }
 
 pub const PARALLEL_MAX: u32 = 20;
@@ -128,11 +95,6 @@ impl Factory {
             return None;
         }
         Some([&self.sandbox, &node.sandbox].into_iter().flatten().fold(settings(), |p, s| s.over(&p)))
-    }
-    /// What a node's sandbox on a cluster has: its own harness over the factory's.
-    #[allow(dead_code)] // for the cluster's operator, and before deploying there
-    pub fn harness_for(&self, node: &Node) -> Harness {
-        [&self.harness, &node.harness].into_iter().flatten().fold(Harness::default(), |base, h| h.over(&base))
     }
     /// Runs triggers may have going at once.
     pub fn parallel_runs(&self) -> usize {
@@ -333,7 +295,7 @@ pub struct Node {
     pub sandbox: Option<crate::paw_agent::sandbox::Spec>,
     /// The node's own harness: what it says over the factory's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness: Option<Harness>,
+    pub harness: Option<serde_json::Value>,
     /// Skills the node may use (by name); unset: all of them.
     #[serde(default)]
     pub skills: Option<Vec<String>>,
@@ -545,41 +507,12 @@ pub fn parse(text: &str) -> Result<Factory, String> {
     Ok(f)
 }
 
-/// What a factory may not have on a cluster (`cluster/`): there's no computer
-/// whose files it could watch.
-#[allow(dead_code)] // not in a node's own program
-pub fn check_for_cluster(f: &Factory) -> Result<(), String> {
-    // All of it at once: not the next one after you changed the first.
-    let (mut files, mut why) = (vec![], vec![]);
-    for n in &f.nodes {
-        match n.wait.as_ref().map(|w| w.kind()) {
-            Some(Ok(WaitKind::File(_))) => files.push(format!("“{}”", n.id)),
-            _ => {}
-        }
-    }
-    match files.as_slice() {
-        [] => {}
-        [one] => why.push(format!("{one} waits for a file.")),
-        [some @ .., last] => why.push(format!("{} and {last} wait for a file.", some.join(", "))),
-    }
-    if !why.is_empty() {
-        why.push("On a cluster a node can wait for a command, your approval, a time or a webhook.".into());
-    }
-    if let Some(t) = f.trigger.as_ref().filter(|t| t.watch.is_some() || t.file.is_some()) {
-        why.push(format!("Its trigger watches {}. On a cluster a factory starts on a schedule, a webhook or a topic.", if t.watch.is_none() { "a file" } else if t.file.is_none() { "a command" } else { "a command and a file" }));
-    }
-    if why.is_empty() { Ok(()) } else { Err(why.join(" ")) }
-}
-
 pub fn check(f: &Factory) -> Result<(), String> {
     if f.name.trim().is_empty() {
         return Err("The factory needs a name.".into());
     }
     if let Some(sb) = &f.sandbox {
         sb.check()?;
-    }
-    if let Some(h) = &f.harness {
-        h.check().map_err(|e| format!("The factory: {e}"))?;
     }
     if f.parallel.is_some_and(|p| p == 0 || p > PARALLEL_MAX) {
         return Err(format!("parallel should be 1 to {PARALLEL_MAX} runs."));
@@ -621,12 +554,6 @@ pub fn check(f: &Factory) -> Result<(), String> {
                 return Err(at("sandbox is for agent nodes, not wait nodes (a wait's command runs without one).".into()));
             }
             sb.check().map_err(at)?;
-        }
-        if let Some(h) = &n.harness {
-            if n.wait.is_some() && !n.works() {
-                return Err(at("harness is for nodes that run something: agents, and waits for a command.".into()));
-            }
-            h.check().map_err(at)?;
         }
         if n.approve && n.wait.is_some() {
             return Err(at("approve is for agent nodes, not wait nodes.".into()));
@@ -692,25 +619,10 @@ pub fn check(f: &Factory) -> Result<(), String> {
     if topo_order(&f.nodes).is_none() {
         return Err("The nodes need each other in a circle.".into());
     }
-    // (The operator gives every factory a folder: the project's in its sandboxes.)
-    let there = crate::paw_agent::OWN_FOLDERS;
-    if let Some(p) = &f.project {
-        if f.runs_on == RunsOn::Local && !there {
-            return Err("project is for factories on Substrate (runs_on: substrate). On this computer it's folder.".into());
-        }
-        p.check()?;
+    if f.project.is_some() && f.runs_on == RunsOn::Local && !crate::paw_agent::OWN_FOLDERS {
+        return Err("project is for factories on Substrate (runs_on: substrate). On this computer it's folder.".into());
     }
-    if f.runs_on == RunsOn::Substrate && !there {
-        if !f.folder.trim().is_empty() {
-            return Err("It runs on Substrate, where your folders aren't: write project: { git: … } instead of folder, or leave it out to start with an empty project.".into());
-        }
-        if f.harness.is_none() {
-            if let Some(n) = f.nodes.iter().find(|n| n.works() && n.harness.is_none()) {
-                return Err(format!("It runs on Substrate, so “{}” needs a harness: harness: basic, or one of your own.", n.id));
-            }
-        }
-        check_for_cluster(f)?;
-    }
+    crate::edition::current().check_factory(f)?;
     if let Some(Repeat::With(o)) = &f.repeat {
         if let Some(a) = &o.after {
             if parse_duration(a).is_none() {
@@ -855,7 +767,7 @@ pub fn load(id: &str, path: &Path) -> Found {
 }
 
 /// When a file was last changed (ms).
-fn modified(path: &Path) -> u64 {
+pub fn modified(path: &Path) -> u64 {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
@@ -910,7 +822,7 @@ pub fn with_parallel(text: &str, n: u32) -> String {
 }
 
 /// A factory's file, by its id.
-fn factory_path(id: &str) -> Result<PathBuf, String> {
+pub fn factory_path(id: &str) -> Result<PathBuf, String> {
     let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder (~/.paw).")?;
     valid_id(id)
         .then(|| ["yaml", "yml"].iter().map(|e| d.join(format!("{id}.{e}"))).find(|p| p.is_file()))
@@ -950,7 +862,7 @@ pub fn delete(id: &str) -> Result<Vec<PathBuf>, String> {
 
 /// Move a file or folder to the Trash (Finder's Put Back works).
 #[cfg(target_os = "macos")]
-pub(crate) fn to_trash(p: &Path) -> Result<(), String> {
+pub fn to_trash(p: &Path) -> Result<(), String> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
     let url = NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
     NSFileManager::defaultManager()
@@ -960,7 +872,7 @@ pub(crate) fn to_trash(p: &Path) -> Result<(), String> {
 
 /// The freedesktop Trash (the file manager's Restore works).
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn to_trash(p: &Path) -> Result<(), String> {
+pub fn to_trash(p: &Path) -> Result<(), String> {
     trash::delete(p).map_err(|e| e.to_string())
 }
 
@@ -981,18 +893,22 @@ pub fn find(dir: &Path, which: &str) -> Result<(String, Factory), String> {
     }
 }
 
-/// A new factory file from the template; its id (the file name).
-pub fn create(name: &str, on: RunsOn) -> Result<String, String> {
+/// Where a new factory runs: here.
+pub const HERE: &str = "folder: ~";
+
+/// A new factory file from the template, with the lines that say where it
+/// runs; its id (the file name).
+pub fn create(name: &str, place: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Give the factory a name.".into());
     }
     let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder (~/.paw).")?;
-    new_file(&d, name, "factory", &template(&name.replace('"', "'"), on))
+    new_file(&d, name, "factory", &template(&name.replace('"', "'"), place))
 }
 
 /// A new file in a folder, named after `name` (`-2` when there's one already): its id.
-fn new_file(d: &Path, name: &str, or: &str, text: &str) -> Result<String, String> {
+pub fn new_file(d: &Path, name: &str, or: &str, text: &str) -> Result<String, String> {
     let mut base: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     base = base.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
     if base.is_empty() {
@@ -1012,44 +928,8 @@ fn new_file(d: &Path, name: &str, or: &str, text: &str) -> Result<String, String
     Ok(id)
 }
 
-/// A copy of a factory that runs on Substrate: what's different in it, and
-/// with `make`, its id (else it's only looked at).
-pub fn to_substrate(id: &str, make: bool) -> Result<(to_substrate::Notes, Option<String>), String> {
-    let path = factory_path(id)?;
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let name = format!("{} on Substrate", parse(&text)?.name.trim());
-    let (new, notes) = to_substrate::copy(&text, &name)?;
-    let made = if make { Some(new_file(path.parent().unwrap_or(Path::new(".")), &name, "factory", &new)?) } else { None };
-    Ok((notes, made))
-}
-
-/// A new harness file: its name.
-pub fn create_harness(name: &str) -> Result<String, String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("Give the harness a name.".into());
-    }
-    let d = harness::dir().ok_or("Paw can't find its folder (~/.paw).")?;
-    // “basic” is Paw's own.
-    let as_file = if name.eq_ignore_ascii_case(harness::BASIC) { "my-basic" } else { name };
-    new_file(&d, as_file, "harness", &harness::template(name))
-}
-
-/// Move a harness's file to the Trash.
-pub fn delete_harness(id: &str) -> Result<(), String> {
-    let d = harness::dir().ok_or("Paw can't find its folder (~/.paw).")?;
-    let f = harness::load_all(&d).into_iter().find(|h| h.id == id).ok_or(format!("There's no harness “{id}”."))?;
-    to_trash(&f.path).map_err(|e| format!("Paw couldn't move {} to the Trash: {e}", f.path.display()))
-}
-
 /// The file a new factory starts from.
-pub fn template(name: &str, on: RunsOn) -> String {
-    let place = match on {
-        RunsOn::Local => "folder: ~",
-        RunsOn::Substrate => {
-            "runs_on: substrate\nharness: basic   # its tools: basic, or a harness of your own (docs/harnesses.md)\n# project: { git: https://github.com/you/app.git }   # left out: it starts with an empty project"
-        }
-    };
+pub fn template(name: &str, place: &str) -> String {
     format!(
         r#"# A Paw factory: nodes that agents work through, in order or side by side.
 # Docs: https://github.com/reevik/Paw/blob/main/docs/factories.md
@@ -1198,57 +1078,17 @@ nodes:
     }
 
     #[test]
-    fn a_harness_says_what_a_sandbox_on_a_cluster_has() {
-        let with = |top: &str, node: &str| parse(&format!("name: x\n{top}nodes:\n  - {{ id: a, prompt: p{node} }}\n"));
-        let of = |top: &str, node: &str| {
-            let f = with(top, node).unwrap();
-            f.harness_for(&f.nodes[0])
-        };
-        assert_eq!(of("", ""), Harness::default());
-        // Key by key, the node's over the factory's; an empty list is none.
-        let top = "harness: { packages: [github-cli, nodejs=22.1-r0], setup: npm ci, egress: [registry.npmjs.org], secrets: [github] }\n";
-        let h = of(top, ", harness: { packages: [python3], secrets: [] }");
-        assert_eq!((h.packages.unwrap(), h.setup.as_deref(), h.secrets.unwrap()), (vec!["python3".to_string()], Some("npm ci"), vec![]));
-        assert_eq!(h.egress.unwrap(), ["registry.npmjs.org"]);
-        // One without it stays without it when written.
-        assert!(serde_json::to_value(with("", "").unwrap()).unwrap().get("harness").is_none());
-        assert!(with("", ", harness: { agent: paw, egress: ['*.example.com'] }").is_ok());
-        let wrong = |h: &str| with("", &format!(", harness: {h}")).unwrap_err();
-        assert!(wrong("{ agent: claude-code }").contains("yet"));
-        assert!(wrong("{ agent: x }").contains("Node “a”: its harness names"));
-        assert!(wrong("{ packages: ['--allow-untrusted'] }").contains("name of a package"));
-        assert!(wrong("{ packages: ['jq; ls'] }").contains("name of a package"));
-        for h in ["https://example.com", "example.com/x", "localhost", "a..b", "'*'", "-x.com"] {
-            assert!(wrong(&format!("{{ egress: [{h}] }}")).contains("a host's name"), "{h}");
-        }
-        assert!(wrong("{ secrets: ['ghp_ABC'] }").contains("never the secret itself"));
-        // By name, for all of it or for one; a wait for a command has one too, other waits don't.
-        assert_eq!(of("harness: node-tools\n", ", harness: { secrets: [github] }"), serde_yaml::from_str("{ use: node-tools, secrets: [github] }").unwrap());
-        assert!(parse("name: x\nnodes:\n  - { id: w, wait: 'true', harness: basic }\n").is_ok());
-        assert!(parse("name: x\nnodes:\n  - { id: w, wait: { approval: '' }, harness: basic }\n").unwrap_err().contains("run something"));
-    }
-
-    #[test]
-    fn a_factory_on_substrate_has_a_harness_and_none_of_this_computers_files() {
+    fn a_factory_on_substrate_is_read_but_not_run_here() {
         if crate::paw_agent::OWN_FOLDERS {
-            return; // the app's rule; the operator's is another
+            return; // the app's rule; a cluster runs what it has
         }
-        let with = |top: &str| parse(&format!("name: x\n{top}nodes:\n  - {{ id: a, prompt: p }}\n  - {{ id: w, needs: [a], wait: 'gh pr checks' }}\n"));
-        assert_eq!(with("").unwrap().runs_on, RunsOn::Local);
-        assert_eq!(with("runs_on: substrate\nharness: basic\n").unwrap().runs_on, RunsOn::Substrate);
-        let wrong = |top: &str| with(&format!("runs_on: substrate\n{top}")).unwrap_err();
-        assert!(wrong("").contains("“a” needs a harness"));
-        assert!(wrong("harness: basic\nfolder: ~/x\n").contains("instead of folder"));
-        assert!(wrong("harness: basic\ntrigger: { file: ~/x }\n").contains("watches a file"));
-        assert!(with("runs_on: mars\n").is_err());
-        // Its project is a repository, without a sign-in in its address.
-        let p = with("runs_on: substrate\nharness: basic\nproject: { git: 'https://github.com/a/b.git', branch: main }\n").unwrap().project.unwrap();
-        assert_eq!((p.git.as_str(), p.branch.as_str(), p.push), ("https://github.com/a/b.git", "main", false));
-        assert!(with("project: { git: 'https://github.com/a/b.git' }\n").unwrap_err().contains("it's folder"));
-        assert!(wrong("harness: basic\nproject: { git: 'https://me:x@github.com/a/b.git' }\n").contains("sign-in in it"));
-        assert!(wrong("harness: basic\nproject: { git: '--upload-pack=x/y' }\n").contains("isn't an address"));
-        // Each node its own does too.
-        assert!(parse("name: x\nruns_on: substrate\nnodes:\n  - { id: a, prompt: p, harness: basic }\n").is_ok());
+        let f = parse("name: x\nruns_on: substrate\nharness: { use: node-tools, secrets: [github] }\nproject: { git: 'https://github.com/a/b.git' }\nnodes:\n  - { id: a, prompt: p, harness: basic }\n").unwrap();
+        assert!(!f.runs_here());
+        assert_eq!((f.harness.unwrap()["use"].as_str(), f.nodes[0].harness.as_ref().unwrap().as_str()), (Some("node-tools"), Some("basic")), "as written");
+        assert!(parse("name: x\nruns_on: mars\nnodes:\n  - { id: a, prompt: p }\n").is_err());
+        assert!(parse("name: x\nproject: { git: 'https://github.com/a/b.git' }\nnodes:\n  - { id: a, prompt: p }\n").unwrap_err().contains("it's folder"));
+        // One without them stays without them when written.
+        assert!(serde_json::to_value(parse("name: x\nnodes:\n  - { id: a, prompt: p }\n").unwrap()).unwrap().get("harness").is_none());
     }
 
     #[test]
@@ -1313,8 +1153,7 @@ nodes:
 
     #[test]
     fn the_template_is_a_valid_factory() {
-        assert_eq!(parse(&template("My factory", RunsOn::Substrate)).unwrap().runs_on, RunsOn::Substrate);
-        let f = parse(&template("My factory", RunsOn::Local)).unwrap();
+        let f = parse(&template("My factory", HERE)).unwrap();
         assert_eq!(f.name, "My factory");
         assert_eq!(topo_order(&f.nodes).unwrap().len(), 3);
     }

@@ -2,12 +2,7 @@
 
 A factory is a pipeline of agents that you describe once in a YAML file. Paw runs it in the background, so a run keeps going when the window is closed. Each **node** is one agent with its own task, model, skills, tools and MCP servers, or a **wait** that holds the run until something happens: a command succeeds, you approve, a file changes, an alert calls its webhook, or a time of day comes. Triggers start runs; waits resume them.
 
-A factory is one of two kinds, and the sidebar has a section for each:
-
-- **Local:** runs on this computer, in the [sandbox](sandbox.md) of your settings, with what's installed here.
-- **Substrate:** runs in a [Kubernetes cluster](../cluster/README.md), each node in a sandbox of its own whose tools come from a [harness](harnesses.md). See [Factories on Substrate](#factories-on-substrate).
-
-Factory files live in `~/.paw/factories/<id>.yaml`: the file name is the factory's **id** (`error-spike`), which webhooks, run folders and `/factory` use; `name` is what you see. The sidebar's **Factories** section lists them. Click one to open it, or press **+** to make a new one of either kind. In a tab, `/factories` lists them and `/factory new <name>` makes one.
+Factory files live in `~/.paw/factories/<id>.yaml`: the file name is the factory's **id** (`error-spike`), which webhooks, run folders and `/factory` use; `name` is what you see. The sidebar's **Factories** section lists them. Click one to open it, or press **+** to make a new one. In a tab, `/factories` lists them and `/factory new <name>` makes one.
 
 To delete a factory, right-click it in the sidebar and choose **Delete factory…**, or type `/factory delete <name>`. Paw asks first, in the tab: **Delete** or **No** (or type `y` / `n`; Esc is no). Then its runs that are going stop, its trigger stops listening and its tabs close. Its file and its run history (`~/.paw/factories/<id>/`) go to the Trash, where Finder's **Put Back** restores them. What you always allowed for it is removed too, so a new factory with the same name starts afresh.
 
@@ -29,7 +24,6 @@ A factory opens in a tab that looks like a plan's:
 
 ```yaml
 name: Error spike responder          # required
-runs_on: local                       # local (the default) or substrate
 description: Triage error spikes, fix critical ones, write a note.
 folder: ~/Developer/my-service       # where the nodes work (default ~)
 model: anthropic/claude-sonnet-5-5   # default model for nodes (else Settings' default)
@@ -115,7 +109,6 @@ A wait node with one of these resumes the run when that happens. Only what happe
 | `edits` | `false`: the node only reads (Paw Agent's read-only level). |
 | `approval` | `ask`, `edits`, `auto`, `plan` or `full`. Overrides the factory's level. |
 | `sandbox` | This node's own sandbox, over the factory's. See [Sandbox](#sandbox). |
-| `harness` | On Substrate: what this node's sandbox has, over the factory's. See [Harness](#harness). |
 | `skills` | Only these skills, by name. |
 | `tools` | Only these built-in tools: `read`, `edit`, `write`, `search`, `list`, `shell`. `[]` gives none. |
 | `mcp` | Only these MCP servers, by name. |
@@ -123,7 +116,7 @@ A wait node with one of these resumes the run when that happens. Only what happe
 | `loop` | Send the run back to an earlier node until this node's answer meets `until`, for at most `max` rounds. |
 | `approve` | `true`: when it's done, the run waits for you to approve its answer (you can edit it) or reject it. |
 
-**Right-click a node** in the diagram to see and change the common ones without opening the file: its model, sandbox (default, on, on without network, off; on Substrate its harness instead) and approval level, whether it only reads, and whether its answer waits for your approval. **Default** takes the setting out of the file, so the factory's (or Settings') counts again. Paw changes only that setting in the file; your comments and the rest stay. A run keeps the settings it started with, also when you retry one of its nodes: a change counts from the next run. A wait node runs no agent, so it has none of these.
+**Right-click a node** in the diagram to see and change the common ones without opening the file: its model, sandbox (default, on, on without network, off) and approval level, whether it only reads, and whether its answer waits for your approval. **Default** takes the setting out of the file, so the factory's (or Settings') counts again. Paw changes only that setting in the file; your comments and the rest stay. A run keeps the settings it started with, also when you retry one of its nodes: a change counts from the next run. A wait node runs no agent, so it has none of these.
 
 ### Loops
 
@@ -151,46 +144,13 @@ When the answer doesn't meet `until`, `back_to`, the looping node and every node
 
 A `sandbox:` section gives the factory's nodes their own [sandbox](sandbox.md): `write` (folders it may also change), `run` (only these programs) and `network` (`true`, `false`, or the programs that may use it). Without it, Settings › Sandbox decides. A node can have a `sandbox:` of its own with the same keys: what it says goes over the factory's, for that node only (`sandbox: { network: false }`, or `sandbox: { enabled: false }` for none). A project's `.paw/sandbox.yaml` can make it stricter.
 
-### Harness
-
-Only for a factory that runs on Substrate: what its nodes' sandboxes have there. `harness: node-tools` names one with a file of its own, and a factory or a node can also write its own in place. All of it is in [Harnesses](harnesses.md). A Local factory uses what's installed, and ignores it.
-
 ### Approvals
 
 Nodes run without a window, so pick approval levels that let them work on their own. `auto` (the default for nodes that change files) allows edits inside the folder and safe commands. When a node does need you, it shows **needs you** and a badge in the sidebar. Its approval waits in the factory view until you answer it. **Allow** lets that one call through. **Always allow** remembers it for the factory in the folder its run works in: its other nodes, later rounds and later runs there don't ask again (in another folder they ask once there too). Nodes also get what you allowed for Paw Agent in that folder from a tab (**Always in this folder**). **Settings › Agents › Paw Agent** lists these rules, the factories' marked with their name, and removes them.
 
-## Factories on Substrate
+## Factories that need Paw Enterprise
 
-```yaml
-name: Ship it
-runs_on: substrate
-project: { git: "https://github.com/you/app.git", branch: main, push: true }
-harness: node-tools
-nodes:
-  - id: fix
-    prompt: Fix the issue in the task.
-    harness: { secrets: [github] }
-  - id: checks
-    needs: [fix]
-    wait: "gh pr checks"
-    every: 1m
-    timeout: 30m
-    harness: { secrets: [github] }
-```
-
-**+ › New Substrate Factory…** makes one. **Deploy to cluster** in its view puts it into the cluster Paw is connected to (⋯ › **Connect to a Cluster…**), and from then on its view shows the runs there and starts them. Until it's deployed it doesn't run. When you change the file afterwards, the view says **changed since it was deployed**: runs start with what the cluster has until you deploy it again.
-
-What's different from a Local one:
-
-- **`project`** instead of `folder`: a Git repository each run starts from (`branch` left out: its default branch). Without it a run starts with an empty project. `push: true` pushes a finished run's result as the branch `paw/<run>`. A private repository, and `push`, need a sign-in for its host among the nodes' `secrets`.
-- **Files go from node to node with Git.** Each node starts on the branch and with the commits of the nodes before it. `origin` is the project's address, so a node with the sign-in can push and open a pull request itself.
-- **A command wait** runs in a sandbox of its own with its harness, on the branch and files of the nodes before it. It sleeps between checks that are 20 seconds or more apart.
-- **No files or commands of your computer:** a trigger can be `every`, `at`, `webhook` or `topic`, not `file` or `watch`, and a node can't wait for a file.
-- **Your skills and MCP servers** aren't there.
-
-To test one on your own computer, deploy it to a cluster that runs there, such as minikube.
-
-**From Local to Substrate:** **Make a Substrate copy** in a Local factory's view writes a second file that runs on Substrate, and leaves the first as it is. Paw says beforehand what won't come along (its folder, a file trigger) and what its nodes name that the harness has to have.
+A file with `runs_on: substrate` is for a Kubernetes cluster, where Paw Enterprise deploys and runs it. Paw lists it in a **Substrate** section of its own, shows its diagram and lets you change its file, but doesn't run it. `project` and `harness` belong to such a file. A factory without `runs_on` (or with `runs_on: local`) runs on this computer.
 
 ## Starting runs from a chat
 

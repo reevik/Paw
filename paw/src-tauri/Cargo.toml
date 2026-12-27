@@ -6,6 +6,14 @@ rust-version = "1.97.1"
 description = "Orchestrate multiple agent processes in a native window"
 license = "MIT"
 
+# The app without its main: another edition is built on it (src/edition.rs).
+[lib]
+name = "paw_lib"
+
+[[bin]]
+name = "paw"
+path = "src/main.rs"
+
 [features]
 default = []
 # The CLI process agents (Claude Code, Codex, …). Off: every tab runs Paw Agent.

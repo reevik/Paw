@@ -71,7 +71,7 @@ pub fn tab_window_open(app: AppHandle, state: State<'_, TabWindows>, tabs: Vec<V
     let b = b.traffic_light_position(tauri::LogicalPosition::new(18.0, 22.0));
     let b = b
         .theme(crate::registry::window_theme(&mode))
-        .title(if title.trim().is_empty() { "Paw".to_string() } else { title })
+        .title(if title.trim().is_empty() { crate::edition::current().name().to_string() } else { title })
         .inner_size(w, h)
         .min_inner_size(520.0, 360.0);
     let b = match bounds.filter(|b| b.x.is_finite() && b.y.is_finite()) {

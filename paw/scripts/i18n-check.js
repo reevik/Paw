@@ -5,6 +5,7 @@
 //
 //   node paw/scripts/i18n-check.js            # all of ui/*.js
 //   node paw/scripts/i18n-check.js app.js     # one file
+//   node paw/scripts/i18n-check.js --with <folder>   # another edition's scripts, and its i18n/{de,tr}/*.js
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -13,15 +14,17 @@ const vm = require("vm");
 const ui = path.join(__dirname, "..", "ui");
 const ctx = { I18N: { dicts: { de: {}, tr: {} }, add(l, e) { Object.assign((this.dicts[l] ??= {}), e); } } };
 vm.createContext(ctx);
-for (const lang of ["de", "tr"]) {
-  for (const f of fs.readdirSync(path.join(ui, "i18n", lang)).filter((f) => f.endsWith(".js"))) {
-    try { vm.runInContext(fs.readFileSync(path.join(ui, "i18n", lang, f), "utf8"), ctx, { filename: `${lang}/${f}` }); }
+const args = process.argv.slice(2);
+const own = args[0] === "--with" ? path.resolve(args.splice(0, 2)[1]) : null;
+for (const lang of ["de", "tr"]) for (const dir of [ui, own].filter(Boolean)) {
+  for (const f of fs.readdirSync(path.join(dir, "i18n", lang)).filter((f) => f.endsWith(".js"))) {
+    try { vm.runInContext(fs.readFileSync(path.join(dir, "i18n", lang, f), "utf8"), ctx, { filename: `${lang}/${f}` }); }
     catch (e) { console.log(`✗ i18n/${lang}/${f}: ${e.message}`); process.exitCode = 1; }
   }
 }
 const dicts = ctx.I18N.dicts;
 
-const files = process.argv.slice(2).length ? process.argv.slice(2) : fs.readdirSync(ui).filter((f) => f.endsWith(".js") && f !== "i18n.js");
+const files = args.length ? args : fs.readdirSync(own ?? ui).filter((f) => f.endsWith(".js") && f !== "i18n.js");
 // Each tx( call's first argument: every string literal in it is a key (so
 // tx(n === 1 ? "{n} step" : "{n} steps", …) counts both).
 function firstArgStrings(src, at) {
@@ -46,7 +49,7 @@ function firstArgStrings(src, at) {
 const unescape = (raw) => { try { return JSON.parse(`"${raw.replace(/\\'/g, "'").replace(/\\`/g, "`").replace(/(^|[^\\])"/g, '$1\\"')}"`); } catch { return raw; } };
 let keys = 0, missing = 0;
 for (const f of files) {
-  const src = fs.readFileSync(path.join(ui, f), "utf8");
+  const src = fs.readFileSync(path.join(own ?? ui, f), "utf8");
   for (const m of src.matchAll(/\btx\(/g)) {
     const line = src.slice(0, m.index).split("\n").length;
     const strs = firstArgStrings(src, m.index + m[0].length);

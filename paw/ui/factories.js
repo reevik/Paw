@@ -9,21 +9,16 @@
 //
 // Loaded before app.js; everything here only runs when app.js calls it.
 
-const factoryState = { dir: "", list: [], runs: new Map(), loaded: false, loading: null, triggers: { factories: {} }, cluster: null, harnesses: [], copies: new Map() };
+const factoryState = { dir: "", list: [], runs: new Map(), loaded: false, loading: null, triggers: { factories: {} } };
 
-// Factories that run on a Kubernetes cluster (src-tauri/src/cluster.rs) are in
-// the same list, told apart by their id. Their file and folders aren't here.
-const inCluster = (id) => String(id ?? "").startsWith("cluster:");
-/** The factory's name without that. */
-const plainId = (id) => String(id ?? "").replace(/^cluster:/, "");
-// A factory runs on this computer (Local) or on Substrate (runs_on: substrate
-// in its file). One of those with a file here is in the list once, with its
-// file; what the cluster has of it is its copy (`deployed`: { id, same }).
-const onSubstrate = (id) => { const f = factoryById(id); return inCluster(id) || !!f?.substrate || f?.factory?.runs_on === "substrate"; };
-/** What its runs and its trigger go by: its copy in the cluster, once deployed. */
-const runsAs = (id) => factoryById(id)?.deployed?.id ?? id;
-/** The factory here a copy in the cluster is of, if there's one. */
-const localOf = (id) => (inCluster(id) && factoryState.list.find((f) => f.deployed?.id === id)?.id) || id;
+// A factory runs on this computer or, with runs_on: substrate in its file, in
+// a cluster. What Paw does about those is in edition.js (Paw Enterprise's).
+/** Runs elsewhere, and its file isn't here. */
+const isRemote = (id) => elsewhere.isRemote(id);
+/** Doesn't run on this computer. */
+const isElsewhere = (id) => { const f = factoryById(id); return isRemote(id) || !!f?.substrate || f?.factory?.runs_on === "substrate"; };
+/** How it stands (see elsewhere.state). */
+const placeState = (id) => (isElsewhere(id) ? elsewhere.state(id) : { short: "", idle: tx("ready"), runs: true, primary: true, failed: "", where: "", badge: "", note: "" });
 
 const RUN_STATE_TEXT = { running: tx("running"), done: tx("done"), failed: tx("failed"), stopped: tx("stopped") };
 
@@ -32,17 +27,9 @@ function loadFactories() {
   factoryState.loading ??= invoke("factory_list", { model: defaultPawModel() || null })
     .then((r) => {
       factoryState.dir = r.dir ?? "";
-      const all = r.factories ?? [];
-      const copies = new Set(all.map((f) => f.deployed?.id).filter(Boolean));
-      factoryState.copies = new Map(all.filter((f) => copies.has(f.id)).map((f) => [f.id, f]));
-      factoryState.list = all.filter((f) => !copies.has(f.id));
-      factoryState.harnesses = r.harnesses ?? [];
-      for (const S of sessions.values()) if (S.factory) S.factory.id = localOf(S.factory.id);
+      factoryState.list = elsewhere.loaded(r);
+      for (const S of sessions.values()) if (S.factory) S.factory.id = elsewhere.localOf(S.factory.id);
       if (r.triggers) factoryState.triggers = r.triggers;
-      factoryState.cluster = r.cluster ?? null;
-      // The cluster's runs go with it (disconnected, or another one).
-      const here = new Set((r.runs ?? []).map((x) => x.id));
-      for (const [id, x] of factoryState.runs) if (inCluster(x.factory) && !here.has(id)) factoryState.runs.delete(id);
       for (const run of r.runs ?? []) {
         // Lists come without the nodes' logs: keep the ones we have.
         const old = factoryState.runs.get(run.id);
@@ -89,14 +76,10 @@ function initFactories() {
   });
   listen("factory:triggers", ({ payload }) => {
     if (!payload?.triggers) return;
-    // Only the ones here: the cluster's stay.
-    const theirs = Object.entries(factoryState.triggers.factories ?? {}).filter(([id]) => inCluster(id));
-    factoryState.triggers = { ...payload.triggers, factories: { ...payload.triggers.factories, ...Object.fromEntries(theirs) } };
+    // These are the ones here: others stay.
+    factoryState.triggers = { ...payload.triggers, factories: { ...payload.triggers.factories, ...elsewhere.triggers() } };
     renderFactoryTabs();
   });
-  // Connected, disconnected, or other factories in the cluster. (A list that's
-  // on its way may be from before that.)
-  listen("factory:cluster", async () => { await factoryState.loading; loadFactories(); });
   // Countdowns to the next scheduled run.
   setInterval(() => { if (curS()?.factory && Object.keys(factoryState.triggers.factories ?? {}).length) renderFactoryTabs(); }, 15000);
   // Factory files change outside Paw too (an editor, an agent): look again.
@@ -105,15 +88,16 @@ function initFactories() {
   setInterval(() => lookAtEdited().catch(() => {}), 2000);
   $("factories-add")?.addEventListener("click", (e) => {
     e.stopPropagation();
-    const r = e.currentTarget.getBoundingClientRect();
-    contextMenu(r.left, r.bottom + 4, NEW_KINDS.map((k) => ({ label: NEW_TEXT[k], sub: NEW_SUB[k], run: () => askFactoryName(k) })), { stack: true });
+    const r = e.currentTarget.getBoundingClientRect(), kinds = newKinds();
+    if (kinds.length === 1) return askFactoryName();
+    contextMenu(r.left, r.bottom + 4, kinds.map((k) => ({ label: k.label, sub: k.sub, run: () => askFactoryName(k.id) })), { stack: true });
   });
   $("factories-more")?.addEventListener("click", (e) => {
     e.stopPropagation();
     const r = e.currentTarget.getBoundingClientRect();
     factoriesMoreMenu(r.left, r.bottom + 4);
   });
-  setInterval(() => { const S = curS(); if (S?.factory && onSubstrate(S.factory.id) && factoryState.cluster?.state === "connected") clusterDetails(shownRun(S)); }, CLUSTER_LOOK_MS);
+  elsewhere.init();
   loadFactories();
 }
 
@@ -137,7 +121,7 @@ async function editFactoryFile(S, f) {
  *  One more look after the tab closes (:wq saves and closes at once). */
 let editedBefore = new Set();
 async function lookAtEdited() {
-  const files = [...factoryState.list, ...factoryState.harnesses];
+  const files = [...factoryState.list, ...elsewhere.files()];
   const now = new Set(files.map((f) => f.path).filter(Boolean)
     .filter((p) => terminalEditing(p) || [...sessions.values()].some((T) => T.plugin?.file === p)));
   const paths = new Set([...now, ...editedBefore]);
@@ -150,7 +134,7 @@ async function lookAtEdited() {
 }
 
 // ---------- the sidebar's Factories section ----------
-const triggerOf = (id) => factoryState.triggers.factories?.[runsAs(id)] ?? null;
+const triggerOf = (id) => factoryState.triggers.factories?.[elsewhere.runsAs(id)] ?? null;
 /** What a wait node waits for: { kind, text } (wait: "<command>", or wait: { command | approval | file | webhook | at }). */
 function waitOf(node) {
   const w = node?.wait;
@@ -163,30 +147,18 @@ function waitOf(node) {
 }
 const TRIGGER_WORD = { watch: tx("Watching"), every: tx("Scheduled"), at: tx("Scheduled"), webhook: tx("Webhook"), file: tx("Watching files"), repeat: tx("Repeating") };
 
-/** How a Substrate factory with a file here stands in the cluster ("" for others). */
-function deployState(id) {
-  const c = factoryState.cluster;
-  if (inCluster(id) || !onSubstrate(id)) return "";
-  const d = factoryById(id)?.deployed;
-  return d ? (d.same ? "same" : "changed") : !c ? "offline" : c.state === "connected" ? "new" : "";
-}
-/** Why the operator can't run what the cluster has of it, if it can't. */
-const clusterProblem = (id) => { const f = factoryById(id); return (f?.deployed ?? f)?.problem || ""; };
-const DEPLOY_TEXT = { same: tx("deployed"), changed: tx("changed"), new: tx("not deployed"), offline: tx("no cluster") };
-
 function factoryStatus(id) {
   const f = factoryById(id);
   const run = runsOf(id)[0];
   const t = triggerOf(id);
-  const going = runsOf(id).filter((r) => r.state === "running");
+  const going = runsOf(id).filter((r) => r.state === "running"), place = placeState(id);
   if (f?.error) return tx("Can't be read · fix the file");
-  if (clusterProblem(id) && !going.length) return tx("The cluster can't run it");
+  if (place.failed && !going.length) return place.failed;
   if (going.length > 1) return tx("{n} runs going", { n: going.length });
   if (going.length) return tx("Running · {progress}", { progress: runProgress(going[0]) });
   const trig = t ? (t.paused ? tx("Paused") : TRIGGER_WORD[t.kinds[0]] ?? tx("Armed")) : "";
-  const where = deployState(id);
-  const last = run ? tx("{state} {when}", { state: RUN_STATE_TEXT[run.state] ?? run.state, when: fmtWhen(run.started_at) }) : f && !["new", "offline"].includes(where) ? tx("never run") : "";
-  return [DEPLOY_TEXT[where], trig, last].filter(Boolean).join(" · ");
+  const last = run ? tx("{state} {when}", { state: RUN_STATE_TEXT[run.state] ?? run.state, when: fmtWhen(run.started_at) }) : f && place.runs ? tx("never run") : "";
+  return [place.short, trig, last].filter(Boolean).join(" · ");
 }
 
 /** "in 12m", "in 3h 5m". */
@@ -207,13 +179,10 @@ function repeatText(r) {
   return goOn ? tx("Starts again when a run finishes, even a failed one") : tx("Starts again when a run finishes; a failed run stops the loop");
 }
 
-/** Where programs in the cluster reach its webhooks and topics. */
-const CLUSTER_HOOKS = "http://paw-operator.paw-system.svc";
-
 function triggerHtml(id, def) {
-  const t = def.trigger ?? {};
+  const t = def.trigger ?? {}, there = isElsewhere(id) ? elsewhere.words(id) : null;
   const rep = def.repeat && def.repeat !== false ? repeatText(def.repeat) : "";
-  if (!def.trigger && !rep) return `<label class="tk-lbl">${tx("Trigger")}</label><div class="tk-dim">${onSubstrate(id) ? tx("Manual: Run a task. Add a trigger to the file (every, at, webhook or topic) to start runs on their own, or repeat: true to loop.") : tx("Manual: Run a task. Add a trigger to the file (every, at, watch, webhook, file or topic) to start runs on their own, or repeat: true to loop.")}</div>`;
+  if (!def.trigger && !rep) return `<label class="tk-lbl">${tx("Trigger")}</label><div class="tk-dim">${there ? there.manual : tx("Manual: Run a task. Add a trigger to the file (every, at, watch, webhook, file or topic) to start runs on their own, or repeat: true to loop.")}</div>`;
   const st = triggerOf(id);
   const rows = [];
   if (t.watch) rows.push(tx("When <code>{cmd}</code> starts succeeding (checked every {every})", { cmd: esc(t.watch), every: esc(t.every) }));
@@ -230,16 +199,15 @@ function triggerHtml(id, def) {
     const queued = par === 1 ? tx("<b>{n} queued</b> · runs of this factory go one at a time", { n: st.waiting })
       : tx("<b>{n} queued</b> · runs of this factory go {par} at a time", { n: st.waiting, par });
     parts.push(`<div class="fa-waiting"><div>${queued}</div>
-      ${onSubstrate(id) ? "" : `<button class="tk-btn primary" data-fact="par-up" title="${esc(tx("Let one more run go at the same time"))}">${tx("Allow {n} at once", { n: par + 1 })}</button>`}</div>`);
+      ${there ? "" : `<button class="tk-btn primary" data-fact="par-up" title="${esc(tx("Let one more run go at the same time"))}">${tx("Allow {n} at once", { n: par + 1 })}</button>`}</div>`);
   }
   const edits = def.nodes.some((n) => !n.wait && n.edits !== false);
-  const there = onSubstrate(id);
   if (there) { if (par > 1) parts.push(`<div class="tk-dim">${tx("Up to {n} runs at once", { n: par })}</div>`); }
   else parts.push(`<div class="fa-par"><span class="tk-dim">${tx("Runs at once")}</span>
     <button class="fa-zb" data-fact="par-down" title="${esc(tx("Fewer runs at the same time"))}"${par <= 1 ? " disabled" : ""}>−</button><b>${par}</b><button class="fa-zb" data-fact="par-up" title="${esc(tx("More runs at the same time"))}"${par >= 20 ? " disabled" : ""}>+</button></div>`);
   if (par > 1 && edits && !there) parts.push(`<div class="tk-dim">${tx("These runs share {folder} unless they're started in another folder: they take turns changing files there, but they'd also switch its git branch under each other.", { folder: esc(def.folder?.trim() || "~") })}</div>`);
   if (!st) {
-    parts.push(`<div class="tk-dim">${there ? (["new", "offline"].includes(deployState(id)) ? tx("It counts once the factory is deployed.") : tx("The cluster hasn't picked this up yet.")) : tx("Paw's background process hasn't picked this up yet.")}</div>`);
+    parts.push(`<div class="tk-dim">${there ? there.notYet : tx("Paw's background process hasn't picked this up yet.")}</div>`);
     return parts.join("");
   }
   const bits = [];
@@ -250,12 +218,12 @@ function triggerHtml(id, def) {
   if (st.last_check?.output?.trim() && !st.last_check.ok) parts.push(`<details class="tk-fold"><summary>${tx("Check output")}</summary><div class="tk-pre">${esc(st.last_check.output.trim())}</div></details>`);
   if (t.topic) {
     const port = factoryState.triggers.port || 4747, topic = /^[a-z0-9._/-]+$/.test(t.topic) ? t.topic : "slack";
-    parts.push(`<div class="fa-hook"><div class="tk-dim">${tx("Events come from plugins (paw.events.emit), from Paw (factory/<id> when a run ends), or a POST, for example")}</div><div class="tk-pre">curl -X POST -d '{"text":"hi"}' ${there ? CLUSTER_HOOKS + "/topics" : `http://127.0.0.1:${port}/events`}/${esc(topic.replace(/\/?\*$/, "") || "test")}</div></div>`);
+    parts.push(`<div class="fa-hook"><div class="tk-dim">${tx("Events come from plugins (paw.events.emit), from Paw (factory/<id> when a run ends), or a POST, for example")}</div><div class="tk-pre">curl -X POST -d '{"text":"hi"}' ${there ? esc(there.topics) : `http://127.0.0.1:${port}/events`}/${esc(topic.replace(/\/?\*$/, "") || "test")}</div></div>`);
   }
   if (st.webhook) {
     const token = st.webhook_secret ? ` -H "X-Paw-Token: <secret>"` : "";
     const hookNote = st.webhook_secret ? tx("The body goes to the nodes as the trigger's payload. The secret from the file has to come along (X-Paw-Token, or ?token=).")
-      : there ? tx("The body goes to the nodes as the trigger's payload. Anything in the cluster can call it; give the webhook a secret to require one.")
+      : there ? there.hookNote
       : tx("The body goes to the nodes as the trigger's payload. Anything on this Mac can call it; give the webhook a secret to require one.");
     parts.push(`<div class="fa-hook"><div class="tk-dim">${tx("POST to")}</div><div class="tk-pre">${esc(st.webhook)}</div><div class="tk-dim">${tx("for example")}</div><div class="tk-pre">curl -X POST${esc(token)} -d @alert.json ${esc(st.webhook)}</div><div class="tk-dim">${hookNote}</div></div>`);
     if (factoryState.triggers.server_error) parts.push(`<div class="tk-warn">${esc(factoryState.triggers.server_error)}</div>`);
@@ -263,10 +231,8 @@ function triggerHtml(id, def) {
   return parts.join("");
 }
 
-// What + makes, each in its section.
-const NEW_KINDS = ["local", "substrate", "harness"];
-const NEW_TEXT = { local: tx("New Local Factory…"), substrate: tx("New Substrate Factory…"), harness: tx("New Harness…") };
-const NEW_SUB = { local: tx("Runs on this computer, with what's installed here"), substrate: tx("Runs in a Kubernetes cluster, each node in a sandbox of its own"), harness: tx("The tools of Substrate factories: a Docker image") };
+/** What + makes. */
+const newKinds = () => [{ id: "local", label: elsewhere.kinds.length ? tx("New Local Factory…") : tx("New factory"), sub: tx("Runs on this computer, with what's installed here") }, ...elsewhere.kinds];
 
 function renderFactoryNav() {
   const body = $("factories-body");
@@ -281,128 +247,32 @@ function renderFactoryNav() {
   // The filter, and pinned ones first.
   const q = navFilter("factories");
   const shown = list.filter((f) => navMatches(q, f.factory?.name, f.id, f.factory?.description, factoryStatus(f.id)));
-  const harnesses = factoryState.harnesses.filter((h) => navMatches(q, h.harness?.name, h.id, h.harness?.description));
-  if (!shown.length && !harnesses.length && q && list.length) { body.innerHTML = `<div class="sk-empty">${tx("No factories match.")}</div>`; return; }
+  if (!shown.length && q && list.length && !elsewhere.matches(q)) { body.innerHTML = `<div class="sk-empty">${tx("No factories match.")}</div>`; return; }
   const pinned = shown.filter((f) => isPinned("factories", f.id));
   const rest = shown.filter((f) => !isPinned("factories", f.id));
   const row = (f) => {
     const run = runsOf(f.id)[0];
     const going = runsOf(f.id).filter((r) => r.state === "running");
-    const dot = f.error || clusterProblem(f.id) ? "failed" : going.length ? "running" : run?.state === "failed" ? "failed" : "idle";
+    const dot = f.error || placeState(f.id).failed ? "failed" : going.length ? "running" : run?.state === "failed" ? "failed" : "idle";
     const needs = going.reduce((n, r) => n + r.nodes.filter((x) => x.state === "needs").length, 0);
     return `<div class="nav-item${open.has(f.id) ? " active" : ""}" data-factory="${esc(f.id)}" title="${esc(f.factory?.description || tildify(f.path))}">
       <span class="dot ${dot}"></span>
       <span class="nav-text"><span class="nav-name">${esc(f.factory?.name || f.id)}</span><span class="nav-status">${esc(factoryStatus(f.id))}</span></span>
       ${needs ? `<span class="tab-badge">${needs}</span>` : ""}${pinButton("factories", f.id)}</div>`;
   };
-  const head = (kind, title, more = "") => `<div class="nav-sub fa-sec-head">${`<span class="sk-sec-title">${title}</span>`}${more}<button class="sk-sec-add" data-fa-new="${kind}" title="${esc(NEW_TEXT[kind])}">+</button></div>`;
-  const local = rest.filter((f) => !onSubstrate(f.id)), theirs = rest.filter((f) => onSubstrate(f.id));
-  const none = (text) => (q ? "" : `<div class="sk-empty">${text}</div>`);
-  const c = factoryState.cluster, lost = c?.state === "error";
-  const where = c ? `<span class="fa-sec-where" title="${esc(lost ? tx("Can't reach it: {error}", { error: c.error || "?" }) : tx("The Kubernetes cluster {name}", { name: c.context }))}"><span class="dot ${lost ? "failed" : "idle"}"></span>${esc(c.context)}</span>` : "";
-  const note = lost ? `<div class="sk-empty">${esc(tx("Can't reach it: {error}", { error: c.error || "?" }))}</div>`
-    : c?.state === "connecting" ? `<div class="sk-empty">${tx("Connecting…")}</div>`
-    : !c ? `<div class="sk-empty"><a href="#" data-fa-connect>${tx("Connect to a cluster…")}</a></div>` : "";
+  const titles = new Map(newKinds().map((k) => [k.id, k.label]));
+  const head = (kind, title, more = "") => `<div class="nav-sub fa-sec-head"><span class="sk-sec-title">${title}</span>${more}${titles.has(kind) ? `<button class="sk-sec-add" data-fa-new="${kind}" title="${esc(titles.get(kind))}">+</button>` : ""}</div>`;
+  const none = (text) => (q || !text ? "" : `<div class="sk-empty">${text}</div>`);
+  const local = rest.filter((f) => !isElsewhere(f.id)), theirs = rest.filter((f) => isElsewhere(f.id));
+  const more = elsewhere.sections({ theirs, list, q, row, head, none });
+  const here = local.map(row).join("") || none(list.some((f) => !isElsewhere(f.id)) ? "" : tx("No factories yet. + makes one."));
   body.innerHTML = (pinned.length ? `<div class="nav-pinned">${pinnedHead()}${pinned.map(row).join("")}</div>` : "")
-    + `<div class="fa-sec" data-fa-sec="local">${head("local", tx("Local"))}${local.map(row).join("") || none(list.some((f) => !onSubstrate(f.id)) ? "" : tx("No factories yet. + makes one."))}</div>`
-    + `<div class="fa-sec" data-fa-sec="substrate">${head("substrate", tx("Substrate"), where)}${note}${theirs.map(row).join("") || none(!c || lost || list.some((f) => onSubstrate(f.id)) ? "" : tx("No factories yet. + makes one."))}`
-    + `<div class="fa-harnesses" data-fa-sec="harness">${head("harness", tx("Harnesses"))}${harnesses.map(harnessRow).join("")}</div></div>`;
-}
-
-// ---------- harnesses with a file of their own ----------
-/** building, failed, ready, or how its file and the cluster's differ. */
-function harnessStatus(h) {
-  const d = h.deployed, st = d?.status ?? {};
-  if (h.error) return { dot: "failed", text: tx("Can't be read · fix the file"), why: h.error };
-  if (!d) return { dot: "idle", text: factoryState.cluster?.state === "connected" ? tx("not deployed") : "" };
-  if (!d.same) return { dot: "idle", text: tx("changed") };
-  if (st.state === "failed") return { dot: "failed", text: tx("couldn't be made ready"), why: st.message };
-  if (st.state === "ready") return { dot: "idle", text: tx("ready"), why: st.image?.replace(/(@sha256:[0-9a-f]{12})[0-9a-f]+$/, "$1…") };
-  return { dot: "running", text: tx("getting ready…") };
-}
-
-function harnessRow(h) {
-  const s = harnessStatus(h);
-  return `<div class="nav-item" data-harness="${esc(h.id)}" title="${esc([h.harness?.description || tildify(h.path) || tx("Only in the cluster: it has no file here."), s.why].filter(Boolean).join("\n\n"))}">
-      <span class="dot ${s.dot}"></span>
-      <span class="nav-text"><span class="nav-name">${esc(h.id)}</span><span class="nav-status">${esc(s.text)}</span></span></div>`;
-}
-
-const harnessById = (id) => factoryState.harnesses.find((h) => h.id === id);
-/** A file's harness, `name` or `{ … }`, always as the second. */
-const harnessOf = (h) => (typeof h === "string" ? { use: h } : h ?? null);
-/** The factories of here that use a harness, by name. */
-const harnessUsers = (id) => factoryState.list.filter((f) => [f.factory, ...(f.factory?.nodes ?? [])].some((x) => harnessOf(x?.harness)?.use === id)).map((f) => f.factory.name || f.id);
-
-function openHarnessFile(id) {
-  const S = curS(), h = harnessById(id);
-  if (!S || !h) return;
-  if (!h.path) return sys(S, tx("The harness {name} is only in the cluster: it has no file here.", { name: id }));
-  editFactoryFile(S, h).catch((e) => sys(S, `✗ ${e}`));
-}
-
-/** Put a harness's file into the cluster on its own (a factory takes its harness along). */
-async function deployHarness(id) {
-  const S = curS();
-  if (!S) return;
-  try {
-    const p = await invoke("cluster_harness", { action: "deploy", harness: id, check: true });
-    const users = p.used_by?.length ? tx("Used there by {names}: the next runs start with the new one.", { names: p.used_by.join(", ") }) : "";
-    if (p.state === "same") return sys(S, tx("— The harness {name} is in the cluster already, just as it is here.", { name: id }));
-    if (!await askSure(p.state === "new" ? tx("Deploy the harness “{harness}” to the cluster {name}?", { harness: id, name: p.context }) : tx("Deploy the new version of the harness “{harness}” to the cluster {name}?", { harness: id, name: p.context }),
-      { S, head: "", yes: p.state === "new" ? tx("Deploy") : tx("Replace it"), safe: p.state === "new", detail: users })) return;
-    await invoke("cluster_harness", { action: "deploy", harness: id, version: p.version });
-    sys(S, tx("— The harness {name} is in the cluster, which gets it ready now.", { name: id }));
-    await loadFactories();
-  } catch (e) { sys(S, tx("✗ The harness {name} wasn't deployed: {error}", { name: id, error: e })); }
-}
-
-async function buildHarness(id) {
-  const S = curS();
-  try {
-    await invoke("cluster_harness", { action: "build", harness: id });
-    if (S) sys(S, tx("— The cluster gets the harness {name} ready again: it looks up its image, or builds it.", { name: id }));
-  } catch (e) { if (S) sys(S, `✗ ${e}`); }
-}
-
-async function deleteHarness(id) {
-  const users = harnessUsers(id);
-  const detail = [users.length ? tx("⚠ Used by {names}: no deploying without it.", { names: users.join(", ") }) : "", tx("Its file goes to the Trash. What's in the cluster stays there.")].filter(Boolean).join("\n");
-  if (!await askSure(tx("Delete the harness “{name}”?", { name: id }), { yes: tx("Delete"), detail })) return;
-  try { await invoke("harness_delete", { harness: id }); } catch (e) { const S = curS(); if (S) sys(S, `✗ ${e}`); }
-  await loadFactories();
-}
-
-function harnessMenu(id, x, y) {
-  const h = harnessById(id), s = h && harnessStatus(h), live = factoryState.cluster?.state === "connected";
-  if (!h) return;
-  contextMenu(x, y, [
-    { head: id },
-    ...(s.why ? [{ note: String(s.why).slice(0, 1200) }] : []),
-    ...(h.path ? [{ label: tx("Edit file"), run: () => openHarnessFile(id) }] : []),
-    ...(live && h.path && !h.error && !h.deployed?.same ? [{ label: tx("Deploy to cluster"), run: () => deployHarness(id) }] : []),
-    ...(live && h.deployed ? [{ label: tx("Get ready again"), sub: tx("looks up its image, or builds it"), run: () => buildHarness(id) }] : []),
-    ...(h.path ? ["-", { label: tx("Delete harness…"), run: () => deleteHarness(id) }] : []),
-  ]);
+    + (more ? `<div class="fa-sec" data-fa-sec="local">${head("local", tx("Local"))}${here}</div>${more}` : here);
 }
 
 document.addEventListener("click", (e) => {
-  const at = e.target.closest?.("#factories-body");
-  if (!at) return;
-  const add = e.target.closest("[data-fa-new]"), h = e.target.closest("[data-harness]"), connect = e.target.closest("[data-fa-connect]");
-  if (add) askFactoryName(add.dataset.faNew);
-  else if (h) openHarnessFile(h.dataset.harness);
-  else if (connect) { e.preventDefault(); const r = connect.getBoundingClientRect(); clusterMenu(r.left, r.bottom + 4); }
-});
-document.addEventListener("contextmenu", (e) => {
-  const row = e.target.closest?.("#factories-body [data-harness]");
-  if (!row) return;
-  e.preventDefault();
-  e.stopPropagation();
-  harnessMenu(row.dataset.harness, e.clientX, e.clientY);
-}, true);
-
-document.addEventListener("click", (e) => {
+  const add = e.target.closest?.("#factories-body [data-fa-new]");
+  if (add) return askFactoryName(add.dataset.faNew);
   const row = e.target.closest?.("#factories-body [data-factory]");
   if (row) openFactory(row.dataset.factory);
 });
@@ -417,8 +287,8 @@ document.addEventListener("contextmenu", (e) => {
   contextMenu(e.clientX, e.clientY, [
     { label: tx("Open"), run: () => openFactory(id) },
     { label: isPinned("factories", id) ? tx("Unpin") : tx("Pin to the top"), run: () => togglePin("factories", id) },
-    ...(inCluster(id) || onSubstrate(id) || !factoryById(id)?.factory ? [] : ["-", { label: tx("Make a Substrate copy…"), run: () => substrateCopy(curS(), id) }]),
-    ...(inCluster(id) ? [] : ["-",
+    ...elsewhere.rowItems(id),
+    ...(isRemote(id) ? [] : ["-",
       { label: tx("Export…"), run: () => exportFactories([id]) },
       "-",
       { label: tx("Delete factory…"), run: () => deleteFactory(id) }]),
@@ -430,7 +300,7 @@ document.addEventListener("contextmenu", (e) => {
 async function exportFactories(ids) {
   const S = curS();
   if (!factoryState.loaded) await loadFactories();
-  ids = (ids ?? factoryState.list.map((f) => f.id)).filter((id) => !inCluster(id));
+  ids = (ids ?? factoryState.list.map((f) => f.id)).filter((id) => !isRemote(id));
   if (!ids.length) { if (S) sys(S, tx("— There are no factories to export.")); return null; }
   try {
     const path = await invoke("factories_export", { ids });
@@ -515,36 +385,8 @@ function factoriesMoreMenu(x, y) {
   contextMenu(x, y, [
     { label: tx("Import Factories…"), run: () => importFactories() },
     { label: tx("Export All Factories…"), run: () => exportFactories(null) },
-    "-",
-    factoryState.cluster ? { label: tx("Disconnect from {name}", { name: factoryState.cluster.context }), run: () => disconnectCluster() }
-      : { label: tx("Connect to a Cluster…"), run: () => clusterMenu(x, y) },
+    ...elsewhere.moreItems(x, y),
   ]);
-}
-
-/** Pick the Kubernetes cluster whose factories show here, from kubectl's contexts. */
-async function clusterMenu(x, y, then) {
-  let list;
-  try { list = await invoke("cluster_contexts"); }
-  catch (e) { contextMenu(x, y, [{ head: tx("Connect to a Cluster") }, { note: String(e) }]); return; }
-  contextMenu(x, y, [
-    { head: tx("Connect to a Cluster") },
-    { note: list.length ? tx("Paw reaches it with your kubectl sign-in. Paw's operator has to be installed there.") : tx("kubectl knows no cluster yet.") },
-    ...list.map((name) => ({ label: name, run: async () => { if (await connectCluster(name)) then?.(); } })),
-  ]);
-}
-
-async function connectCluster(name) {
-  const S = curS();
-  try {
-    await invoke("cluster_connect", { context: name });
-    await factoryState.loading;
-    await loadFactories();
-    if (S) boardSay(S, { text: tx("— Connected to the cluster {name}: its factories are in the sidebar.", { name }) });
-    return true;
-  } catch (e) {
-    if (S) boardSay(S, { bad: true, text: tx("✗ Couldn't connect to the cluster {name}: {error}", { name, error: e }) });
-    return false;
-  }
 }
 
 /** How something you clicked on a factory's board went: there, under its
@@ -563,112 +405,21 @@ function boardQuiet(S) {
   inPane(S, renderTaskView);
 }
 
-const deploying = new Set(); // ids of the factories on their way to the cluster
-
-function deployButton(id) {
-  const c = factoryState.cluster, busy = deploying.has(id);
-  if (!onSubstrate(id)) return `<button class="tk-btn" data-fact="substrate" title="${esc(tx("Make a copy of this factory that runs in a Kubernetes cluster, each node in a sandbox of its own"))}">${tx("Make a Substrate copy")}</button>`;
-  const title = c ? tx("Put this factory into the Kubernetes cluster {name}, as its file is now", { name: c.context }) : tx("Put this factory into a Kubernetes cluster, as its file is now");
-  return `<button class="tk-btn${deployState(id) === "same" ? "" : " primary"}" data-fact="deploy"${busy ? " disabled" : ""} title="${esc(title)}">${busy ? tx("Deploying…") : tx("Deploy to cluster")}</button>`;
-}
-
-/** Copy a factory of this computer into one for Substrate, after saying what differs. */
-async function substrateCopy(S, id) {
-  const name = factoryById(id)?.factory?.name || id;
-  if (S) boardQuiet(S);
-  try {
-    const { notes: n } = await invoke("factory_to_substrate", { factory: id, check: true });
-    const out = [tx("“{name}” stays as it is.", { name })];
-    if (n.dropped.includes("folder")) out.push(tx("Without its folder: each run starts with an empty project, or with a Git project you name in the file (project)."));
-    if (n.dropped.includes("file")) out.push(tx("Without the files its trigger watches: a cluster doesn't see this computer's."));
-    if (n.dropped.includes("watch")) out.push(tx("Without the command its trigger watches: that runs only on this computer."));
-    if (n.no_trigger) out.push(tx("So nothing starts it by itself. Give it a schedule, a webhook or a topic if something should."));
-    if (n.programs.length) out.push(tx("⚠ Its nodes name {programs}, which the harness basic doesn't have: give it one that does.", { programs: n.programs.join(", ") }));
-    if (n.mac.length) out.push(tx("⚠ {programs} only exist on a Mac: nodes that need them fail there.", { programs: n.mac.join(", ") }));
-    if (!await askSure(tx("Make a copy of “{name}” that runs on Substrate?", { name }), { S, head: "", yes: tx("Make the copy"), safe: true, detail: out.join("\n") })) return;
-    const made = await invoke("factory_to_substrate", { factory: id });
-    await factoryState.loading;
-    await loadFactories();
-    await openFactory(made.id);
-  } catch (e) {
-    if (S) boardSay(S, { bad: true, text: tx("✗ “{factory}” can't be copied for Substrate: {error}", { factory: name, error: e }) });
-  }
-}
-
-/** What deploying means for this factory, from what the cluster said. */
-function deployNotes(p) {
-  const out = [];
-  if (p.exists) out.push(tx("It replaces the version there. Runs that are going finish with the old one."));
-  for (const h of p.harnesses ?? []) {
-    if (h.state === "new") out.push(tx("Its harness {name} goes with it: the first run waits until the cluster has it ready.", h));
-    if (h.state === "changed") out.push(h.used_by?.length ? tx("⚠ Its harness {name} changes in the cluster too, also for {names}.", { name: h.name, names: h.used_by.join(", ") }) : tx("Its harness {name} changes in the cluster too.", h));
-  }
-  for (const m of p.models ?? []) {
-    out.push(m.why === "key" ? tx("⚠ The cluster has no key for {provider}: nodes with its models fail until the Secret {secret} is there.", { provider: m.provider, secret: m.secret })
-      : tx("⚠ The cluster isn't set up for {provider}: nodes with its models fail.", { provider: m.provider }));
-  }
-  for (const s of p.missing_secrets ?? []) out.push(tx("⚠ The cluster doesn't have the secret {name} yet: requests that need it fail until the Secret {secret} is there.", s));
-  if (p.secrets?.length) out.push(tx("Its nodes may use the cluster's secrets: {names}.", { names: p.secrets.join(", ") }));
-  if (p.starts) out.push(tx("⚠ It starts runs by itself, from now on in the cluster too. Pause its trigger here if it should only run there."));
-  out.push(p.project ? tx("Its nodes work on {git}.", { git: p.project }) : tx("Each run starts with an empty project (project: { git: … } in the file names one)."));
-  if (p.own) out.push(tx("Your own skills and MCP servers aren't in the cluster: nodes go without them."));
-  if (p.sandbox) out.push(tx("Its sandbox settings don't apply there: each node has a sandbox of its own."));
-  return out;
-}
-
-/** Put a factory of this Mac into the connected cluster (asks first), or a new
- *  version of it. Not connected: pick the cluster, then go on. */
-async function deployFactory(S, id, at) {
-  if (deploying.has(id)) return;
-  if (!factoryState.cluster) return clusterMenu(at.left, at.bottom + 4, () => deployFactory(S, id, at));
-  const name = factoryById(id)?.factory?.name || id;
-  const link = (to) => `<a href="#" class="task-link" data-open-factory="${esc(to)}" title="${esc(tx("Open this factory"))}">${esc(name)}</a>`;
-  const args = { factory: id, model: defaultPawModel() || null };
-  // Until it's there or not: no second one of the same.
-  const busy = (on) => { deploying[on ? "add" : "delete"](id); renderFactoryTabs(); };
-  boardQuiet(S);
-  busy(true);
-  try {
-    const p = await invoke("cluster_deploy", { ...args, check: true });
-    const cluster = esc(p.context);
-    if (p.same) { boardSay(S, { html: tx("{factory} is in the cluster {name} already, just as it is here.", { factory: link(id), name: cluster }) }); return; }
-    busy(false); // it waits for you now (asking again answers this one with no)
-    const yes = await askSure(p.exists ? tx("Deploy the new version of “{factory}” to the cluster {name}?", { factory: name, name: p.context }) : tx("Deploy “{factory}” to the cluster {name}?", { factory: name, name: p.context }),
-      { S, head: "", yes: p.exists ? tx("Replace it") : tx("Deploy"), safe: !p.exists, detail: deployNotes(p).join("\n") });
-    if (!yes || deploying.has(id)) return;
-    busy(true);
-    const done = await invoke("cluster_deploy", { ...args, version: p.version });
-    await factoryState.loading;
-    await loadFactories();
-    boardSay(S, { html: done.picked ? tx("✓ {factory} is in the cluster {name}. Run a task starts a run there.", { factory: link(id), name: cluster })
-      : tx("{factory} is sent to the cluster {name}, but Paw's operator hasn't picked it up yet.", { factory: esc(name), name: cluster }) });
-  } catch (e) {
-    boardSay(S, { bad: true, text: tx("✗ “{factory}” wasn't deployed: {error}", { factory: name, error: e }) });
-  } finally { busy(false); }
-}
-
-async function disconnectCluster() {
-  try { await invoke("cluster_disconnect"); }
-  catch (e) { const S = curS(); if (S) sys(S, `✗ ${e}`); }
-  await factoryState.loading;
-  await loadFactories();
-}
-
 /** Delete a factory, after asking: its runs stop, its trigger stops listening,
  *  its file and run history go to the Trash, and its tabs close. */
 async function deleteFactory(id) {
   if (!factoryState.loaded) await loadFactories();
   const f = factoryById(id);
   if (!f) return false;
-  if (inCluster(id)) {
+  if (isRemote(id)) {
     const S = curS();
-    if (S) sys(S, tx("This factory runs in the cluster. Take it out there: {cmd}", { cmd: `kubectl --context ${factoryState.cluster?.context ?? "…"} -n paw delete factory ${plainId(id)}` }));
+    if (S) sys(S, elsewhere.cantDelete(id));
     return false;
   }
   const name = f.factory?.name || id;
-  const going = onSubstrate(id) ? 0 : runsOf(id).filter((r) => r.state === "running").length;
+  const going = isElsewhere(id) ? 0 : runsOf(id).filter((r) => r.state === "running").length;
   const detail = (going === 1 ? tx("Its run that's going stops. ") : going > 1 ? tx("Its {n} runs that are going stop. ", { n: going }) : "") +
-    (onSubstrate(id) ? tx("Its file goes to the Trash, where you can put it back.") + (f.deployed ? " " + tx("The cluster keeps its copy and its runs.") : "")
+    (isElsewhere(id) ? [tx("Its file goes to the Trash, where you can put it back."), elsewhere.deleteNote(f)].filter(Boolean).join(" ")
       : tx("Its file and its run history go to the Trash, where you can put them back."));
   // Asked in the tab you're in (not the factory's own, which closes).
   if (!await askSure(tx("Delete the factory “{name}”?", { name }), { yes: tx("Delete"), detail })) return false;
@@ -695,7 +446,7 @@ async function deleteFactory(id) {
   return true;
 }
 
-/** + in the sidebar: name the new factory (or harness) in place, in its section. */
+/** + in the sidebar: name the new factory (or what else it makes) in place, in its section. */
 function askFactoryName(kind = "local") {
   const body = $("factories-body");
   if (!body) return;
@@ -707,18 +458,9 @@ function askFactoryName(kind = "local") {
   if (head) head.after(row); else body.prepend(row);
   editInPlace(name, "", (text) => {
     row.remove();
-    if (text) kind === "harness" ? newHarness(text) : newFactory(text, kind);
+    if (text) kind === "local" ? newFactory(text) : elsewhere.make(kind, text);
     renderFactoryNav();
   });
-}
-
-async function newHarness(name) {
-  try {
-    const id = await invoke("harness_new", { name });
-    await factoryState.loading;
-    await loadFactories();
-    openHarnessFile(id);
-  } catch (e) { const S = curS(); if (S) sys(S, `✗ ${e}`); }
 }
 
 function renderFactoryTabs() {
@@ -731,11 +473,11 @@ function renderFactoryTabs() {
 }
 
 const factoryById = (id) => factoryState.list.find((f) => f.id === id);
-const runsOf = (id) => [...factoryState.runs.values()].filter((r) => r.factory === runsAs(id)).sort((a, b) => b.started_at - a.started_at);
+const runsOf = (id) => [...factoryState.runs.values()].filter((r) => r.factory === elsewhere.runsAs(id)).sort((a, b) => b.started_at - a.started_at);
 /** A run's execution id, short: its UUID's first part. */
 const shortRunId = (id) => String(id ?? "").split("-")[0];
 /** The project folder a run works in. */
-const runFolder = (r) => inCluster(r?.factory) ? tx("the cluster") : r?.folder || r?.def?.folder?.trim() || "~";
+const runFolder = (r) => isRemote(r?.factory) ? elsewhere.words(r.factory).folder : r?.folder || r?.def?.folder?.trim() || "~";
 /** The folder a run works in, as a full path (like a tab's folder). */
 const runFolderAbs = (r) => {
   const f = runFolder(r).replace(/\/+$/, "");
@@ -768,16 +510,16 @@ const sameShape = (a, b) => !!a && !!b &&
 /** Open a factory's tab (or go to it), or make a new factory first. */
 async function openFactory(id) {
   if (!factoryState.loaded) await loadFactories();
-  id = localOf(id);
+  id = elsewhere.localOf(id);
   const open = [...sessions.values()].find((S) => S.factory?.id === id);
   if (open) { select(open.sid); return open; }
   const S = await newSession("paw", { cwd: factoryState.dir || "~/.paw/factories", approval: "edits", factory: { id, run: null, selected: null } });
   return S;
 }
 
-async function newFactory(name, on = "local") {
+async function newFactory(name, more = {}) {
   try {
-    const id = await invoke("factory_new", { name, runs_on: on });
+    const id = await invoke("factory_new", { name, ...more });
     await loadFactories();
     const S = await openFactory(id);
     if (S) {
@@ -796,7 +538,7 @@ async function newFactory(name, on = "local") {
 
 function factoryTabLabel(S) {
   const f = factoryById(S.factory.id);
-  return f?.factory?.name || plainId(S.factory.id);
+  return f?.factory?.name || elsewhere.plainId(S.factory.id);
 }
 
 function factoryDotState(S) {
@@ -806,12 +548,8 @@ function factoryDotState(S) {
 }
 
 function factoryBanner(S) {
-  if (inCluster(S.factory.id)) {
-    pushLine(S, { stream: "system", ts: Date.now(), text: tx("— factory {id} runs in the cluster {name}. Ask {agent} below about it; to change it, change its file and deploy it again.", { id: plainId(S.factory.id), name: factoryState.cluster?.context ?? "", agent: S.agent.name }) });
-    return;
-  }
-  if (onSubstrate(S.factory.id)) {
-    pushLine(S, { stream: "system", ts: Date.now(), text: tx("— factory {id} runs on Substrate: ask {agent} below to change it (nodes, prompts, harness, triggers), and deploy it to run it in the cluster.", { id: S.factory.id, agent: S.agent.name }) });
+  if (isElsewhere(S.factory.id)) {
+    pushLine(S, { stream: "system", ts: Date.now(), text: elsewhere.words(S.factory.id).banner(S) });
     return;
   }
   pushLine(S, { stream: "system", ts: Date.now(), text: tx("— factory {id}: ask {agent} below to change it (nodes, prompts, models, triggers). Run a task runs it in the background.", { id: S.factory.id, agent: S.agent.name }) });
@@ -851,12 +589,10 @@ function factoryGuideHtml(S) {
 }
 
 // ---------- the prompt: Paw Agent changes the factory file ----------
-const FACTORY_FORMAT = `A factory file is YAML:
+const factoryFormat = () => `A factory file is YAML:
 name: …            # required
 description: …     # what it's for
-runs_on: local     # local (the default): on this computer, with what's installed here. substrate: in a Kubernetes cluster, each node in a sandbox of its own; it has a harness, and no folder, no file or watch trigger and no wait for a file
-folder: ~/path     # where the nodes work (default ~); not with runs_on: substrate
-project: { git: "https://github.com/you/app.git", branch: main, push: true }   # only with runs_on: substrate, optional: the Git project each run starts with (without it: an empty one). push: a finished run's work goes back as the branch paw/<run>
+${elsewhere.format.where}folder: ~/path     # where the nodes work (default ~)
 model: provider/model   # default model for nodes
 approval: auto     # level for nodes that change files: ask, edits, auto, full
 trigger:           # optional: what starts runs on its own (any of these; Paw's background process watches them)
@@ -871,17 +607,7 @@ sandbox:           # optional: its nodes' sandbox (without it, Settings › Sand
   write: ["~/.cargo"]       # folders it may also change, besides the one it works in
   run: [git, gh, npm]       # only these programs may run (and their helpers)
   network: [git, gh]        # only these may use the network (true / false for all)
-harness: basic     # only with runs_on: substrate, needed there: the tools in its nodes' sandboxes. A name: basic (Alpine with bash, git, curl, jq, python3, ripgrep) or a harness file's (~/.paw/harnesses/<name>.yaml, shared by factories). Or its own:
-# harness:
-#   use: node-tools           # where its tools come from, one of these four: a harness by name …
-#   image: node:22            # … an image pulled from a registry (it has bash, git and tar) …
-#   packages: [github-cli, nodejs, npm]   # … basic with more Alpine packages …
-#   build: { from: "node:22-alpine", packages: [github-cli], run: "npm install -g pnpm" }   # … or an image the cluster builds (or build: { dockerfile: "FROM …" })
-#   setup: npm ci             # a command run in the project before the agent starts, once per sandbox
-#   egress: [registry.npmjs.org, "*.example.com"]   # hosts it may reach over HTTPS (without this only its model); setup needs them too
-#   secrets: [github]         # sign-ins the cluster's administrator set up, by name; added to its requests on the way out (git and gh too), the agent never sees them. Never write a secret itself here
-# A harness file has: name, description, one of image / build / packages, and optionally setup and egress (secrets stay in the factory).
-parallel: 1        # optional: how many runs triggers and repeat may have going at once (default 1); Run a task (the view's button) always starts one. Each run has its own execution id (a UUID) and can work in its own project folder
+${elsewhere.format.factory}parallel: 1        # optional: how many runs triggers and repeat may have going at once (default 1); Run a task (the view's button) always starts one. Each run has its own execution id (a UUID) and can work in its own project folder
 repeat: true       # optional: start the next run when one finishes (or { after: 10s, on_failure: continue }); a failed run stops the loop unless on_failure: continue
 nodes:             # required; ids use letters, digits, - and _
   - id: triage
@@ -895,8 +621,7 @@ nodes:             # required; ids use letters, digits, - and _
     edits: false               # only reads (default true); nodes that change files run one at a time
     approval: auto
     sandbox: { network: false }  # this node's own sandbox, over the factory's (same keys; { enabled: false } turns it off for this node)
-    harness: { use: python-tools }   # with runs_on: substrate: this node's own, over the factory's key by key (secrets: [] = none for this node)
-    skills: [name]             # only these skills (default all)
+${elsewhere.format.node}    skills: [name]             # only these skills (default all)
     tools: [read, search, list]  # only these built-in tools: read, edit, write, search, list, shell
     mcp: [server]              # only these MCP servers (default all that are on)
     timeout: 20m
@@ -921,34 +646,16 @@ A run goes once through the nodes. Triggers start runs; wait nodes resume a run 
 
 function factoryPrompt(S, text) {
   const f = factoryById(S.factory.id);
-  // One in the cluster: its file isn't here, so it can only be talked about.
-  if (inCluster(S.factory.id)) {
-    const r = shownRun(S);
-    const run = r && { id: r.id, state: r.state, note: r.note, nodes: r.nodes.map((n) => ({ id: n.id, state: n.state, round: n.round, error: n.error, result: String(n.result ?? "").slice(0, 2000) })) };
-    return [
-      `You're helping with a Paw factory: a pipeline of agent nodes. This one runs on the Kubernetes cluster ${factoryState.cluster?.context ?? ""}, as the resource factory/${plainId(S.factory.id)} in the namespace paw.`,
-      FACTORY_FORMAT,
-      `The factory as the cluster has it now (JSON):\n${JSON.stringify(f?.factory ?? r?.def ?? null)}`,
-      run ? `The run the user is looking at (JSON):\n${JSON.stringify(run)}` : "",
-      `What the user wants:\n${text}`,
-      "Its file isn't on this computer, as far as you know. Don't change anything in the cluster yourself (no kubectl apply, edit, patch or delete). If they want the factory changed, say what to change in its YAML; they apply it.",
-    ].filter(Boolean).join("\n\n");
-  }
+  if (isRemote(S.factory.id)) return elsewhere.prompt(S, text);
   const path = f?.path ?? `${factoryState.dir}/${S.factory.id}.yaml`;
   return [
     `You're helping with a Paw factory: a pipeline of agent nodes that Paw runs in the background. Its file is ${tildify(path)}.`,
     f?.error ? `The file has a problem right now: ${f.error}` : "",
-    FACTORY_FORMAT,
-    onSubstrate(S.factory.id) ? substratePrompt() : "",
+    factoryFormat(),
+    isElsewhere(S.factory.id) ? elsewhere.promptMore(S) : "",
     `What the user wants:\n${text}`,
     "If they want the factory changed, edit the file (keep it valid YAML in the format above), then say in a few lines what you changed. If they only ask something, answer without changing it.",
   ].filter(Boolean).join("\n\n");
-}
-
-/** What else to know of a factory that runs on Substrate: its harnesses, and that it's deployed by the user. */
-function substratePrompt() {
-  const list = factoryState.harnesses.map((h) => `- ${h.id}${h.path ? ` (${tildify(h.path)})` : " (only in the cluster)"}: ${h.error ? `can't be read: ${h.error}` : JSON.stringify(h.harness)}${h.deployed?.status?.state === "failed" ? `; the cluster couldn't get it ready: ${h.deployed.status.message}` : ""}`);
-  return `This factory runs on Substrate. It changes in the cluster only when the user deploys it (Deploy to cluster), which takes its harness files along: never deploy it yourself or change anything in the cluster. ${list.length ? `The harness files there are:\n${list.join("\n")}\nChanging one changes every factory that uses it.` : "There are no harness files yet; if its tools would suit other factories too, make one in ~/.paw/harnesses."}`;
 }
 
 function factorySubmit(S, text, atts) {
@@ -994,7 +701,7 @@ function factoryPlan(S) {
       startedAt: r?.started_at ?? null,
       endedAt: r?.ended_at ?? null,
       // A wait node's check is a plain command: here never in the sandbox.
-      sandbox: n.wait && !(onSubstrate(S.factory.id) && waitOf(n)?.kind === "command") ? "wait" : onSubstrate(S.factory.id) || nodePolicy(def, n).enabled ? "on" : "off",
+      sandbox: n.wait && !(isElsewhere(S.factory.id) && waitOf(n)?.kind === "command") ? "wait" : isElsewhere(S.factory.id) || nodePolicy(def, n).enabled ? "on" : "off",
     };
   });
   return { def, run, latest, steps, selected: S.factory.selected };
@@ -1018,16 +725,16 @@ function renderFactoryView(S, host) {
   const going = runs.filter((r) => r.state === "running").length;
   const state = run ? run.state : f?.error ? "failed" : "draft";
   const waiting = triggerOf(S.factory.id)?.waiting ?? 0;
-  const where = deployState(S.factory.id);
-  const stateText = (run ? `${RUN_STATE_TEXT[run.state] ?? run.state} · ${runProgress(run)}` : f?.error ? tx("can't run") : ["new", "offline"].includes(where) ? tx("not deployed") : tx("ready")) +
+  const place = placeState(S.factory.id), words = isElsewhere(S.factory.id) ? elsewhere.words(S.factory.id) : null;
+  const stateText = (run ? `${RUN_STATE_TEXT[run.state] ?? run.state} · ${runProgress(run)}` : f?.error ? tx("can't run") : place.idle) +
     (going > 1 ? ` · ${tx("{n} runs going", { n: going })}` : "") + (waiting ? ` · ${tx("{n} queued", { n: waiting })}` : "");
-  const there = inCluster(S.factory.id), substrate = onSubstrate(S.factory.id);
-  const runFolderNow = substrate ? tx("the cluster") : f?.factory?.folder?.trim() || "~";
+  const remote = isRemote(S.factory.id);
+  const runFolderNow = words ? words.folder : f?.factory?.folder?.trim() || "~";
   const buttons = [
-    f?.factory && !["new", "offline"].includes(where) && `<button class="tk-btn${where === "changed" ? "" : " primary"}" data-fact="run" title="${esc(going ? tx("Start a run in {folder} (alongside the runs going)", { folder: runFolderNow }) : tx("Start a run in {folder}", { folder: runFolderNow }))}">${tx("Run a task")}</button>`,
+    f?.factory && place.runs && `<button class="tk-btn${place.primary ? " primary" : ""}" data-fact="run" title="${esc(going ? tx("Start a run in {folder} (alongside the runs going)", { folder: runFolderNow }) : tx("Start a run in {folder}", { folder: runFolderNow }))}">${tx("Run a task")}</button>`,
     run?.state === "running" && `<button class="tk-btn" data-fact="stop" title="${esc(tx("Stop this task ({run})", { run: shortRunId(run.id) }))}">${tx("Stop task")}</button>`,
-    f && !there && `<button class="tk-btn" data-fact="edit" title="${esc(tildify(f.path))}">${tx("Edit file")}</button>`,
-    f?.factory && !there && deployButton(S.factory.id),
+    f && !remote && `<button class="tk-btn" data-fact="edit" title="${esc(tildify(f.path))}">${tx("Edit file")}</button>`,
+    f?.factory && !remote && elsewhere.button(S.factory.id),
     // Last, away from Run a task: pausing stops the trigger from listening.
     triggerOf(S.factory.id) && `<button class="tk-btn" data-fact="pause" title="${esc(triggerOf(S.factory.id).paused ? tx("Let the trigger start runs again") : tx("Stop the trigger from starting runs (Run a task still works)"))}">${triggerOf(S.factory.id).paused ? tx("Resume trigger") : tx("Pause trigger")}</button>`,
   ].filter(Boolean).join("");
@@ -1035,19 +742,15 @@ function renderFactoryView(S, host) {
     `<option value=""${S.factory.run ? "" : " selected"}>${tx("Latest run")}</option>` +
     runs.map((r) => `<option value="${esc(r.id)}"${S.factory.run === r.id ? " selected" : ""}>${esc(fmtWhen(r.started_at))} · ${esc(RUN_STATE_TEXT[r.state] ?? r.state)} · ${esc(lastPart(runFolder(r)))} · ${esc(shortRunId(r.id))}</option>`).join("")}</select>` : "";
   const head = `<div class="tk-head">
-      <span class="tk-title fa-title" title="${esc([`id: ${S.factory.id}`, f?.factory?.description].filter(Boolean).join("\n"))}"><span class="fa-ico" aria-hidden="true"></span>${esc(f?.factory?.name || plainId(S.factory.id))}</span>${there || (substrate && factoryState.cluster) ? `<span class="fa-where" title="${esc(tx("Runs on the Kubernetes cluster {name}", { name: factoryState.cluster?.context ?? "" }))}">${esc(factoryState.cluster?.context ?? tx("cluster"))}</span>` : ""}
-      <span class="tk-state st-${esc(state)}">${esc(stateText)}</span>${where === "changed" ? `<span class="tk-state fa-changed" title="${esc(tx("The file has changed since it was deployed. Runs start with what the cluster has."))}">${tx("changed since it was deployed")}</span>` : ""}
+      <span class="tk-title fa-title" title="${esc([`id: ${S.factory.id}`, f?.factory?.description].filter(Boolean).join("\n"))}"><span class="fa-ico" aria-hidden="true"></span>${esc(f?.factory?.name || elsewhere.plainId(S.factory.id))}</span>${place.where}
+      <span class="tk-state st-${esc(state)}">${esc(stateText)}</span>${place.badge}
       ${picker}<span class="grow"></span>${buttons}
-    </div>${S.said ? `<div class="tk-note fa-paused-note fa-said${S.said.bad ? " bad" : ""}" role="status"><span>${S.said.html}</span><button class="tk-btn" data-fact="said">${tx("Close")}</button></div>` : ""}${triggerOf(S.factory.id)?.paused ? `<div class="tk-note fa-paused-note"><span>${tx("The trigger is paused, so it isn't listening: only Run a task starts one.")}</span><button class="tk-btn primary" data-fact="pause">${tx("Resume trigger")}</button></div>` : ""}${clusterProblem(S.factory.id) ? `<div class="tk-note fa-paused-note bad"><span>${tx("The cluster can't run it as it is there: {error}", { error: esc(clusterProblem(S.factory.id)) })}</span></div>` : ""}${run?.note ? `<div class="tk-note">${esc(run.note)}</div>` : ""}`;
+    </div>${S.said ? `<div class="tk-note fa-paused-note fa-said${S.said.bad ? " bad" : ""}" role="status"><span>${S.said.html}</span><button class="tk-btn" data-fact="said">${tx("Close")}</button></div>` : ""}${triggerOf(S.factory.id)?.paused ? `<div class="tk-note fa-paused-note"><span>${tx("The trigger is paused, so it isn't listening: only Run a task starts one.")}</span><button class="tk-btn primary" data-fact="pause">${tx("Resume trigger")}</button></div>` : ""}${place.note}${run?.note ? `<div class="tk-note">${esc(run.note)}</div>` : ""}`;
   let body;
   if (!f && !run) {
-    const c = factoryState.cluster;
-    body = there ? `<div class="tk-empty">${!c ? tx("This factory runs in a cluster, and Paw isn't connected to one. Connect with ⋯ beside Factories.")
-      : c.state === "error" ? tx("Can't reach the cluster {name}: {error}", { name: esc(c.context), error: esc(c.error) })
-      : c.state === "connecting" ? tx("Connecting…") : tx("There's no factory “{id}” in {dir} any more.", { id: esc(plainId(S.factory.id)), dir: esc(c.context) })}</div>`
-      : `<div class="tk-empty">${tx("There's no factory “{id}” in {dir} any more.", { id: esc(S.factory.id), dir: esc(tildify(factoryState.dir)) })}</div>`;
+    body = (remote && elsewhere.missing(S.factory.id)) || `<div class="tk-empty">${tx("There's no factory “{id}” in {dir} any more.", { id: esc(S.factory.id), dir: esc(tildify(factoryState.dir)) })}</div>`;
   } else if (!plan) {
-    body = `<div class="tk-empty fa-broken"><b>${tx("{file} can't be read.", { file: esc(there ? plainId(f.id) : `${f.id}.yaml`) })}</b><div class="tk-err">${esc(f.error ?? "")}</div><div class="tk-dim">${there ? tx("Fix its file and deploy it again.") : tx("Fix the file (Edit file), or ask {agent} below to fix it.", { agent: esc(S.agent.name) })}</div></div>`;
+    body = `<div class="tk-empty fa-broken"><b>${tx("{file} can't be read.", { file: esc(remote ? elsewhere.plainId(f.id) : `${f.id}.yaml`) })}</b><div class="tk-err">${esc(f.error ?? "")}</div><div class="tk-dim">${remote ? words.unreadable : tx("Fix the file (Edit file), or ask {agent} below to fix it.", { agent: esc(S.agent.name) })}</div></div>`;
   } else {
     const vsplit = `<div class="tk-vsplit" title="${esc(tx("Drag to resize · double-click to reset"))}"></div>`;
     const loop = repeats(plan.def) ? " fa-loop" : "";
@@ -1636,14 +1339,13 @@ function nodeMenu(S, id, x, y, more = []) {
   const f = factoryById(S.factory.id), def = f?.factory;
   const node = def?.nodes.find((n) => n.id === id);
   const title = node?.title?.trim() || id;
-  const editFile = f && !inCluster(S.factory.id) ? [{ label: tx("Edit file"), run: () => editFactoryFile(S, f).catch((err) => sys(S, `✗ ${err}`)) }] : [];
+  const editFile = f && !isRemote(S.factory.id) ? [{ label: tx("Edit file"), run: () => editFactoryFile(S, f).catch((err) => sys(S, `✗ ${err}`)) }] : [];
   const only = (note) => contextMenu(x, y, [{ head: title }, { note }, ...editFile, ...more]);
-  if (inCluster(S.factory.id)) return only(tx("This factory runs in the cluster: change its file and deploy it again."));
+  if (isRemote(S.factory.id)) return only(elsewhere.words(S.factory.id).change);
   if (!node) return only(def || !f ? tx("This node isn't in the factory's file any more.") : tx("The factory's file can't be read: fix it first."));
-  const substrate = onSubstrate(S.factory.id);
-  const harnessItem = { check: false, label: tx("Harness"), sub: node.harness ? tx("its own") : def.harness ? tx("{what} (default)", { what: tx("the factory's") }) : tx("none"), run: () => openHarness(S, id) };
-  if (node.wait && substrate && waitOf(node)?.kind === "command") {
-    return contextMenu(x, y, [{ head: title }, { note: tx("It runs its command in a sandbox of its own, now and then.") }, harnessItem, "-", ...editFile, ...more]);
+  const there = isElsewhere(S.factory.id), item = there ? elsewhere.nodeItem(S, node, def) : null;
+  if (node.wait && item && waitOf(node)?.kind === "command") {
+    return contextMenu(x, y, [{ head: title }, ...(item.note ? [{ note: item.note }] : []), { check: false, ...item }, "-", ...editFile, ...more]);
   }
   if (node.wait) return only(tx("A wait node runs no agent, so it has no model, sandbox or approval level."));
 
@@ -1662,8 +1364,8 @@ function nodeMenu(S, id, x, y, more = []) {
     { head: title },
     ...(nextRunOnly(S) ? [{ note: tx("Changes count from the next run; the run shown keeps the settings it started with.") }] : []),
     { check: false, label: tx("Model"), sub: `${model ? modelShort(model) : byDefault(usual.model ? modelShort(usual.model) : tx("none"))} ›`, run: () => nodeModelMenu(node, def, model, usual.model, back, set, x, y) },
-    // On Substrate every node has a sandbox; what's in it is the harness.
-    substrate ? harnessItem : { check: false, label: tx("Sandbox"), sub: `${boxed[sandbox]} ›`, run: () => nodeSandboxMenu(S, node, def, sandbox, boxed, back, set, x, y) },
+    // Elsewhere every node has a sandbox of its own.
+    ...(there ? (item ? [{ check: false, ...item }] : []) : [{ check: false, label: tx("Sandbox"), sub: `${boxed[sandbox]} ›`, run: () => nodeSandboxMenu(S, node, def, sandbox, boxed, back, set, x, y) }]),
     // A node that only reads is at Plan; a level of its own in the file would still count, so it can be taken back.
     { check: false, label: tx("Approval level"), sub: `${approval ? level(approval) : byDefault(level(usual.approval))} ›`, disabled: reads && !approval, run: () => nodeApprovalMenu(node, def, approval, usual.approval, back, set, x, y) },
     "-",
@@ -1740,137 +1442,10 @@ async function setNodeSetting(S, node, key, value, quiet = false, failed = (err)
     return false;
   }
   // The board shows a run as it started: say that the file changed.
-  if (!quiet && nextRunOnly(S)) sys(S, onSubstrate(S.factory.id) ? tx("— {node}: changed in the factory's file; deploy it, and it counts from the next run.", { node: node.title?.trim() || node.id })
-    : tx("— {node}: changed in the factory's file; it counts from the next run.", { node: node.title?.trim() || node.id }));
+  if (!quiet && nextRunOnly(S)) sys(S, (isElsewhere(S.factory.id) && elsewhere.words(S.factory.id).changed?.(node)) || tx("— {node}: changed in the factory's file; it counts from the next run.", { node: node.title?.trim() || node.id }));
   await factoryState.loading; // one that began before the change
   await loadFactories();
   return true;
-}
-
-// ---------- a node's harness: its editor, in the side panel ----------
-const HARNESS_LISTS = ["packages", "egress", "secrets"];
-const HARNESS_KEYS = ["setup", "egress", "secrets"];
-// Where its tools come from is one thing: one of these.
-const HARNESS_TOOLS = ["use", "image", "build", "packages"];
-const harnessText = (key, v) => (v == null ? "" : HARNESS_LISTS.includes(key) ? v.join(", ") : v.replace(/\n$/, ""));
-const harnessWords = (text) => [...new Set(String(text ?? "").split(/[\s,]+/).filter(Boolean))];
-
-/** Where a harness's tools come from, as the editor's choice has it. */
-function toolsChoice(h) {
-  if (h?.use != null) return `use:${h.use}`;
-  if (h?.image != null) return "image";
-  if (h?.build?.dockerfile != null) return "dockerfile";
-  if (h?.build != null) return "build";
-  return h?.packages != null ? "packages" : "";
-}
-
-/** The same in a few words. */
-function toolsText(h) {
-  if (h?.use != null) return h.use;
-  if (h?.image != null) return h.image;
-  if (h?.build != null) return h.build.dockerfile != null ? tx("a Dockerfile of its own") : [h.build.from ?? "basic", ...(h.build.packages ?? [])].join(" + ") + (h.build.run?.trim() ? ` + ${tx("commands")}` : "");
-  return h?.packages?.length ? ["basic", ...h.packages].join(" + ") : "basic";
-}
-
-/** Harness in a node's menu: its editor, with what the file has now. */
-function openHarness(S, id) {
-  const node = factoryById(S.factory.id)?.factory?.nodes.find((n) => n.id === id);
-  if (!node) return;
-  S.factory.selected = id;
-  S.factory.selLine = null;
-  S.factory.selBend = null;
-  // Changes you began and haven't saved are still there.
-  if (S.factory.harness?.node !== id) {
-    const h = harnessOf(node.harness);
-    S.factory.harness = { node: id, error: "", own: {}, text: {
-      tools: toolsChoice(h), image: h?.image ?? "", packages: harnessText("packages", h?.packages), from: h?.build?.from ?? "", added: harnessText("packages", h?.build?.packages), run: h?.build?.run ?? "", dockerfile: h?.build?.dockerfile ?? "",
-    } };
-    for (const k of HARNESS_KEYS) {
-      S.factory.harness.own[k] = h?.[k] != null;
-      S.factory.harness.text[k] = harnessText(k, h?.[k]);
-    }
-  }
-  if (document.activeElement?.matches?.("textarea, input")) document.activeElement.blur();
-  renderTaskView();
-  $("task-view")?.querySelector("[data-fact-in='harness.tools']")?.focus();
-}
-
-/** The cursor into a field, after what's in it. */
-function toField(el) {
-  el?.focus();
-  el?.setSelectionRange?.(el.value.length, el.value.length);
-}
-
-function harnessEditHtml(S, def, node) {
-  const ed = S.factory.harness, base = harnessOf(def.harness);
-  const plain = `spellcheck="false" autocapitalize="off" autocorrect="off"`;
-  const line = (key, example) => `<input class="tk-in" data-fact-in="harness.${key}" value="${esc(ed.text[key])}" placeholder="${esc(example)}" ${plain}>`;
-  const area = (key, example, rows = 4) => `<textarea class="tk-in tk-prompt fa-setup" rows="${rows}" data-fact-in="harness.${key}" placeholder="${esc(example)}" ${plain}>\n${esc(ed.text[key])}</textarea>`;
-  const field = (key, label, hint, input) => {
-    const theirs = base?.[key] != null && !ed.own[key];
-    // The factory has one: the node goes with it, or has its own.
-    const pick = base?.[key] == null ? "" : `<label class="tk-check"><input type="checkbox" data-fact="harness-base" data-key="${key}"${theirs ? " checked" : ""}> ${tx("As the factory has it")}</label>`;
-    const said = harnessText(key, base?.[key]);
-    return `<label class="tk-lbl">${label}</label>${pick}${theirs ? `<div class="${key === "setup" ? "tk-pre" : "tk-dim"}">${said.trim() ? esc(said) : tx("none")}</div>` : `${input}<div class="tk-dim">${hint}</div>`}`;
-  };
-  // Empty means none where the factory has something.
-  const hintOf = (key, example) => (base?.[key] != null ? tx("none") : example);
-  const now = ed.text.tools;
-  const named = ["basic", ...factoryState.harnesses.filter((h) => !h.error).map((h) => h.id)];
-  if (now.startsWith("use:") && !named.includes(now.slice(4))) named.push(now.slice(4));
-  const opt = (v, text) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(text)}</option>`;
-  const tools = `<label class="tk-lbl">${tx("Tools")}</label><select class="tk-in" data-fact-in="harness.tools">
-      ${opt("", base ? tx("As the factory has it: {what}", { what: toolsText(base) }) : tx("Choose one…"))}
-      <optgroup label="${esc(tx("Harnesses"))}">${named.map((n) => opt(`use:${n}`, n)).join("")}</optgroup>
-      <optgroup label="${esc(tx("Its own"))}">${opt("image", tx("An image from a registry"))}${opt("packages", tx("basic, with more packages"))}${opt("build", tx("An image to build"))}${opt("dockerfile", tx("A Dockerfile"))}</optgroup></select>`;
-  const more = {
-    image: `${line("image", "artifactory.example.com/team/tools:1.4")}<div class="tk-dim">${tx("Any Docker image with bash, git and tar. The cluster pulls it.")}</div>`,
-    packages: `${line("packages", "github-cli, nodejs, npm")}<div class="tk-dim">${tx("From Alpine Linux, with commas between. bash, git, curl, jq, python3 and ripgrep are always there.")}</div>`,
-    build: `<div class="tk-dim">${tx("Starts from this image")}</div>${line("from", "basic")}<div class="tk-dim">${tx("Packages of its Linux, with commas between")}</div>${line("added", "github-cli")}<div class="tk-dim">${tx("Commands after that")}</div>${area("run", "npm install -g pnpm", 3)}`,
-    dockerfile: `${area("dockerfile", "FROM node:22-alpine\nRUN apk add --no-cache bash git github-cli", 7)}<div class="tk-dim">${tx("The cluster builds it. It needs bash, git and tar, and can't COPY files of yours.")}</div>`,
-  }[now] ?? (now === "use:basic" ? `<div class="tk-dim">${tx("Alpine Linux with bash, git, curl, jq, python3 and ripgrep.")}</div>` : "");
-  return `<div class="tk-side-title">${esc(node.title?.trim() || node.id)} · ${tx("Harness")}</div>
-    <div class="tk-dim">${tx("What this node's sandbox has in the cluster.")}</div>
-    ${tools}${more}
-    ${field("setup", node.wait ? tx("Before its first check") : tx("Before the agent starts"), tx("Commands run in the project, once in each new sandbox."), area("setup", hintOf("setup", "npm ci")))}
-    ${field("egress", tx("Hosts it may reach"), tx("Over HTTPS, besides its model. *.example.com is every name right under it."), line("egress", hintOf("egress", "registry.npmjs.org")))}
-    ${field("secrets", tx("Secrets"), tx("The names the cluster knows them by, never a secret itself. The agent can use them but not read them."), line("secrets", hintOf("secrets", "github")))}
-    ${ed.error ? `<div class="tk-err">${esc(ed.error)}</div>` : ""}
-    <div class="tk-row"><button class="tk-btn primary" data-fact="harness-save"${ed.busy ? " disabled" : ""}>${tx("Save")}</button><button class="tk-btn" data-fact="harness-cancel">${tx("Cancel")}</button></div>`;
-}
-
-/** What the editor's fields say, as the file has it (null: no harness of its own).
- *  Empty is "none" where the factory has something, else it isn't written. */
-function harnessValue(ed, def, node) {
-  const out = {}, base = harnessOf(def.harness), h = harnessOf(node.harness), t = ed.text;
-  if (h?.agent != null) out.agent = h.agent;
-  if (t.tools.startsWith("use:")) out.use = t.tools.slice(4);
-  else if (t.tools === "image") out.image = t.image.trim();
-  else if (t.tools === "packages") out.packages = harnessWords(t.packages);
-  else if (t.tools === "dockerfile") out.build = { dockerfile: t.dockerfile };
-  else if (t.tools === "build") {
-    out.build = {};
-    if (t.from.trim() && t.from.trim() !== "basic") out.build.from = t.from.trim();
-    if (harnessWords(t.added).length) out.build.packages = harnessWords(t.added);
-    if (t.run.trim()) out.build.run = t.run;
-  }
-  for (const k of HARNESS_KEYS) {
-    if (base?.[k] != null && !ed.own[k]) continue;
-    const v = HARNESS_LISTS.includes(k) ? harnessWords(t[k]) : t[k].trim() ? t[k] : "";
-    if (v.length || base?.[k] != null) out[k] = v;
-  }
-  return Object.keys(out).length ? out : null;
-}
-
-async function saveHarness(S) {
-  const ed = S.factory.harness;
-  const def = factoryById(S.factory.id)?.factory, node = def?.nodes.find((n) => n.id === ed?.node);
-  if (!node || ed.busy) return;
-  ed.busy = true;
-  ed.error = "";
-  const saved = await setNodeSetting(S, node, "harness", harnessValue(ed, def, node), false, (err) => { ed.error = String(err); });
-  ed.busy = false;
-  if (saved && S.factory.harness === ed) S.factory.harness = null;
 }
 
 async function saveLayout(S, L, { history = true } = {}) {
@@ -2255,11 +1830,9 @@ function factorySideHtml(S, plan, f) {
   const { def, run } = plan;
   const node = def.nodes.find((n) => n.id === S.factory.selected);
   if (!node) return factorySummaryHtml(S, plan, f);
-  // Its harness being edited: as the file has it, not as the run shown had.
-  if (S.factory.harness?.node === node.id && !inCluster(S.factory.id) && onSubstrate(S.factory.id)) {
-    const now = f?.factory?.nodes.find((n) => n.id === node.id);
-    if (now && (!now.wait || waitOf(now)?.kind === "command")) return harnessEditHtml(S, f.factory, now);
-  }
+  const there = isElsewhere(S.factory.id) ? elsewhere.words(S.factory.id) : null;
+  const instead = there && elsewhere.sideHtml(S, f, node);
+  if (instead) return instead;
   const r = run?.nodes.find((x) => x.id === node.id);
   const st = plan.steps.find((s) => s.id === node.id);
   const v = r?.state ?? "waiting";
@@ -2300,7 +1873,7 @@ function factorySideHtml(S, plan, f) {
     const every = esc(node.every || "30s");
     const checks = node.timeout ? tx("Checks every {every}, gives up after {timeout}", { every, timeout: esc(node.timeout) }) : tx("Checks every {every}", { every });
     parts.push(`<label class="tk-lbl">${tx("Waits until this succeeds")}</label><div class="tk-pre">${esc(wait.text)}</div><div class="tk-dim">${checks}${r?.checks ? ` · ${(r.checks === 1 ? tx("checked {n} time", { n: r.checks }) : tx("checked {n} times", { n: r.checks }))}` : ""}</div>`);
-    if (onSubstrate(S.factory.id)) parts.push(clusterSandboxHtml(run, node), harnessHtml(S, def, node));
+    if (there) parts.push(elsewhere.nodeHtml(S, run, def, node));
   } else if (wait?.kind === "approval") {
     parts.push(`<label class="tk-lbl">${tx("Waits for your approval")}</label><div>${wait.text.trim() ? esc(wait.text) : `<span class="tk-dim">${tx("Approve to go on, or reject to stop the run.")}</span>`}</div>${givesUp}`);
   } else if (wait?.kind === "file") {
@@ -2309,7 +1882,7 @@ function factorySideHtml(S, plan, f) {
   } else if (wait?.kind === "at") {
     parts.push(`<label class="tk-lbl">${tx("Waits until")}</label><div>${esc(wait.text)}</div>${givesUp}`);
   } else if (wait?.kind === "webhook") {
-    const url = onSubstrate(S.factory.id) ? `${CLUSTER_HOOKS}/factories/${plainId(runsAs(S.factory.id))}/signal/${node.id}`
+    const url = there ? `${there.hooks}/${elsewhere.plainId(elsewhere.runsAs(S.factory.id))}/signal/${node.id}`
       : `http://127.0.0.1:${factoryState.triggers.port ?? 4747}/factories/${f?.id ?? S.factory.id}/signal/${node.id}`;
     const secret = typeof node.wait.webhook === "string";
     parts.push(`<label class="tk-lbl">${tx("Waits for a signal")}</label><div class="fa-hook"><div class="tk-dim">${tx("POST to")}</div><div class="tk-pre">${esc(url)}</div>`
@@ -2321,8 +1894,8 @@ function factorySideHtml(S, plan, f) {
       node.tools && `<label class="tk-lbl">${tx("Tools")}</label><div>${node.tools.length ? chips(node.tools) : `<span class="tk-dim">${tx("no built-in tools")}</span>`}</div>`,
       node.mcp && `<label class="tk-lbl">${tx("MCP servers")}</label><div>${node.mcp.length ? chips(node.mcp) : `<span class="tk-dim">${tx("none")}</span>`}</div>`,
     ].filter(Boolean);
-    parts.push(what.length ? what.join("") : `<div class="tk-dim">${onSubstrate(S.factory.id) ? tx("Paw Agent's built-in tools. Your own skills and MCP servers aren't in the cluster.") : tx("All your skills, tools and MCP servers.")}</div>`);
-    if (onSubstrate(S.factory.id)) parts.push(clusterSandboxHtml(run, node), harnessHtml(S, def, node));
+    parts.push(what.length ? what.join("") : `<div class="tk-dim">${there ? there.tools : tx("All your skills, tools and MCP servers.")}</div>`);
+    if (there) parts.push(elsewhere.nodeHtml(S, run, def, node));
     else if (node.sandbox) {
       const p = nodePolicy(def, node);
       parts.push(`<label class="tk-lbl">${tx("Its own sandbox")}</label><div>${p.enabled ? esc(sandboxSummary(p)) : tx("No sandbox")}</div>`);
@@ -2353,52 +1926,6 @@ function factorySideHtml(S, plan, f) {
   return parts.join("");
 }
 
-// A run's sandboxes and what it made come only when asked for that run: asked
-// again as its nodes change, and every few seconds while it's going (falling
-// asleep is no event).
-const CLUSTER_LOOK_MS = 4000;
-const clusterLooks = new Map(); // run id -> { at, sig, sandboxes, result, busy }
-function clusterDetails(run) {
-  if (!run) return {};
-  const sig = run.state + run.nodes.map((n) => `${n.state}${n.round ?? 0}${n.question ? "?" : ""}`).join();
-  const d = clusterLooks.get(run.id) ?? { at: 0, sig: "", sandboxes: null, result: null, busy: false };
-  clusterLooks.set(run.id, d);
-  const settling = run.state === "running" || (!d.result && Date.now() - (run.ended_at ?? 0) < 60000);
-  if (!d.busy && (sig !== d.sig || (settling && Date.now() - d.at > CLUSTER_LOOK_MS))) {
-    d.busy = true;
-    d.sig = sig;
-    invoke("factory_get", { run: run.id }).then((r) => {
-      const was = JSON.stringify([d.sandboxes, d.result]);
-      d.sandboxes = r?.sandboxes ?? null;
-      d.result = r?.result ?? null;
-      d.at = Date.now();
-      d.busy = false;
-      if (JSON.stringify([d.sandboxes, d.result]) !== was) renderFactoryTabs();
-    }).catch(() => { d.at = Date.now(); d.busy = false; });
-  }
-  return d;
-}
-
-/** A node's sandbox in the cluster: one of its own, new for each run. */
-function clusterSandboxHtml(run, node) {
-  const s = clusterDetails(run).sandboxes?.[node.id];
-  const state = { working: tx("working"), asleep: tx("asleep"), gone: tx("deleted, its work is done"), crashed: tx("crashed"), new: tx("starting") }[s?.state];
-  return `<label class="tk-lbl">${tx("Its own sandbox")}</label><div>${tx("A sandbox of its own in the cluster, new for each run. It sleeps while the node waits for you.")}</div>`
-    + (s?.actor ? `<div class="tk-dim"><code>${esc(s.actor)}</code>${state ? ` · ${esc(state)}` : ""}</div>` : "");
-}
-
-/** What a node's sandbox on a cluster has: its harness over the factory's (Harness::over). */
-function harnessHtml(S, def, node) {
-  const base = { ...harnessOf(def.harness) }, own = harnessOf(node.harness) ?? {};
-  if (HARNESS_TOOLS.some((k) => own[k] != null)) for (const k of HARNESS_TOOLS) delete base[k];
-  const h = { ...base, ...own };
-  const list = (label, items) => (items?.length ? `<div class="tk-dim">${label}</div><div>${chips(items)}</div>` : "");
-  return `<label class="tk-lbl">${tx("Harness")}</label><div><code>${esc(toolsText(h))}</code></div>`
-    + (h.setup?.trim() ? `<div class="tk-dim">${node.wait ? tx("Before its first check") : tx("Before the agent starts")}</div><div class="tk-pre">${esc(h.setup.trim())}</div>` : "")
-    + list(tx("Hosts it may reach"), h.egress)
-    + list(tx("Secrets"), h.secrets);
-}
-
 /** A draft you're typing for a node (an answer, an edit), kept across redraws. */
 const draftKey = (run, r, k) => `${run.id}/${r.id}/${k}`;
 const draftOf = (S, key, dflt = "") => (S.factory.drafts ??= {})[key] ?? dflt;
@@ -2423,13 +1950,13 @@ function gateHtml(S, run, r, node) {
 }
 
 function factorySummaryHtml(S, plan, f) {
-  const { def, run } = plan, there = onSubstrate(S.factory.id);
+  const { def, run } = plan, there = isElsewhere(S.factory.id) ? elsewhere.words(S.factory.id) : null;
   const parts = [`<div class="tk-side-title">${esc(def.name)}</div>`];
   if (def.description?.trim()) parts.push(`<div class="tk-goal">${esc(def.description.trim())}</div>`);
-  parts.push(`<div class="tk-dim"><code class="fa-id" title="${esc(tx("The factory's id (its file name)"))}">${esc(plainId(S.factory.id))}</code> · ${(def.nodes.length === 1 ? tx("{n} node", { n: 1 }) : tx("{n} nodes", { n: def.nodes.length }))} · ${tx("works in {folder}", { folder: esc(there ? def.project?.git || tx("the cluster") : def.folder?.trim() || "~") })}${def.model ? ` · ${esc(modelShort(def.model))}` : ""}</div>`);
+  parts.push(`<div class="tk-dim"><code class="fa-id" title="${esc(tx("The factory's id (its file name)"))}">${esc(elsewhere.plainId(S.factory.id))}</code> · ${(def.nodes.length === 1 ? tx("{n} node", { n: 1 }) : tx("{n} nodes", { n: def.nodes.length }))} · ${tx("works in {folder}", { folder: esc(there ? def.project?.git || there.folder : def.folder?.trim() || "~") })}${def.model ? ` · ${esc(modelShort(def.model))}` : ""}</div>`);
   // Its nodes' sandbox: the file's section over Settings', or Settings' as it is.
   const sb = def.sandbox ? factorySandbox(def.sandbox) : settings.sandbox;
-  parts.push(`<div class="tk-dim">${there ? tx("Each node works in a sandbox of its own, new for each run.") : sb?.enabled ? esc(sandboxSummary(sb)) : tx("No sandbox: its nodes run like a tab without one.")}</div>`);
+  parts.push(`<div class="tk-dim">${there ? there.sandbox : sb?.enabled ? esc(sandboxSummary(sb)) : tx("No sandbox: its nodes run like a tab without one.")}</div>`);
   const own = def.nodes.filter((n) => n.sandbox).length;
   if (own && !there) parts.push(`<div class="tk-dim">${tx(own === 1 ? "{n} node has a sandbox setting of its own." : "{n} nodes have a sandbox setting of their own.", { n: own })}</div>`);
   // What runs outside it even so: wait nodes' and the watch trigger's commands.
@@ -2440,8 +1967,7 @@ function factorySummaryHtml(S, plan, f) {
   }
   // The trigger as the file has it now (the run may be of an older version).
   parts.push(triggerHtml(S.factory.id, f?.factory ?? def));
-  // On Substrate a run is of what was deployed, which has a few settings of the cluster's.
-  const file = factoryState.copies.get(f?.deployed?.id)?.factory ?? f?.factory;
+  const file = elsewhere.fileOf(f);
   if (run && file && JSON.stringify(file) !== JSON.stringify(run.def)) {
     parts.push(`<div class="tk-hint">${tx("The graph shows this run as it was when it started; the file has changed since.")}</div>`);
   } else if (!run && plan.latest) {
@@ -2451,9 +1977,7 @@ function factorySummaryHtml(S, plan, f) {
   if (run) {
     parts.push(`<label class="tk-lbl">${tx("This run")}</label><div class="tk-dim">${tx("Started {when} ({trigger})", { when: esc(fmtWhen(run.started_at)), trigger: esc(run.trigger) })}${run.ended_at ? ` · ${tx("took {time}", { time: esc(fmtElapsed(run.ended_at - run.started_at)) })}` : ""} · ${tx("works in {folder}", { folder: esc(runFolder(run)) })}</div>
       <div class="fa-exec"><span class="tk-dim">${tx("Execution")}</span><code title="${esc(tx("The run's execution id"))}">${esc(run.id)}</code>${there ? "" : `<button class="tk-btn" data-fact="rundir" title="${esc(tildify(runDir(run)))}">${tx("Open its folder")}</button>`}</div>`);
-    // What its nodes made: a branch in the project's own repository, or the operator's copy.
-    const made = there ? clusterDetails(run).result : null;
-    if (made) parts.push(clusterResultHtml(made));
+    if (there) parts.push(elsewhere.runHtml(run));
     if ((run.trigger === "manual" || run.trigger === "chat") && run.payload?.trim()) parts.push(`<label class="tk-lbl">${tx("Task")}</label><div class="tk-md">${renderMarkdown(clipEnd(run.payload.trim(), 2000))}</div>`);
     if (run.state === "done") {
       // The nodes nobody else needed: their answers are the run's outcome.
@@ -2463,19 +1987,10 @@ function factorySummaryHtml(S, plan, f) {
         `<div class="tk-out"><div class="tk-dim">${esc(def.nodes.find((d) => d.id === n.id)?.title || n.id)}</div><div class="tk-md">${renderMarkdown(clipEnd(String(n.result ?? ""), 4000))}</div></div>`).join("")}`);
     }
   } else {
-    parts.push(there ? `<div class="tk-hint">${tx("Click a node to see its task. Runs go in the cluster, also while Paw is closed. Nodes that don't need each other run side by side.")}</div>` : `<div class="tk-hint">${tx("Click a node to see its task. Run a task runs the factory in the background: it keeps going if you close the window. Nodes that don't need each other run side by side, as many as Settings › General › Agents at once allows; nodes that change files run one at a time.")}</div>`);
+    parts.push(there ? `<div class="tk-hint">${there.hint}</div>` : `<div class="tk-hint">${tx("Click a node to see its task. Run a task runs the factory in the background: it keeps going if you close the window. Nodes that don't need each other run side by side, as many as Settings › General › Agents at once allows; nodes that change files run one at a time.")}</div>`);
   }
   parts.push(`<div class="tk-dim fa-path">${esc(tildify(f?.path ?? ""))}</div>`);
   return parts.join("");
-}
-
-/** A finished run's work in the cluster: the branch and the files changed. */
-function clusterResultHtml({ branch, files = [], pushed, note }) {
-  const said = pushed ? tx("On the branch {branch}, pushed to the project.", { branch: `<code>${esc(branch)}</code>` })
-    : files.length ? tx("On the branch {branch}, kept in the cluster.", { branch: `<code>${esc(branch ?? "")}</code>` }) : tx("No files changed.");
-  return `<label class="tk-lbl">${tx("Files")}</label><div class="tk-dim">${said}</div>`
-    + (files.length ? `<div class="tk-pre">${files.slice(0, 50).map(esc).join("\n")}${files.length > 50 ? "\n…" : ""}</div>` : "")
-    + (note ? `<div class="tk-warn">${esc(note)}</div>` : "");
 }
 
 /** A factory's sandbox section over Settings' policy (as the background process applies it). */
@@ -2515,10 +2030,11 @@ async function factoryClick(S, e, P) {
   if (!b || b.tagName === "SELECT") return;
   // Stop, Retry, Skip and approvals act on the run shown.
   const run = factoryPlan(S)?.run;
-  if (inCluster(S.factory.id) && ["edit", "deploy", "substrate"].includes(b.dataset.fact)) return;
-  if (onSubstrate(S.factory.id) && ["rundir", "par-up", "par-down"].includes(b.dataset.fact)) return;
+  if (isRemote(S.factory.id) && b.dataset.fact === "edit") return;
+  if (isElsewhere(S.factory.id) && ["rundir", "par-up", "par-down"].includes(b.dataset.fact)) return;
   const fail = (err) => boardSay(S, { bad: true, text: `✗ ${err}` });
   try {
+    if (await elsewhere.click(S, b, P, run)) { withPane(P, renderTaskView); return; }
     switch (b.dataset.fact) {
       case "said": boardQuiet(S); break;
       case "run": await startFactoryRun(S, P, null, null); break;
@@ -2572,11 +2088,9 @@ async function factoryClick(S, e, P) {
       }
       case "session": if (run && S.factory.selected) await openNodeSession(S, run.id, S.factory.selected); break;
       case "stop": if (run?.state === "running") await invoke("factory_stop", { run: run.id }); break;
-      case "substrate": substrateCopy(S, S.factory.id); break;
-      case "deploy": deployFactory(S, S.factory.id, b.getBoundingClientRect()); break;
       case "pause": {
         const t = triggerOf(S.factory.id);
-        if (t) { await invoke("factory_pause", { factory: runsAs(S.factory.id), paused: !t.paused }); await loadFactories(); }
+        if (t) { await invoke("factory_pause", { factory: elsewhere.runsAs(S.factory.id), paused: !t.paused }); await loadFactories(); }
         break;
       }
       case "retry": if (run) await invoke("factory_retry", { run: run.id, node: S.factory.selected }); break;
@@ -2586,35 +2100,12 @@ async function factoryClick(S, e, P) {
         if (f) await editFactoryFile(S, f);
         break;
       }
-      case "harness-base": {
-        const ed = S.factory.harness, k = b.dataset.key;
-        if (!ed) break;
-        ed.own[k] = !b.checked;
-        // Its own begins as the factory's, to change from there.
-        if (ed.own[k] && !ed.text[k].trim()) ed.text[k] = harnessText(k, harnessOf(factoryById(S.factory.id)?.factory?.harness)?.[k]);
-        // A box you typed in keeps the panel from being drawn again.
-        document.activeElement?.blur?.();
-        withPane(P, renderTaskView);
-        toField(withPane(P, () => $("task-view"))?.querySelector(`[data-fact-in="harness.${k}"]`));
-        break;
-      }
-      case "harness-save": case "harness-cancel":
-        if (document.activeElement?.matches?.("textarea, input")) document.activeElement.blur();
-        if (b.dataset.fact === "harness-save") await saveHarness(S);
-        else S.factory.harness = null;
-        // What's wrong stands above the buttons, at the end.
-        if (S.factory.harness?.error) {
-          withPane(P, renderTaskView);
-          const side = withPane(P, () => $("task-view"))?.querySelector(".tk-side");
-          if (side) side.scrollTop = side.scrollHeight;
-        }
-        break;
       case "approve": {
         const r = run?.nodes.find((n) => n.id === S.factory.selected);
         if (!r?.approval || r.agent == null) break;
         await invoke("paw_agent_approve", { id: r.agent, request: r.approval.request, decision: b.dataset.decision, rule: r.approval.rule ?? null });
         // Always: for this factory in this folder, for its other nodes and its next runs too.
-        if (b.dataset.decision === "always" && r.approval.rule && !inCluster(run.factory)) await saveFactoryRule(run.factory, runFolderAbs(run), r.approval.rule, r.approval.label);
+        if (b.dataset.decision === "always" && r.approval.rule && !isRemote(run.factory)) await saveFactoryRule(run.factory, runFolderAbs(run), r.approval.rule, r.approval.label);
         break;
       }
     }
@@ -2627,7 +2118,7 @@ async function factoryClick(S, e, P) {
 /** Start a run and show it, with its first node picked: its session is a
  *  click away (Open session), for a factory whose first node talks with you. */
 async function startFactoryRun(S, P, folder, task) {
-  const id = await invoke("factory_run", { factory: runsAs(S.factory.id), payload: task, folder, model: defaultPawModel() || null });
+  const id = await invoke("factory_run", { factory: elsewhere.runsAs(S.factory.id), payload: task, folder, model: defaultPawModel() || null });
   S.factory.run = id; // show this run, even with others going
   const def = factoryById(S.factory.id)?.factory;
   S.factory.selected = def?.nodes.find((n) => !(n.needs ?? []).length)?.id ?? def?.nodes[0]?.id ?? null;
@@ -2643,18 +2134,12 @@ async function startFactoryRun(S, P, folder, task) {
 /** Typing an answer or an edit in the side panel (kept across redraws). */
 function factoryInput(S, e) {
   const k = e.target.dataset?.factIn;
-  if (k?.startsWith("harness.")) { if (S.factory.harness) S.factory.harness.text[k.slice(8)] = e.target.value; return; }
+  if (k && elsewhere.input(S, k, e.target.value)) return;
   if (k) (S.factory.drafts ??= {})[k] = e.target.value;
 }
 
 function factoryChange(S, e, P) {
-  if (e.target.matches?.("select[data-fact-in='harness.tools']") && S.factory.harness) {
-    S.factory.harness.text.tools = e.target.value;
-    e.target.blur(); // a field with the cursor in it isn't drawn again
-    withPane(P, renderTaskView);
-    toField(withPane(P, () => $("task-view"))?.querySelector(".tk-side select ~ :is(input, textarea)[data-fact-in^='harness.']"));
-    return true;
-  }
+  if (elsewhere.change(S, e, P)) return true;
   if (!e.target.matches?.("select[data-fact=pick]")) return false;
   S.factory.run = e.target.value || null;
   saveWorkspaceSoon();
@@ -2707,7 +2192,7 @@ async function openNodeSession(F, runId, nodeId) {
   const run = factoryState.runs.get(runId);
   const node = run?.def.nodes.find((n) => n.id === nodeId);
   if (!run || !node) return null;
-  const T = await newSession("paw", { cwd: inCluster(run.factory) ? homeDir : runFolder(run), nodeOf: { factory: run.factory, run: runId, node: nodeId }, after: F });
+  const T = await newSession("paw", { cwd: isRemote(run.factory) ? homeDir : runFolder(run), nodeOf: { factory: run.factory, run: runId, node: nodeId }, after: F });
   if (!T) return null;
   T.title = `${node.title?.trim() || nodeId} · ${run.def.name}`;
   await loadNodeSession(T);
@@ -2797,8 +2282,8 @@ async function runFactoryFromTab(S, which, task) {
   if (!f.factory) { sys(S, `✗ ${tx("{file} can't be read: {error}", { file: `${f.id}.yaml`, error: f.error })}`); return; }
   const folder = S.cwd && S.cwd !== homeDir ? S.cwd : null;
   try {
-    const run = await invoke("factory_run", { factory: runsAs(f.id), payload: task || null, folder, model: defaultPawModel() || null });
-    factoryRunNote(S, { factory: f.id, name: f.factory.name, run, folder: onSubstrate(f.id) ? tx("the cluster") : folder ?? (f.factory.folder?.trim() || "~") });
+    const run = await invoke("factory_run", { factory: elsewhere.runsAs(f.id), payload: task || null, folder, model: defaultPawModel() || null });
+    factoryRunNote(S, { factory: f.id, name: f.factory.name, run, folder: isElsewhere(f.id) ? elsewhere.words(f.id).folder : folder ?? (f.factory.folder?.trim() || "~") });
     loadFactories();
   } catch (e) { sys(S, `✗ ${e}`); }
 }
@@ -2827,7 +2312,7 @@ async function factoriesListHtml() {
       : (f.factory.nodes.length === 1 ? tx("{n} node", { n: 1 }) : tx("{n} nodes", { n: f.factory.nodes.length })) +
         (run ? ` · ${tx("last run {when}", { when: esc(fmtWhen(run.started_at)) })} <span class="${cls[run.state] ?? "dim"}">${esc(RUN_STATE_TEXT[run.state] ?? run.state)}</span>` : ` · ${tx("never run")}`);
     return `<span class="${run ? cls[run.state] ?? "dim" : "dim"}">${run ? glyph[run.state] ?? "·" : "◇"}</span> ` +
-      `<a href="#" class="task-link" data-open-factory="${esc(f.id)}" title="${esc(tx("Open this factory"))}">${esc(name)}</a>  ${what}${onSubstrate(f.id) ? ` <span class="dim">· Substrate${deployState(f.id) ? `, ${esc(DEPLOY_TEXT[deployState(f.id)])}` : ""}</span>` : ""}`;
+      `<a href="#" class="task-link" data-open-factory="${esc(f.id)}" title="${esc(tx("Open this factory"))}">${esc(name)}</a>  ${what}${isElsewhere(f.id) ? ` <span class="dim">· Substrate${placeState(f.id).short ? `, ${esc(placeState(f.id).short)}` : ""}</span>` : ""}`;
   });
   return `<span class="help-h">${tx("Factories ({n})", { n: list.length })}</span> <span class="dim">${esc(dir)}</span>\n${rows.join("\n")}`;
 }

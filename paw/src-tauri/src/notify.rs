@@ -86,7 +86,7 @@ mod linux {
         let (title, body) = (title.to_string(), body.to_string());
         std::thread::spawn(move || {
             let shown = notify_rust::Notification::new()
-                .appname("Paw")
+                .appname(crate::edition::current().name())
                 .summary(&title)
                 .body(&body)
                 .icon("paw")

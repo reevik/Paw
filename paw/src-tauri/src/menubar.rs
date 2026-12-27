@@ -60,7 +60,7 @@ fn mark(state: &str) -> &'static str {
 fn build_menu<R: Runtime>(app: &AppHandle<R>, tabs: &[TrayTab]) -> tauri::Result<Menu<R>> {
     let menu = Menu::new(app)?;
     let t = crate::i18n::t;
-    menu.append(&MenuItem::with_id(app, "tray:open", t("Open Paw"), true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "tray:open", crate::edition::named(t("Open Paw")), true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     if tabs.is_empty() {
         menu.append(&MenuItem::with_id(app, "tray:none", t("No tabs open"), false, None::<&str>)?)?;
@@ -80,7 +80,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, tabs: &[TrayTab]) -> tauri::Result
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "tray:settings", t("Settings…"), true, None::<&str>)?)?;
-    menu.append(&MenuItem::with_id(app, "tray:quit", t("Quit Paw"), true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "tray:quit", crate::edition::named(t("Quit Paw")), true, None::<&str>)?)?;
     Ok(menu)
 }
 
@@ -99,7 +99,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<TrayIcon> {
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon())
         .icon_as_template(true)
-        .tooltip("Paw")
+        .tooltip(crate::edition::current().name())
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| {
@@ -182,14 +182,15 @@ pub fn request_quit(app: &AppHandle) {
     }
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let msg = format!(
-        "{working} agent{} still working. Quitting Paw stops {}.\n\nQuitting just the window (⌘Q there) keeps {} running in the menu bar.",
+        "{working} agent{} still working. Quitting {} stops {}.\n\nQuitting just the window (⌘Q there) keeps {} running in the menu bar.",
         if working == 1 { " is" } else { "s are" },
+        crate::edition::current().name(),
         if working == 1 { "it" } else { "them" },
         if working == 1 { "it" } else { "them" },
     );
     app.dialog()
         .message(msg)
-        .title("Quit Paw?")
+        .title(crate::edition::named("Quit Paw?".into()))
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom("Quit".into(), "Cancel".into()))
         .show(move |quit| {
@@ -210,9 +211,10 @@ pub fn tray_update(app: AppHandle, tabs: Vec<TrayTab>, working: usize) -> Result
     let menu = build_menu(&app, &tabs).map_err(|e| e.to_string())?;
     tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
     tray.set_title(title(&tabs, working)).map_err(|e| e.to_string())?;
+    let name = crate::edition::current().name();
     let tip = match working {
-        0 => "Paw".to_string(),
-        n => format!("Paw — {n} agent{} working", if n == 1 { "" } else { "s" }),
+        0 => name.to_string(),
+        n => format!("{name} — {n} agent{} working", if n == 1 { "" } else { "s" }),
     };
     tray.set_tooltip(Some(tip)).map_err(|e| e.to_string())
 }

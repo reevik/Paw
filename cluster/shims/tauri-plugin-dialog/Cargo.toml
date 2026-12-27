@@ -1,9 +1,0 @@
-[package]
-name = "tauri-plugin-dialog"
-version = "2.0.0"
-edition = "2021"
-publish = false
-description = "No one to show a dialog to on a server"
-
-[dependencies]
-tauri = { path = "../tauri" }

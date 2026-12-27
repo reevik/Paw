@@ -108,7 +108,5 @@ nodes:
 
   <img src="docs/anim/layout.webp" width="720" alt="An unlocked factory graph: a box moved down, a line selected and routed with two right angles from its + handles, then undone and redone">
 
-A factory can also run in a Kubernetes cluster instead of on your computer, each node in a sandbox of its own, with its tools from any Docker image: see [docs/harnesses.md](docs/harnesses.md) and [cluster/README.md](cluster/README.md) (a prototype).
-
 The full format is in [docs/factories.md](docs/factories.md).
 

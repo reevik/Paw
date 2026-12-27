@@ -1,7 +1,0 @@
-[workspace]
-resolver = "2"
-members = ["node", "operator", "shims/tauri", "shims/tauri-macros", "shims/keyring", "shims/trash", "shims/tauri-plugin-dialog"]
-
-[profile.release]
-strip = true
-debug = false

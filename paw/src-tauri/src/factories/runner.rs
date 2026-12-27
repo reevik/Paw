@@ -431,7 +431,7 @@ impl Runner {
         let found = dir.as_deref().map(load_all).unwrap_or_default();
         let st = self.state.lock().unwrap();
         let runs: Vec<Run> = st.runs.iter().rev().map(Run::summary).collect();
-        json!({ "dir": dir, "factories": found, "runs": runs, "harnesses": super::harness::dir().map(|d| super::harness::load_all(&d)).unwrap_or_default() })
+        json!({ "dir": dir, "factories": found, "runs": runs })
     }
 
     pub fn set_paused(&self, factory: &str, paused: bool) {
@@ -573,7 +573,7 @@ impl Runner {
         let found = load(factory, &path);
         let def = found.factory.ok_or_else(|| format!("{factory}.yaml: {}", found.error.unwrap_or_default()))?;
         if !def.runs_here() {
-            return Err(format!("“{}” runs on Substrate: deploy it to a cluster, and start it there from its view.", def.name));
+            return Err(crate::edition::current().not_here(&def));
         }
         let folder = folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).unwrap_or_default();
         let run = Run {

@@ -553,18 +553,29 @@ pub fn parse(text: &str) -> Result<Factory, String> {
 /// whose files or commands it could watch.
 #[allow(dead_code)] // not in a node's own program
 pub fn check_for_cluster(f: &Factory) -> Result<(), String> {
+    // All of it at once: not the next one after you changed the first.
+    let (mut commands, mut files, mut why) = (vec![], vec![], vec![]);
     for n in &f.nodes {
-        let what = match n.wait.as_ref().map(|w| w.kind()) {
-            Some(Ok(WaitKind::Command(_))) => "a command",
-            Some(Ok(WaitKind::File(_))) => "a file",
-            _ => continue,
-        };
-        return Err(format!("“{}” waits for {what}. On a cluster a node can wait for your approval, a time or a webhook.", n.id));
+        match n.wait.as_ref().map(|w| w.kind()) {
+            Some(Ok(WaitKind::Command(_))) => commands.push(format!("“{}”", n.id)),
+            Some(Ok(WaitKind::File(_))) => files.push(format!("“{}”", n.id)),
+            _ => {}
+        }
     }
-    if f.trigger.as_ref().is_some_and(|t| t.watch.is_some() || t.file.is_some()) {
-        return Err("Its trigger watches a command or a file. On a cluster a factory starts on a schedule, a webhook or a topic.".into());
+    for (ids, what) in [(&commands, "a command"), (&files, "a file")] {
+        match ids.as_slice() {
+            [] => {}
+            [one] => why.push(format!("{one} waits for {what}.")),
+            [some @ .., last] => why.push(format!("{} and {last} wait for {what}.", some.join(", "))),
+        }
     }
-    Ok(())
+    if !why.is_empty() {
+        why.push("On a cluster a node can wait for your approval, a time or a webhook.".into());
+    }
+    if let Some(t) = f.trigger.as_ref().filter(|t| t.watch.is_some() || t.file.is_some()) {
+        why.push(format!("Its trigger watches {}. On a cluster a factory starts on a schedule, a webhook or a topic.", if t.watch.is_none() { "a file" } else if t.file.is_none() { "a command" } else { "a command and a file" }));
+    }
+    if why.is_empty() { Ok(()) } else { Err(why.join(" ")) }
 }
 
 pub fn check(f: &Factory) -> Result<(), String> {

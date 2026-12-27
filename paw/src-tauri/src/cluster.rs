@@ -909,6 +909,9 @@ mod tests {
         assert_eq!(unknown_secret(&json!({}), &def).as_deref(), Some("github"), "an operator from before harnesses");
         assert!(for_cluster("name: W\nnodes:\n- id: w\n  wait: test -f x\n", None).unwrap_err().contains("waits for a command"));
         assert!(for_cluster(&format!("{text}trigger: {{ file: ~/in }}\n"), None).unwrap_err().contains("watches"));
+        // Every reason at once.
+        assert_eq!(for_cluster("name: W\ntrigger: { file: ~/in }\nnodes:\n- id: a\n  wait: test -f x\n- id: b\n  wait: { file: ~/x }\n- id: c\n  wait: test -f y\n", None).unwrap_err(),
+            "“a” and “c” wait for a command. “b” waits for a file. On a cluster a node can wait for your approval, a time or a webhook. Its trigger watches a file. On a cluster a factory starts on a schedule, a webhook or a topic.");
         assert_eq!(resource_name("My_Factory-").unwrap(), "my-factory");
         assert!(resource_name("__").is_err());
     }

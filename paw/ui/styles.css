@@ -1115,6 +1115,10 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .tk-btn.primary:hover { filter: brightness(1.08); }
 .tk-btn.danger { color: var(--t-red); }
 .fa-paused-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.tk-note.fa-said { color: var(--t-fg); background: var(--tk-card); max-height: 30%; overflow: auto; }
+.tk-note.fa-said.bad { color: var(--t-red); background: color-mix(in srgb, var(--t-red) 9%, transparent); }
+.fa-said a { color: var(--accent); }
+.fa-said > span { min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .sl-sandbox { opacity: .75; }
 .sl-sandbox.on { color: var(--t-green); opacity: 1; }
 /* The shield, and crossed out when there's no sandbox (Feather Icons, MIT):

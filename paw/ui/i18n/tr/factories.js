@@ -1,6 +1,7 @@
 // factories: Turkish strings (English → Türkçe). Filled from the source with tx("…").
 I18N.add("tr", {
   // run and trigger states
+  "Close": "Kapat",
   "running": "çalışıyor",
   "done": "bitti",
   "failed": "başarısız",

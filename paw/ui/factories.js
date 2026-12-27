@@ -410,12 +410,28 @@ async function connectCluster(name) {
     await invoke("cluster_connect", { context: name });
     await factoryState.loading;
     await loadFactories();
-    if (S) sys(S, tx("— Connected to the cluster {name}: its factories are in the sidebar.", { name }));
+    if (S) boardSay(S, { text: tx("— Connected to the cluster {name}: its factories are in the sidebar.", { name }) });
     return true;
   } catch (e) {
-    if (S) sys(S, tx("✗ Couldn't connect to the cluster {name}: {error}", { name, error: e }));
+    if (S) boardSay(S, { bad: true, text: tx("✗ Couldn't connect to the cluster {name}: {error}", { name, error: e }) });
     return false;
   }
+}
+
+/** How something you clicked on a factory's board went: there, under its
+ *  buttons, and in the stream (which may be scrolled away or behind the
+ *  timeline). text, or html for one with links. */
+function boardSay(S, { text, html, bad = false }) {
+  const last = S.lines.at(-1);
+  if ((text ?? html) !== (last?.text ?? last?.html)) text != null ? sys(S, text) : info(S, html);
+  if (!S.factory) return;
+  S.said = { html: html ?? esc(text), bad };
+  inPane(S, renderTaskView);
+}
+function boardQuiet(S) {
+  if (!S.said) return;
+  S.said = null;
+  inPane(S, renderTaskView);
 }
 
 const deploying = new Set(); // ids of the factories on their way to the cluster
@@ -453,11 +469,12 @@ async function deployFactory(S, id, at) {
   const args = { factory: id, model: defaultPawModel() || null };
   // Until it's there or not: no second one of the same.
   const busy = (on) => { deploying[on ? "add" : "delete"](id); renderFactoryTabs(); };
+  boardQuiet(S);
   busy(true);
   try {
     const p = await invoke("cluster_deploy", { ...args, check: true });
     const cluster = esc(p.context);
-    if (p.same) { info(S, tx("{factory} is in the cluster {name} already, just as it is here.", { factory: link(`cluster:${p.name}`), name: cluster })); return; }
+    if (p.same) { boardSay(S, { html: tx("{factory} is in the cluster {name} already, just as it is here.", { factory: link(`cluster:${p.name}`), name: cluster }) }); return; }
     busy(false); // it waits for you now (asking again answers this one with no)
     const yes = await askSure(p.exists ? tx("Deploy the new version of “{factory}” to the cluster {name}?", { factory: name, name: p.context }) : tx("Deploy “{factory}” to the cluster {name}?", { factory: name, name: p.context }),
       { S, head: "", yes: p.exists ? tx("Replace it") : tx("Deploy"), safe: !p.exists, detail: deployNotes(p).join("\n") });
@@ -466,10 +483,10 @@ async function deployFactory(S, id, at) {
     const done = await invoke("cluster_deploy", { ...args, version: p.version });
     await factoryState.loading;
     await loadFactories();
-    info(S, done.picked ? tx("✓ {factory} is in the cluster {name}. Open it there to run it.", { factory: link(done.id), name: cluster })
-      : tx("{factory} is sent to the cluster {name}, but Paw's operator hasn't picked it up yet.", { factory: esc(name), name: cluster }));
+    boardSay(S, { html: done.picked ? tx("✓ {factory} is in the cluster {name}. Open it there to run it.", { factory: link(done.id), name: cluster })
+      : tx("{factory} is sent to the cluster {name}, but Paw's operator hasn't picked it up yet.", { factory: esc(name), name: cluster }) });
   } catch (e) {
-    sys(S, tx("✗ “{factory}” wasn't deployed: {error}", { factory: name, error: e }));
+    boardSay(S, { bad: true, text: tx("✗ “{factory}” wasn't deployed: {error}", { factory: name, error: e }) });
   } finally { busy(false); }
 }
 
@@ -834,7 +851,7 @@ function renderFactoryView(S, host) {
       <span class="tk-title fa-title" title="${esc([`id: ${S.factory.id}`, f?.factory?.description].filter(Boolean).join("\n"))}"><span class="fa-ico" aria-hidden="true"></span>${esc(f?.factory?.name || plainId(S.factory.id))}</span>${there ? `<span class="fa-where" title="${esc(tx("Runs on the Kubernetes cluster {name}", { name: factoryState.cluster?.context ?? "" }))}">${esc(factoryState.cluster?.context ?? tx("cluster"))}</span>` : ""}
       <span class="tk-state st-${esc(state)}">${esc(stateText)}</span>
       ${picker}<span class="grow"></span>${buttons}
-    </div>${triggerOf(S.factory.id)?.paused ? `<div class="tk-note fa-paused-note"><span>${tx("The trigger is paused, so it isn't listening: only Run a task starts one.")}</span><button class="tk-btn primary" data-fact="pause">${tx("Resume trigger")}</button></div>` : ""}${run?.note ? `<div class="tk-note">${esc(run.note)}</div>` : ""}`;
+    </div>${S.said ? `<div class="tk-note fa-paused-note fa-said${S.said.bad ? " bad" : ""}" role="status"><span>${S.said.html}</span><button class="tk-btn" data-fact="said">${tx("Close")}</button></div>` : ""}${triggerOf(S.factory.id)?.paused ? `<div class="tk-note fa-paused-note"><span>${tx("The trigger is paused, so it isn't listening: only Run a task starts one.")}</span><button class="tk-btn primary" data-fact="pause">${tx("Resume trigger")}</button></div>` : ""}${run?.note ? `<div class="tk-note">${esc(run.note)}</div>` : ""}`;
   let body;
   if (!f && !run) {
     const c = factoryState.cluster;
@@ -2257,9 +2274,10 @@ async function factoryClick(S, e, P) {
   // Stop, Retry, Skip and approvals act on the run shown.
   const run = factoryPlan(S)?.run;
   if (inCluster(S.factory.id) && ["rundir", "par-up", "par-down", "edit", "deploy"].includes(b.dataset.fact)) return;
-  const fail = (err) => sys(S, `✗ ${err}`);
+  const fail = (err) => boardSay(S, { bad: true, text: `✗ ${err}` });
   try {
     switch (b.dataset.fact) {
+      case "said": boardQuiet(S); break;
       case "run": await startFactoryRun(S, P, null, null); break;
       case "rundir": if (run) await invoke("open_folder", { path: runDir(run) }); break;
       case "par-up": case "par-down": {

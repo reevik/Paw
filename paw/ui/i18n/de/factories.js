@@ -1,6 +1,7 @@
 // factories: German strings (English → Deutsch). Filled from the source with tx("…").
 I18N.add("de", {
   // run and trigger states
+  "Close": "Schließen",
   "running": "läuft",
   "done": "fertig",
   "failed": "fehlgeschlagen",

@@ -720,6 +720,10 @@ let sureSeq = 0;
 function askSure(question, { S = curS(), yes = tx("Yes"), no = "", detail = "", head = tx("Are you sure?"), safe = false } = {}) {
   if (!S) return Promise.resolve(confirm(question + (detail ? `\n\n${detail}` : "")));
   if (S !== curS()) select(S.sid);
+  // It's asked in the stream: not behind the timeline of a board's tab.
+  const covered = !!(S.task || S.factory) && S.lowerView === "timeline";
+  const lower = (view) => { S.lowerView = view; inPane(S, renderTaskView); };
+  if (covered) lower("stream");
   // One question at a time in a tab: a new one answers the old one with no.
   for (const [id, a] of sureAsks) if (a.S === S) answerSure(id, false);
   const id = `s${++sureSeq}`;
@@ -730,7 +734,11 @@ function askSure(question, { S = curS(), yes = tx("Yes"), no = "", detail = "", 
   return new Promise((resolve) => {
     sureAsks.set(id, { S, line, resolve, ask });
     pushLine(S, line);
+    inPane(S, () => { $("output").scrollTop = $("output").scrollHeight; });
     $("input")?.focus();
+  }).then((answer) => {
+    if (covered) lower("timeline");
+    return answer;
   });
 }
 

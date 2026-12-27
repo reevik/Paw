@@ -1343,9 +1343,9 @@ function nodeMenu(S, id, x, y, more = []) {
   const only = (note) => contextMenu(x, y, [{ head: title }, { note }, ...editFile, ...more]);
   if (isRemote(S.factory.id)) return only(elsewhere.words(S.factory.id).change);
   if (!node) return only(def || !f ? tx("This node isn't in the factory's file any more.") : tx("The factory's file can't be read: fix it first."));
-  const there = isElsewhere(S.factory.id), item = there ? elsewhere.nodeItem(S, node, def) : null;
-  if (node.wait && item && waitOf(node)?.kind === "command") {
-    return contextMenu(x, y, [{ head: title }, ...(item.note ? [{ note: item.note }] : []), { check: false, ...item }, "-", ...editFile, ...more]);
+  const there = isElsewhere(S.factory.id), items = there ? elsewhere.nodeItems(S, node, def) : [];
+  if (node.wait && items.length && waitOf(node)?.kind === "command") {
+    return contextMenu(x, y, [{ head: title }, ...items.filter((i) => i.note).map((i) => ({ note: i.note })), ...items.map((i) => ({ check: false, ...i })), "-", ...editFile, ...more]);
   }
   if (node.wait) return only(tx("A wait node runs no agent, so it has no model, sandbox or approval level."));
 
@@ -1365,7 +1365,7 @@ function nodeMenu(S, id, x, y, more = []) {
     ...(nextRunOnly(S) ? [{ note: tx("Changes count from the next run; the run shown keeps the settings it started with.") }] : []),
     { check: false, label: tx("Model"), sub: `${model ? modelShort(model) : byDefault(usual.model ? modelShort(usual.model) : tx("none"))} ›`, run: () => nodeModelMenu(node, def, model, usual.model, back, set, x, y) },
     // Elsewhere every node has a sandbox of its own.
-    ...(there ? (item ? [{ check: false, ...item }] : []) : [{ check: false, label: tx("Sandbox"), sub: `${boxed[sandbox]} ›`, run: () => nodeSandboxMenu(S, node, def, sandbox, boxed, back, set, x, y) }]),
+    ...(there ? items.map((i) => ({ check: false, ...i })) : [{ check: false, label: tx("Sandbox"), sub: `${boxed[sandbox]} ›`, run: () => nodeSandboxMenu(S, node, def, sandbox, boxed, back, set, x, y) }]),
     // A node that only reads is at Plan; a level of its own in the file would still count, so it can be taken back.
     { check: false, label: tx("Approval level"), sub: `${approval ? level(approval) : byDefault(level(usual.approval))} ›`, disabled: reads && !approval, run: () => nodeApprovalMenu(node, def, approval, usual.approval, back, set, x, y) },
     "-",

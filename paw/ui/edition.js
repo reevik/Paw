@@ -76,7 +76,7 @@ const elsewhere = {
   missing: (_id) => "",
   button: (_id) => "",
   /** A node's menu: its item instead of Sandbox. */
-  nodeItem: (_S, _node, _def) => null,
+  nodeItems: (_S, _node, _def) => [],
   /** The side panel: instead of a node (its editor), more on a node, more on a run. */
   sideHtml: (_S, _f, _node) => "",
   nodeHtml: (_S, _run, _def, _node) => "",

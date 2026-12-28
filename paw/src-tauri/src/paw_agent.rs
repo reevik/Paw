@@ -2340,15 +2340,31 @@ that older process read Paw's sign-ins and keys from the Keychain. Quit Paw from
     /// an edition that started as a copy of Paw (carry_over.rs) takes Paw's
     /// keys and leaves Paw its own. Not sign-ins: renewing one ends the other.
     fn earlier(account: &str) -> Option<(&'static str, bool)> {
+        let copied = from_paw_path().map(|p| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default());
+        earlier_of(account, copied.as_ref())
+    }
+
+    /// `copied`: for an edition with a folder of its own, its from-paw.json (null: it isn't a copy).
+    fn earlier_of(account: &str, copied: Option<&serde_json::Value>) -> Option<(&'static str, bool)> {
         let key = account.ends_with("-api-key");
-        match from_paw_path() {
-            Some(p) => {
-                let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
-                let removed = v["removed"].as_array().is_some_and(|r| r.iter().any(|x| x == account));
-                ((key || account.starts_with("plugin-")) && !removed).then_some((crate::paths::PAW_IDENTIFIER, true))
-            }
-            None => key.then(|| (crate::paths::legacy_keychain_service(), false)),
+        let Some(v) = copied else { return key.then(|| (crate::paths::legacy_keychain_service(), false)) };
+        let removed = v["removed"].as_array().is_some_and(|r| r.iter().any(|x| x == account));
+        (v.is_object() && !removed && (key || account.starts_with("plugin-"))).then_some((crate::paths::PAW_IDENTIFIER, true))
+    }
+
+    #[test]
+    fn an_edition_takes_paws_keys_but_not_its_sign_ins() {
+        let v = serde_json::json!({ "removed": ["openai-api-key"] });
+        let paws = Some((crate::paths::PAW_IDENTIFIER, true));
+        assert_eq!(earlier_of("anthropic-api-key", Some(&v)), paws);
+        assert_eq!(earlier_of("plugin-grafana-token", Some(&v)), paws);
+        assert_eq!(earlier_of("openai-api-key", Some(&v)), None, "removed here");
+        for signin in ["claude-oauth", "chatgpt-oauth", "copilot-github-token", "mcp-oauth-1f2e"] {
+            assert_eq!(earlier_of(signin, Some(&v)), None, "{signin}");
+            assert_eq!(earlier_of(signin, None), None, "{signin}");
         }
+        assert_eq!(earlier_of("anthropic-api-key", Some(&serde_json::Value::Null)), None, "not a copy of Paw");
+        assert_eq!(earlier_of("anthropic-api-key", None).map(|x| x.1), Some(false), "Paw's own from before its rename moves over");
     }
 
     /// For an edition with a folder of its own: which of Paw's keys were removed here.

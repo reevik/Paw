@@ -6,6 +6,7 @@
 //! Not everything comes along as it is:
 //! - Factories that start by themselves are paused in the copy. Paw still has
 //!   them, and with both open every trigger would start two runs.
+//! - A webhook port set for Paw stays Paw's: only one of them can listen on it.
 //! - Runs that are going (or waiting for something) stay Paw's, and so do
 //!   runs waiting for their turn.
 //! - Sign-ins are made again: a sign-in is renewed by the app that has it,
@@ -29,6 +30,7 @@ pub fn from_paw() {
 fn copy(paw: &Path, home: &Path) -> std::io::Result<bool> {
     crate::paths::copy_app_folder_with(paw, home, &|p| stays(paw, p), &|copy| {
         pause_factories(&copy.join("factories"))?;
+        own_port(&copy.join("settings.json"))?;
         std::fs::write(copy.join(KEYS_FILE), "{}")
     })
 }
@@ -46,6 +48,15 @@ fn stays(paw: &Path, p: &Path) -> bool {
 
 fn read(p: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+/// A webhook port set for Paw is Paw's: the copy goes by its edition's.
+fn own_port(settings: &Path) -> std::io::Result<()> {
+    let Some(mut v) = read(settings) else { return Ok(()) };
+    match v.get_mut("factories").and_then(|f| f.as_object_mut()).and_then(|f| f.remove("webhook_port")) {
+        Some(_) => std::fs::write(settings, serde_json::to_string_pretty(&v)?),
+        None => Ok(()),
+    }
 }
 
 /// Pause the factories in `dir` that start by themselves on this computer.
@@ -83,7 +94,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         };
-        put("settings.json", &format!(r#"{{"x":"{}/plugins"}}"#, paw.display()));
+        put("settings.json", &format!(r#"{{"x":"{}/plugins","factories":{{"webhook_port":5000}}}}"#, paw.display()));
         put("signins.json", "{}");
         put("daemon.log", "");
         put("session/0f1e2d3c/session.json", "{}");
@@ -101,7 +112,7 @@ mod tests {
         std::fs::File::open(paw.join("session/0f1e2d3c/session.json")).unwrap().set_modified(then).unwrap();
 
         assert!(copy(&paw, &home).unwrap());
-        assert_eq!(std::fs::read_to_string(home.join("settings.json")).unwrap(), format!(r#"{{"x":"{}/plugins"}}"#, home.display()));
+        assert_eq!(read(&home.join("settings.json")).unwrap(), serde_json::json!({ "x": home.join("plugins"), "factories": {} }));
         for gone in ["signins.json", "daemon.log", "daemon.sock", "factories/hooked/.waiting.json", "factories/hooked/r2"] {
             assert!(!home.join(gone).exists(), "{gone}");
         }

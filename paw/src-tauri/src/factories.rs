@@ -782,7 +782,7 @@ pub fn modified(path: &Path) -> u64 {
 /// Save where you moved a factory's boxes and its lines' ends (the diagram's
 /// layout, kept beside its runs; not in its file). Null forgets it.
 pub fn set_layout(id: &str, layout: &serde_json::Value) -> Result<(), String> {
-    let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder (~/.paw).")?;
+    let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder.")?;
     if !valid_id(id) || !["yaml", "yml"].iter().any(|e| d.join(format!("{id}.{e}")).is_file()) {
         return Err(format!("There's no factory “{id}”."));
     }
@@ -827,7 +827,7 @@ pub fn with_parallel(text: &str, n: u32) -> String {
 
 /// A factory's file, by its id.
 pub fn factory_path(id: &str) -> Result<PathBuf, String> {
-    let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder (~/.paw).")?;
+    let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder.")?;
     valid_id(id)
         .then(|| ["yaml", "yml"].iter().map(|e| d.join(format!("{id}.{e}"))).find(|p| p.is_file()))
         .flatten()
@@ -851,7 +851,7 @@ pub fn delete(id: &str) -> Result<Vec<PathBuf>, String> {
     if !valid_id(id) {
         return Err(format!("There's no factory “{id}”."));
     }
-    let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder (~/.paw).")?;
+    let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder.")?;
     let files: Vec<PathBuf> = ["yaml", "yml"].iter().map(|e| d.join(format!("{id}.{e}"))).filter(|p| p.is_file()).collect();
     if files.is_empty() {
         return Err(format!("There's no factory “{id}”."));
@@ -907,7 +907,7 @@ pub fn create(name: &str, place: &str) -> Result<String, String> {
     if name.is_empty() {
         return Err("Give the factory a name.".into());
     }
-    let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder (~/.paw).")?;
+    let d = crate::paths::home().map(|h| dir(&h)).ok_or("Paw can't find its folder.")?;
     new_file(&d, name, "factory", &template(&name.replace('"', "'"), place))
 }
 

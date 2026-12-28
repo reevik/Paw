@@ -220,7 +220,7 @@ impl Triggers {
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| v.pointer("/factories/webhook_port").and_then(Value::as_u64))
             .and_then(|p| u16::try_from(p).ok())
-            .unwrap_or(DEFAULT_PORT);
+            .unwrap_or_else(|| crate::edition::current().webhook_port());
         for id in &paused {
             runner.set_paused(id, true);
         }

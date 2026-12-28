@@ -17,6 +17,9 @@
 //! writes at that folder instead, and the Keychain entries get their own
 //! service name, so a second Paw never touches the data of the one you use.
 //!
+//! Another edition has a folder of its own (`edition.rs`), so both can run at
+//! once; its first start copies this one (`carry_over.rs`).
+//!
 //! Earlier versions kept everything in `~/Library/Application Support`
 //! (`net.reevik.paw`, before that Hive's `net.reevik.hive`); the first start
 //! copies that folder to `~/.paw` (see [`move_to_paw_home`]).
@@ -27,16 +30,26 @@ use std::time::SystemTime;
 use tauri::{AppHandle, Manager};
 
 const HIVE_IDENTIFIER: &str = "net.reevik.hive";
-const PAW_IDENTIFIER: &str = "net.reevik.paw";
+pub const PAW_IDENTIFIER: &str = "net.reevik.paw";
+pub const PAW_FOLDER: &str = ".paw";
 
 /// `PAW_CONFIG_DIR`, when set.
 pub fn override_dir() -> Option<PathBuf> {
     std::env::var_os("PAW_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// `~/.paw`, or `PAW_CONFIG_DIR`.
+fn in_user_home(folder: &str) -> Option<PathBuf> {
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(folder))
+}
+
+/// `~/.paw` (another edition: its own), or `PAW_CONFIG_DIR`.
 pub fn home() -> Option<PathBuf> {
-    override_dir().or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".paw")))
+    override_dir().or_else(|| in_user_home(crate::edition::current().folder()))
+}
+
+/// Paw's `~/.paw`, for an edition with a folder of its own.
+pub fn paws_home() -> Option<PathBuf> {
+    (override_dir().is_none() && crate::edition::current().folder() != PAW_FOLDER).then(|| in_user_home(PAW_FOLDER))?
 }
 
 pub fn config_dir(_app: &AppHandle) -> Option<PathBuf> {
@@ -118,7 +131,7 @@ pub fn keychain_service() -> &'static str {
     } else if override_dir().is_some() {
         "net.reevik.paw.dev"
     } else {
-        "net.reevik.paw"
+        crate::edition::current().keychain_service()
     }
 }
 
@@ -238,6 +251,12 @@ fn move_conversations(home: &Path) -> std::io::Result<()> {
 /// files (e.g. a cloned catalogue) are pointed at `new`. The copy is made
 /// next to `new` and renamed into place, so a failed copy leaves nothing.
 fn copy_app_folder(old: &Path, new: &Path) -> std::io::Result<bool> {
+    copy_app_folder_with(old, new, &|_| false, &|_| Ok(()))
+}
+
+/// The same without what `leave` says of a path in `old`; `finish` gets the
+/// copy before it's put into place.
+pub fn copy_app_folder_with(old: &Path, new: &Path, leave: &dyn Fn(&Path) -> bool, finish: &dyn Fn(&Path) -> std::io::Result<()>) -> std::io::Result<bool> {
     if new.exists() || !old.is_dir() {
         return Ok(false);
     }
@@ -246,7 +265,7 @@ fn copy_app_folder(old: &Path, new: &Path) -> std::io::Result<bool> {
         std::fs::remove_dir_all(&tmp)?;
     }
     let (from, to) = (old.to_string_lossy().into_owned(), new.to_string_lossy().into_owned());
-    if let Err(e) = copy_tree(old, &tmp, &from, &to) {
+    if let Err(e) = copy_tree(old, &tmp, &from, &to, leave).and_then(|_| finish(&tmp)) {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
     }
@@ -254,28 +273,60 @@ fn copy_app_folder(old: &Path, new: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-fn copy_tree(src: &Path, dst: &Path, from: &str, to: &str) -> std::io::Result<()> {
+fn copy_tree(src: &Path, dst: &Path, from: &str, to: &str, leave: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for e in std::fs::read_dir(src)? {
         let e = e?;
         let (s, d) = (e.path(), dst.join(e.file_name()));
-        let kind = e.file_type()?;
-        if kind.is_symlink() {
-            std::os::unix::fs::symlink(std::fs::read_link(&s)?, &d)?;
-        } else if kind.is_dir() {
-            copy_tree(&s, &d, from, to)?;
-        } else if s.extension().is_some_and(|x| x == "json") {
-            let bytes = std::fs::read(&s)?;
-            match String::from_utf8(bytes) {
-                Ok(text) => std::fs::write(&d, text.replace(from, to))?,
-                Err(b) => std::fs::write(&d, b.into_bytes())?,
-            }
-            std::fs::set_permissions(&d, std::fs::metadata(&s)?.permissions())?;
-        } else {
-            std::fs::copy(&s, &d)?;
+        if leave(&s) {
+            continue;
+        }
+        match copy_entry(&s, &d, e.file_type()?, from, to, leave) {
+            // The Paw it belongs to may be running: a file that's gone meanwhile.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !s.exists() => {}
+            r => r?,
         }
     }
     Ok(())
+}
+
+fn copy_entry(s: &Path, d: &Path, kind: std::fs::FileType, from: &str, to: &str, leave: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
+    if kind.is_symlink() {
+        return std::os::unix::fs::symlink(std::fs::read_link(s)?, d);
+    } else if kind.is_dir() {
+        copy_tree(s, d, from, to, leave)?;
+    } else if !kind.is_file() {
+        return Ok(()); // a socket
+    } else if s.extension().is_some_and(|x| x == "json") {
+        let bytes = std::fs::read(s)?;
+        match String::from_utf8(bytes) {
+            Ok(text) => std::fs::write(d, repoint(&text, from, to))?,
+            Err(b) => std::fs::write(d, b.into_bytes())?,
+        }
+        std::fs::set_permissions(d, std::fs::metadata(s)?.permissions())?;
+    } else {
+        std::fs::copy(s, d)?;
+    }
+    // Sessions and runs are listed by when they were last used.
+    if let (Ok(t), Ok(f)) = (std::fs::metadata(s).and_then(|m| m.modified()), std::fs::File::open(d)) {
+        let _ = f.set_modified(t);
+    }
+    Ok(())
+}
+
+/// `text` with the folder `from` as `to`, but not a folder whose name only
+/// begins like it (`~/.paw`, `~/.paw-cluster`).
+fn repoint(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(from) {
+        let after = &rest[i + from.len()..];
+        let longer = after.chars().next().is_some_and(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        out.push_str(&rest[..i]);
+        out.push_str(if longer { from } else { to });
+        rest = after;
+    }
+    out + rest
 }
 
 #[cfg(test)]
@@ -296,6 +347,12 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_the_folder_itself_is_repointed() {
+        let t = r#"{"a":"/h/.paw/session/x","b":"/h/.paw","c":"/h/.paw-cluster/bin","d":"/h/.paw.old"}"#;
+        assert_eq!(repoint(t, "/h/.paw", "/h/.paw-x"), r#"{"a":"/h/.paw-x/session/x","b":"/h/.paw-x","c":"/h/.paw-cluster/bin","d":"/h/.paw.old"}"#);
+    }
 
     #[test]
     fn conversations_move_into_session_folders() {

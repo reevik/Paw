@@ -22,7 +22,7 @@ const SANDBOX_KIND: &str = "paw-sandbox";
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 
 fn factories_dir() -> Result<PathBuf, String> {
-    crate::paths::home().map(|h| factories::dir(&h)).ok_or_else(|| "Paw can't find its folder (~/.paw).".into())
+    crate::paths::home().map(|h| factories::dir(&h)).ok_or_else(|| "Paw can't find its folder.".into())
 }
 
 fn now_ms() -> u64 {

@@ -41,7 +41,7 @@ I18N.add("de", {
   "When a factory's trigger fires while its runs are going, the new run is queued and starts when one ends. Beyond this many queued runs, more are turned away (a webhook caller hears “try again later”). 0: no limit.": "Löst der Auslöser einer Fabrik aus, während ihre Läufe noch laufen, kommt der neue Lauf in die Warteschlange und startet, sobald einer endet. Über so viele Läufe in der Warteschlange hinaus werden weitere abgewiesen (ein Webhook-Aufrufer hört „später erneut versuchen“). 0: keine Grenze.",
   "Closed sessions": "Geschlossene Sitzungen",
   "kept": "behalten",
-  "A tab's folder (~/.paw/session) stays after you close it, so /sessions can reopen it. Beyond this number the oldest go first. 0 keeps all.": "Der Ordner eines Tabs (~/.paw/session) bleibt nach dem Schließen erhalten, damit /sessions ihn wieder öffnen kann. Über diese Zahl hinaus werden die ältesten zuerst entfernt. 0 behält alle.",
+  "A tab's folder ({folder}) stays after you close it, so /sessions can reopen it. Beyond this number the oldest go first. 0 keeps all.": "Der Ordner eines Tabs ({folder}) bleibt nach dem Schließen erhalten, damit /sessions ihn wieder öffnen kann. Über diese Zahl hinaus werden die ältesten zuerst entfernt. 0 behält alle.",
   "New session menu": "Menü „Neue Sitzung“",
   "Only offer agents that are installed": "Nur installierte Agents anbieten",
   "Window": "Fenster",

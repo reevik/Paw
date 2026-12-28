@@ -28,6 +28,26 @@ pub trait Edition: Send + Sync {
     fn icon(&self) -> &'static [u8] {
         include_bytes!("../icons/128x128@2x.png")
     }
+    /// Its icon in macOS's menu bar (a PNG: only what's opaque counts).
+    fn tray_icon(&self) -> &'static [u8] {
+        include_bytes!("../icons/tray.png")
+    }
+
+    // ---------- what's its own, so it runs beside another edition ----------
+
+    /// Its folder in the home folder. One with another than Paw's starts with
+    /// a copy of Paw's (carry_over.rs).
+    fn folder(&self) -> &'static str {
+        crate::paths::PAW_FOLDER
+    }
+    /// The Keychain service its keys and sign-ins are saved under.
+    fn keychain_service(&self) -> &'static str {
+        crate::paths::PAW_IDENTIFIER
+    }
+    /// The port webhooks reach it on, unless settings.json says another.
+    fn webhook_port(&self) -> u16 {
+        crate::factories::triggers::DEFAULT_PORT
+    }
 
     // ---------- the background process ----------
 

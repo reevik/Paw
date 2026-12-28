@@ -41,7 +41,7 @@ I18N.add("tr", {
   "When a factory's trigger fires while its runs are going, the new run is queued and starts when one ends. Beyond this many queued runs, more are turned away (a webhook caller hears “try again later”). 0: no limit.": "Bir fabrikanın tetikleyicisi, çalıştırmaları sürerken tetiklenirse yeni çalıştırma sıraya alınır ve biri bittiğinde başlar. Sırada bu kadar çalıştırma varsa yenileri geri çevrilir (bir webhook çağıranı “daha sonra tekrar deneyin” yanıtını alır). 0: sınır yok.",
   "Closed sessions": "Kapatılan oturumlar",
   "kept": "saklanır",
-  "A tab's folder (~/.paw/session) stays after you close it, so /sessions can reopen it. Beyond this number the oldest go first. 0 keeps all.": "Bir sekmenin klasörü (~/.paw/session) siz sekmeyi kapattıktan sonra da kalır, böylece /sessions onu yeniden açabilir. Bu sayının ötesinde önce en eskiler silinir. 0 hepsini saklar.",
+  "A tab's folder ({folder}) stays after you close it, so /sessions can reopen it. Beyond this number the oldest go first. 0 keeps all.": "Bir sekmenin klasörü ({folder}) siz sekmeyi kapattıktan sonra da kalır, böylece /sessions onu yeniden açabilir. Bu sayının ötesinde önce en eskiler silinir. 0 hepsini saklar.",
   "New session menu": "Yeni oturum menüsü",
   "Only offer agents that are installed": "Yalnızca yüklü ajanları sun",
   "Window": "Pencere",

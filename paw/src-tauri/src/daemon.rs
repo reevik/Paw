@@ -681,8 +681,9 @@ async fn connect_or_start() -> std::io::Result<(Client, mpsc::UnboundedReceiver<
     Err(last.unwrap_or_else(|| std::io::Error::other("no daemon")))
 }
 
-/// Another edition of Paw whose daemon is running (they share `~/.paw`, so
-/// only one of them can): a connection to it, and its name.
+/// Another edition of Paw whose daemon runs in this one's folder (from before
+/// it had its own, or both have the same PAW_CONFIG_DIR): only one of them can.
+/// A connection to it, and its name.
 pub async fn other_edition() -> Option<(Client, String)> {
     let (client, _) = Client::connect(&socket_path()).await.ok()?;
     // One from before there were editions doesn't know the question.

@@ -42,7 +42,7 @@ pub struct MenuBar {
 /// don't tint it, and black would vanish on a dark one: Paw's own icon there.
 fn icon() -> tauri::image::Image<'static> {
     #[cfg(target_os = "macos")]
-    let bytes = include_bytes!("../icons/tray.png");
+    let bytes = crate::edition::current().tray_icon();
     #[cfg(not(target_os = "macos"))]
     let bytes = include_bytes!("../icons/32x32.png");
     tauri::image::Image::from_bytes(bytes).expect("the tray icon")

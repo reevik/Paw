@@ -146,6 +146,8 @@ $("g-history-clear").onclick = async () => {
 };
 // Closed sessions kept in ~/.paw/session
 async function showSessionCount() {
+  const plain = tx("A tab's folder ({folder}) stays after you close it, so /sessions can reopen it. Beyond this number the oldest go first. 0 keeps all.", { folder: `${edition.folder}/session` });
+  $("g-sessions-hint").textContent = plain;
   try {
     const list = await invoke("list_sessions");
     const ws = await invoke("load_workspace").catch(() => null);
@@ -155,7 +157,7 @@ async function showSessionCount() {
     const size = mb < 0.1 ? "<0.1" : mb.toLocaleString(I18N.locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     $("g-sessions-hint").textContent =
       tx(closed.length === 1 ? "{n} closed session kept ({mb} MB)." : "{n} closed sessions kept ({mb} MB).", { n: closed.length, mb: size }) + " " +
-      tx("A tab's folder (~/.paw/session) stays after you close it, so /sessions can reopen it. Beyond this number the oldest go first. 0 keeps all.");
+      plain;
   } catch { /* keep the plain hint */ }
 }
 $("g-max-agents").addEventListener("input", (e) => {

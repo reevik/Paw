@@ -217,7 +217,7 @@ function triggerHtml(id, def) {
   if (bits.length) parts.push(`<div class="tk-dim">${bits.map(esc).join("<br>")}</div>`);
   if (st.last_check?.output?.trim() && !st.last_check.ok) parts.push(`<details class="tk-fold"><summary>${tx("Check output")}</summary><div class="tk-pre">${esc(st.last_check.output.trim())}</div></details>`);
   if (t.topic) {
-    const port = factoryState.triggers.port || 4747, topic = /^[a-z0-9._/-]+$/.test(t.topic) ? t.topic : "slack";
+    const port = factoryState.triggers.port || edition.port, topic = /^[a-z0-9._/-]+$/.test(t.topic) ? t.topic : "slack";
     parts.push(`<div class="fa-hook"><div class="tk-dim">${tx("Events come from plugins (paw.events.emit), from Paw (factory/<id> when a run ends), or a POST, for example")}</div><div class="tk-pre">curl -X POST -d '{"text":"hi"}' ${there ? esc(there.topics) : `http://127.0.0.1:${port}/events`}/${esc(topic.replace(/\/?\*$/, "") || "test")}</div></div>`);
   }
   if (st.webhook) {
@@ -513,7 +513,7 @@ async function openFactory(id) {
   id = elsewhere.localOf(id);
   const open = [...sessions.values()].find((S) => S.factory?.id === id);
   if (open) { select(open.sid); return open; }
-  const S = await newSession("paw", { cwd: factoryState.dir || "~/.paw/factories", approval: "edits", factory: { id, run: null, selected: null } });
+  const S = await newSession("paw", { cwd: factoryState.dir || `${edition.folder}/factories`, approval: "edits", factory: { id, run: null, selected: null } });
   return S;
 }
 
@@ -599,9 +599,9 @@ trigger:           # optional: what starts runs on its own (any of these; Paw's 
   every: 15m       # a run every so often
   at: "09:00, 17:30"   # a run at these times of day
   watch: "./check.sh"  # a run each time this command STARTS succeeding (it must fail in between); with watch, every is how often it's checked
-  webhook: s3cret  # a run when something POSTs to http://127.0.0.1:4747/factories/<file name>; the body reaches the nodes (true: no secret); ?folder=~/path runs it in that project folder
+  webhook: s3cret  # a run when something POSTs to http://127.0.0.1:${factoryState.triggers.port || edition.port}/factories/<file name>; the body reaches the nodes (true: no secret); ?folder=~/path runs it in that project folder
   file: ./inbox    # a run when this file or folder changes
-  topic: slack     # a run per event on this topic (slack/* = slack and everything under it; * = all); the event (topic, source, time, data) reaches the nodes. Plugins send them (the Scraper sends each new item on its scraper's topic: slack, confluence, github-pr-comments; data.source is the source's name), anything POSTs to http://127.0.0.1:4747/events/<topic>, and Paw sends factory/<id> when a run of that factory ends (to chain factories)
+  topic: slack     # a run per event on this topic (slack/* = slack and everything under it; * = all); the event (topic, source, time, data) reaches the nodes. Plugins send them (the Scraper sends each new item on its scraper's topic: slack, confluence, github-pr-comments; data.source is the source's name), anything POSTs to http://127.0.0.1:${factoryState.triggers.port || edition.port}/events/<topic>, and Paw sends factory/<id> when a run of that factory ends (to chain factories)
   match: "deploy|incident"   # with topic: only events whose JSON matches this regex (case-insensitive)
 sandbox:           # optional: its nodes' sandbox (without it, Settings › Sandbox decides); a section turns it on unless enabled: false
   write: ["~/.cargo"]       # folders it may also change, besides the one it works in
@@ -636,13 +636,13 @@ ${elsewhere.format.node}    skills: [name]             # only these skills (defa
     needs: [settle]
     wait: { approval: "Staging looks fine. Release it?" }   # the user approves (or rejects: the run stops)
     # wait: { file: deploy/done.flag }   # the file (or anything in the folder) changes after the node began to wait
-    # wait: { webhook: true }            # something POSTs to http://127.0.0.1:4747/factories/<file name>/signal/<node id> (true, or a secret); the body is the node's answer
+    # wait: { webhook: true }            # something POSTs to http://127.0.0.1:${factoryState.triggers.port || edition.port}/factories/<file name>/signal/<node id> (true, or a secret); the body is the node's answer
     # wait: { at: "09:00" }              # that time of day comes
     timeout: 1d
 Nodes that don't need each other run side by side. A node whose inputs were all skipped is skipped too.
 Asking the user: every agent node has an ask_user tool: it asks the user a question (with choices if useful) in Paw, notifies them, and waits for the answer. For a plan or result the user should sign off, use approve: true on that node (with loop: { back_to: <node>, max: N } and no until, a rejection sends it back with the user's reasons). Never make nodes wait for answer files, poll with sleep loops or call osascript for this.
 Files: each run has its own folder for files nodes share (each node is told where); keep plans and state there, not in a fixed folder, since runs can go in parallel. A run works in the factory's folder, or in the one a webhook (?folder=) or Paw Agent (run_factory) gave it. When a factory needs something from the user to start (which project, what to do), make its first node ask with ask_user: the user answers in the view or in that node's session. Don't ask for it with files.
-A run goes once through the nodes. Triggers start runs; wait nodes resume a run that's waiting for an event (an approval, a file, an alert's webhook, a time), and an event that comes when no run waits there, or again after it went on, is ignored. To react to events that start new work (a new commit, an alert, a file), prefer a trigger over a long wait node: a watch trigger whose command succeeds once per new event starts one run per event. Use repeat for a pipeline that should loop. Triggers start at most parallel runs of a factory at once; what fires beyond that waits its turn. The file name is the factory's id; each run is kept in ~/.paw/factories/<id>/<execution-id>/.`;
+A run goes once through the nodes. Triggers start runs; wait nodes resume a run that's waiting for an event (an approval, a file, an alert's webhook, a time), and an event that comes when no run waits there, or again after it went on, is ignored. To react to events that start new work (a new commit, an alert, a file), prefer a trigger over a long wait node: a watch trigger whose command succeeds once per new event starts one run per event. Use repeat for a pipeline that should loop. Triggers start at most parallel runs of a factory at once; what fires beyond that waits its turn. The file name is the factory's id; each run is kept in ${edition.folder}/factories/<id>/<execution-id>/.`;
 
 function factoryPrompt(S, text) {
   const f = factoryById(S.factory.id);
@@ -1884,7 +1884,7 @@ function factorySideHtml(S, plan, f) {
     parts.push(`<label class="tk-lbl">${tx("Waits until")}</label><div>${esc(wait.text)}</div>${givesUp}`);
   } else if (wait?.kind === "webhook") {
     const url = there ? `${there.hooks}/${elsewhere.plainId(elsewhere.runsAs(S.factory.id))}/signal/${node.id}`
-      : `http://127.0.0.1:${factoryState.triggers.port ?? 4747}/factories/${f?.id ?? S.factory.id}/signal/${node.id}`;
+      : `http://127.0.0.1:${factoryState.triggers.port ?? edition.port}/factories/${f?.id ?? S.factory.id}/signal/${node.id}`;
     const secret = typeof node.wait.webhook === "string";
     parts.push(`<label class="tk-lbl">${tx("Waits for a signal")}</label><div class="fa-hook"><div class="tk-dim">${tx("POST to")}</div><div class="tk-pre">${esc(url)}</div>`
       + `<div class="tk-dim">${tx("for example")}</div><div class="tk-pre">curl -X POST${secret ? ` -H "X-Paw-Token: &lt;secret&gt;"` : ""} -d @alert.json ${esc(url)}</div>`

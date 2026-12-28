@@ -52,7 +52,7 @@ fn save(home: &Path, store: &Store) -> Result<(), String> {
 }
 
 fn paw_home() -> Result<PathBuf, String> {
-    crate::paths::home().ok_or_else(|| "Paw's folder (~/.paw) isn't known: HOME isn't set.".to_string())
+    crate::paths::home().ok_or_else(|| "Paw's folder isn't known: HOME isn't set.".to_string())
 }
 
 /// Names trimmed and unique (a group renamed to another's name joins it),

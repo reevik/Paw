@@ -5,6 +5,9 @@
 
 const edition = {
   name: "Paw",
+  /** Its folder, and the port webhooks reach it on (unless settings.json says another). */
+  folder: "~/.paw",
+  port: 4747,
   /** The GitHub repository whose releases are its updates. */
   updates: "reevik/Paw",
   /** Commands of its own that the background process answers. */

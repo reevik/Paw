@@ -568,7 +568,7 @@ impl Runner {
     /// Start a run of a factory (by its id, the file name), in its own folder
     /// or in `folder` (another project); its execution id.
     pub fn start(self: &Arc<Self>, factory: &str, trigger: &str, payload: Option<String>, folder: Option<String>) -> Result<String, String> {
-        factories_dir().ok_or("Paw can't find its folder (~/.paw).")?;
+        factories_dir().ok_or("Paw can't find its folder.")?;
         let path = factory_file(factory).ok_or(format!("There's no factory “{factory}”."))?;
         let found = load(factory, &path);
         let def = found.factory.ok_or_else(|| format!("{factory}.yaml: {}", found.error.unwrap_or_default()))?;

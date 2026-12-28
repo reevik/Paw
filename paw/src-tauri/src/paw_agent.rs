@@ -2335,14 +2335,46 @@ that older process read Paw's sign-ins and keys from the Keychain. Quit Paw from
         store::exists(service, account)
     }
 
-    /// Is a key saved for this provider (here, or from before the rename)? Never asks.
+    /// Where an item that isn't saved here may be: the service, and whether it
+    /// stays there. A key from before the rename (Hive → Paw) is moved over;
+    /// an edition that started as a copy of Paw (carry_over.rs) takes Paw's
+    /// keys and leaves Paw its own. Not sign-ins: renewing one ends the other.
+    fn earlier(account: &str) -> Option<(&'static str, bool)> {
+        let key = account.ends_with("-api-key");
+        match from_paw_path() {
+            Some(p) => {
+                let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+                let removed = v["removed"].as_array().is_some_and(|r| r.iter().any(|x| x == account));
+                ((key || account.starts_with("plugin-")) && !removed).then_some((crate::paths::PAW_IDENTIFIER, true))
+            }
+            None => key.then(|| (crate::paths::legacy_keychain_service(), false)),
+        }
+    }
+
+    /// For an edition with a folder of its own: which of Paw's keys were removed here.
+    fn from_paw_path() -> Option<std::path::PathBuf> {
+        crate::paths::paws_home()?;
+        crate::paths::home().map(|h| h.join("from-paw.json"))
+    }
+
+    /// Removed here: Paw's isn't taken again.
+    fn remove_from_paw(account: &str) {
+        let Some(p) = from_paw_path() else { return };
+        let mut v: serde_json::Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut removed = v["removed"].as_array().cloned().unwrap_or_default();
+        removed.push(account.into());
+        v["removed"] = removed.into();
+        let _ = std::fs::write(p, v.to_string());
+    }
+
+    /// Is a key saved for this provider? Never asks.
     pub fn has(provider: &str) -> bool {
-        has_item(&account(provider)) || exists(crate::paths::legacy_keychain_service(), &account(provider))
+        has_item(&account(provider))
     }
 
     /// Does Paw's item `account` exist? Never asks.
     pub fn has_item(account: &str) -> bool {
-        exists(crate::paths::keychain_service(), account)
+        exists(crate::paths::keychain_service(), account) || earlier(account).is_some_and(|(service, _)| exists(service, account))
     }
 
     fn notes_path() -> Option<std::path::PathBuf> {
@@ -2372,16 +2404,9 @@ that older process read Paw's sign-ins and keys from the Keychain. Quit Paw from
         }
     }
 
-    /// The saved key; one saved before the rename (Hive → Paw) is moved over.
+    /// The saved key.
     pub fn get(provider: &str) -> Option<String> {
-        if let Some(k) = item(&account(provider)) {
-            return Some(k);
-        }
-        let old = read(crate::paths::legacy_keychain_service(), &account(provider))?;
-        if set(provider, &old).is_ok() {
-            let _ = delete_generic_password(crate::paths::legacy_keychain_service(), &account(provider));
-        }
-        Some(old)
+        item(&account(provider))
     }
 
     pub fn set(provider: &str, key: &str) -> Result<(), String> {
@@ -2389,13 +2414,20 @@ that older process read Paw's sign-ins and keys from the Keychain. Quit Paw from
     }
 
     pub fn delete(provider: &str) -> Result<(), String> {
-        let _ = delete_generic_password(crate::paths::legacy_keychain_service(), &account(provider));
         delete_item(&account(provider))
     }
 
-    /// The item `account` of Paw's service.
+    /// The item `account` of Paw's service; one from `earlier` is saved here first.
     pub fn item(account: &str) -> Option<String> {
-        read(crate::paths::keychain_service(), account)
+        if let Some(v) = read(crate::paths::keychain_service(), account) {
+            return Some(v);
+        }
+        let (service, stays) = earlier(account)?;
+        let old = read(service, account)?;
+        if set_item(account, &old).is_ok() && !stays {
+            let _ = delete_generic_password(service, account);
+        }
+        Some(old)
     }
 
     /// Saved anew (the old item deleted first): an item keeps the access list
@@ -2408,6 +2440,13 @@ that older process read Paw's sign-ins and keys from the Keychain. Quit Paw from
 
     /// Removing an item that isn't there succeeds.
     pub fn delete_item(account: &str) -> Result<(), String> {
+        match earlier(account) {
+            Some((_, true)) => remove_from_paw(account),
+            Some((service, false)) => {
+                let _ = delete_generic_password(service, account);
+            }
+            None => {}
+        }
         store::delete(crate::paths::keychain_service(), account)
     }
 }
@@ -2644,7 +2683,7 @@ fn valid_conversation_id(s: &str) -> bool {
 /// new id, for that tab's agent to go on from (Fork Tab). Returns the copy's id.
 #[tauri::command]
 pub fn paw_agent_fork_conversation(from: String, conversation: String, to: String) -> Result<String, String> {
-    let home = crate::paths::home().ok_or("Paw can't find its folder (~/.paw).")?;
+    let home = crate::paths::home().ok_or("Paw can't find its folder.")?;
     fork_conversation_in(&home, &from, &conversation, &to)
 }
 

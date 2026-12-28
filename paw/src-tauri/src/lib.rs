@@ -28,6 +28,7 @@ pub mod platform;
 pub mod events;
 mod tab_windows;
 pub mod edition;
+mod carry_over;
 
 use agents::AgentManager;
 use history::History;
@@ -670,6 +671,9 @@ pub fn run(edition: &'static dyn edition::Edition, context: tauri::Context) {
     paths::note_binary();
     // `paw --daemon` runs the agents and the menu bar; `paw` is the window.
     let daemon_mode = std::env::args().any(|a| a == "--daemon");
+    if !daemon_mode {
+        carry_over::from_paw();
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         // Page plugins' files, for their tabs' sandboxed frames (plugins.rs › page_response).

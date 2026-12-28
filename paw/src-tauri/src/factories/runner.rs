@@ -1725,24 +1725,35 @@ fn load_runs() -> Vec<Run> {
         .collect();
     runs.sort_by_key(|r: &Run| r.started_at);
     for r in &mut runs {
-        if waits_on(r) {
-            continue;
-        }
-        if active_run(r) {
-            r.state = "stopped".into();
-            r.note = INTERRUPTED.into();
-            r.ended_at.get_or_insert(now_ms());
-            for n in &mut r.nodes {
-                if active(&n.state) {
-                    n.state = "stopped".into();
-                    n.approval = None;
-                }
-                n.agent = None;
-            }
+        if from_before(r) {
             save_run(r);
         }
     }
     runs
+}
+
+/// A run as it is after Paw was closed: one that was going is stopped, unless
+/// it can wait on. Whether that changed it.
+fn from_before(r: &mut Run) -> bool {
+    if waits_on(r) {
+        return false;
+    }
+    // Whoever asked is gone: nothing waits for an answer.
+    let asked = r.nodes.iter_mut().filter_map(|n| n.question.take()).count() > 0;
+    if !active_run(r) {
+        return asked;
+    }
+    r.state = "stopped".into();
+    r.note = INTERRUPTED.into();
+    r.ended_at.get_or_insert(now_ms());
+    for n in &mut r.nodes {
+        if active(&n.state) {
+            n.state = "stopped".into();
+            n.approval = None;
+        }
+        n.agent = None;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -2079,6 +2090,19 @@ nodes:
         decide_in(&mut r, "ok", false, Some("not today".into())).unwrap();
         assert!(pump(&mut r, 9, &mut 0, "").is_empty());
         assert_eq!(r.state, "stopped");
+    }
+
+    #[test]
+    fn a_question_ends_with_the_agent_that_asked() {
+        let mut r = run_of("name: F\nnodes:\n  - id: a\n    prompt: Ask.\n");
+        r.nodes[0].state = "needs".into();
+        r.nodes[0].question = Some(serde_json::json!({ "request": 1, "question": "What?" }));
+        assert!(from_before(&mut r));
+        assert_eq!((r.state.as_str(), r.nodes[0].state.as_str(), &r.nodes[0].question), ("stopped", "stopped", &None));
+        assert!(!from_before(&mut r), "nothing left to change");
+        // One an earlier Paw stopped and left asking.
+        r.nodes[0].question = Some(serde_json::json!({ "request": 1 }));
+        assert!(from_before(&mut r) && r.nodes[0].question.is_none());
     }
 
     #[test]

@@ -1134,7 +1134,7 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 /* Columns are centered with auto margins, not align-items: a column taller
    than the board then starts at the top and scrolls, instead of being cut
    off above where scrolling can't reach. */
-.tk-graph { position: relative; display: flex; gap: 34px; align-items: flex-start; overflow: auto; padding: 4px 4px 8px; min-height: 0; }
+.tk-graph { position: relative; display: flex; gap: 34px; align-items: flex-start; overflow: auto; padding: 12px; min-height: 0; } /* room for a waiting step's ring */
 .tk-graph > .tk-col { margin-block: auto; }
 .tk-edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; z-index: 0; }
 .tk-edges path { fill: none; stroke: var(--tk-line); stroke-width: 1.5; }
@@ -1165,18 +1165,35 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .tk-dot.v-stopped { background: var(--t-yellow); opacity: 1; }
 /* Failed glows red; waiting on something (approval, a wait node's check) glows amber. */
 .tk-node.v-failed:not(.sel) { --ring: inset 0 0 0 1px color-mix(in srgb, var(--t-red) 75%, transparent); }
-/* A pulsing glow in the state's color: running green, failed red, waiting (on you, or on a check) orange. */
+/* A pulsing glow in the state's color: running green, failed red, waiting on a check orange. */
 .tk-node.v-running { --glow: var(--t-green); }
 .tk-node.v-failed { --glow: var(--t-red); }
 .tk-node.v-needs, .tk-node.v-checking { --glow: var(--wait-glow); }
 .tk-node.v-running:not(.sel), .tk-node.v-needs:not(.sel), .tk-node.v-checking:not(.sel) { --ring: inset 0 0 0 1px color-mix(in srgb, var(--glow) 80%, transparent); }
-.tk-node.v-running, .tk-node.v-failed, .tk-node.v-needs, .tk-node.v-checking { animation: tk-glow 2.4s ease-in-out infinite; }
+.tk-node.v-running, .tk-node.v-failed, .tk-node.v-checking { animation: tk-glow 2.4s ease-in-out infinite; }
 @keyframes tk-glow {
   0%, 100% { filter: drop-shadow(0 0 8px color-mix(in srgb, var(--glow) 60%, transparent)); }
   50% { filter: drop-shadow(0 0 3px color-mix(in srgb, var(--glow) 30%, transparent)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tk-node.v-running, .tk-node.v-failed, .tk-node.v-needs, .tk-node.v-checking { animation: none; filter: drop-shadow(0 0 6px color-mix(in srgb, var(--glow) 50%, transparent)); }
+  .tk-node.v-running, .tk-node.v-failed, .tk-node.v-checking { animation: none; filter: drop-shadow(0 0 6px color-mix(in srgb, var(--glow) 50%, transparent)); }
+}
+/* One that waits for you stands out from all of those: tinted, with a ring that
+   spreads from it (outside a selected one's blue line too). The delay (graphHtml)
+   keeps the beat when the graph is drawn again. */
+.tk-node.v-needs {
+  z-index: 2; background: color-mix(in srgb, var(--glow) 16%, var(--t-bg-solid, #101014));
+  animation: tk-needs 1.6s ease-out infinite;
+}
+.tk-node.v-needs:not(.sel) { --ring: inset 0 0 0 1.5px var(--glow); }
+.tk-node.v-needs .tk-needs, .tk-node.v-needs .tk-round { color: color-mix(in srgb, var(--glow) 80%, var(--t-fg)); font-weight: 600; }
+@keyframes tk-needs {
+  0% { box-shadow: var(--ring), 0 0 0 0 color-mix(in srgb, var(--glow) 80%, transparent), 0 0 20px 3px color-mix(in srgb, var(--glow) 70%, transparent); }
+  75% { box-shadow: var(--ring), 0 0 0 11px transparent, 0 0 8px 0 color-mix(in srgb, var(--glow) 35%, transparent); }
+  100% { box-shadow: var(--ring), 0 0 0 11px transparent, 0 0 20px 3px color-mix(in srgb, var(--glow) 70%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tk-node.v-needs { animation: none; box-shadow: var(--ring), 0 0 0 3px color-mix(in srgb, var(--glow) 45%, transparent), 0 0 16px 2px color-mix(in srgb, var(--glow) 60%, transparent); }
 }
 :root { --wait-glow: #f2a33a; }
 .tk-dot.v-checking { background: var(--wait-glow); opacity: 1; animation: pulse 1.6s ease-in-out infinite; }
@@ -1455,7 +1472,7 @@ body.resizing .page-layer > iframe, .app.resizing .page-layer > iframe, body.tab
 .fa-zoom.fa-loop { padding-bottom: 40px; }
 /* A factory's diagram: scaled inside a box of its zoomed size, the zoom bar over it. */
 .fa-graph-wrap { position: relative; display: flex; min-width: 0; min-height: 0; }
-.tk-graph.fa-graph { flex: 1; display: flex; padding: 0; gap: 0; }
+.tk-graph.fa-graph { flex: 1; display: flex; padding: 8px; gap: 0; } /* fitScale leaves as much */
 .fa-sizer { position: relative; flex-shrink: 0; margin: auto; }
 .fa-zoom { position: absolute; left: 0; top: 0; width: max-content; display: flex; gap: 34px; align-items: center; padding: 4px 4px 8px; transform-origin: 0 0; }
 .fa-zoombar {

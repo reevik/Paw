@@ -699,8 +699,11 @@ function factoryPlan(S) {
       state: waitOf(n)?.kind === "command" && r?.state === "running" ? "checking" : r?.state ?? "waiting",
       model: n.wait ? tx("waits") : (n.model || def.model || ""),
       edits: n.wait ? true : n.edits !== false,
-      startedAt: r?.started_at ?? null,
+      // Cut off when Paw stopped: nobody knows when it ended, so no time (rather than one that goes on).
+      startedAt: r?.ended_at || ["running", "needs"].includes(r?.state) ? r?.started_at ?? null : null,
       endedAt: r?.ended_at ?? null,
+      // What it waits for from you: another question is another one.
+      ask: r?.state === "needs" ? [run.id, n.id, r.round ?? 1, r.question?.request ?? r.approval?.request ?? "gate"].join("/") : null,
       // A wait node's check is a plain command: here never in the sandbox.
       sandbox: n.wait && !(isElsewhere(S.factory.id) && waitOf(n)?.kind === "command") ? "wait" : isElsewhere(S.factory.id) || nodePolicy(def, n).enabled ? "on" : "off",
     };
@@ -785,11 +788,30 @@ function renderFactoryView(S, host) {
       drawFactoryEdges(g.querySelector(".fa-zoom"), S, plan);
       applyZoom(host, S);
       if (scroll) [g.scrollLeft, g.scrollTop] = scroll;
+      showAsking(g, S, plan);
       drawRulers(host, S);
     });
   }
   const side = host.querySelector(".tk-side");
   if (side) side.scrollTop = sideScroll;
+}
+
+/** A node that waits for you and is out of sight in the graph: scroll to it,
+ *  once for each thing it asks (then the graph stays where you put it). */
+const askedIn = new WeakMap(); // tab → what it has scrolled to (not kept with the tab)
+function showAsking(g, S, plan) {
+  if (!askedIn.has(S)) askedIn.set(S, new Set());
+  const seen = askedIn.get(S);
+  const news = plan.steps.filter((s) => s.ask && !seen.has(s.ask));
+  for (const s of news) seen.add(s.ask);
+  if (!news.length || S.factory.unlocked) return;
+  const box = g.getBoundingClientRect();
+  const inSight = (r) => r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom;
+  const at = news.map((s) => g.querySelector(`.tk-node[data-step="${CSS.escape(s.id)}"]`)?.getBoundingClientRect()).filter(Boolean);
+  if (!at.length || at.some(inSight)) return;
+  const r = at[0];
+  g.scrollLeft += r.left + r.width / 2 - (box.left + box.width / 2);
+  g.scrollTop += r.top + r.height / 2 - (box.top + box.height / 2);
 }
 
 const repeats = (def) => !!def?.repeat && def.repeat !== false;

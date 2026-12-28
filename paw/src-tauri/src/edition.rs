@@ -67,7 +67,7 @@ pub trait Edition: Send + Sync {
     fn permissions(&self) -> &'static [&'static str] {
         &[]
     }
-    /// Its plugins, listed with the official ones: `index.json` and their files.
+    /// Its plugins, listed in every catalog: `index.json` and their files.
     fn plugins(&self) -> Files {
         &[]
     }

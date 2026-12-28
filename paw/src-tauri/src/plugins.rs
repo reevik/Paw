@@ -298,13 +298,28 @@ fn join(source: &str, rel: &str) -> String {
     format!("{}/{}", source.trim_end_matches('/'), rel)
 }
 
-/// A file of a plugin that comes with this edition, listed with the official ones.
-fn built_in(source: &str, rel: &str) -> Option<&'static [u8]> {
-    (source == OFFICIAL_SOURCE).then(|| crate::edition::current().plugins().iter().find(|f| f.0 == rel).map(|f| f.1))?
+/// A file of the plugins that come with this edition.
+fn built_in(rel: &str) -> Option<&'static [u8]> {
+    crate::edition::current().plugins().iter().find(|f| f.0 == rel).map(|f| f.1)
+}
+
+fn parse_index(bytes: &[u8]) -> Result<Catalog, String> {
+    serde_json::from_slice(bytes).map_err(|e| format!("The catalog's index.json isn't valid: {e}"))
+}
+
+/// The plugins that come with this edition: in every catalog, the user's own too.
+fn own_plugins() -> Result<Vec<Manifest>, String> {
+    built_in(INDEX).map_or(Ok(vec![]), |b| parse_index(b).map(|c| c.plugins))
+}
+
+/// Where plugin `id` of the catalog `source` is read from: one that comes with
+/// this edition is the app's own, whatever the catalog.
+fn source_of<'a>(source: &'a str, id: &str) -> Result<&'a str, String> {
+    Ok(if own_plugins()?.iter().any(|m| m.id == id) { OFFICIAL_SOURCE } else { source })
 }
 
 async fn read(source: &str, rel: &str) -> Result<Vec<u8>, String> {
-    if let Some(bytes) = built_in(source, rel).filter(|_| rel != INDEX) {
+    if let Some(bytes) = built_in(rel).filter(|_| source == OFFICIAL_SOURCE && rel != INDEX) {
         Ok(bytes.to_vec())
     } else if is_url(source) {
         let url = join(source, rel);
@@ -324,13 +339,10 @@ async fn read(source: &str, rel: &str) -> Result<Vec<u8>, String> {
 }
 
 pub async fn catalog_from(source: &str) -> Result<Catalog, String> {
-    let parse = |bytes: &[u8]| serde_json::from_slice::<Catalog>(bytes).map_err(|e| format!("The catalog's index.json isn't valid: {e}"));
-    let mut catalog = parse(&read(source, INDEX).await?)?;
-    if let Some(own) = built_in(source, INDEX) {
-        let own = parse(own)?.plugins;
-        catalog.plugins.retain(|m| !own.iter().any(|o| o.id == m.id));
-        catalog.plugins.extend(own);
-    }
+    let mut catalog = parse_index(&read(source, INDEX).await?)?;
+    let own = own_plugins()?;
+    catalog.plugins.retain(|m| !own.iter().any(|o| o.id == m.id));
+    catalog.plugins.extend(own);
     // A plugin for a newer Paw (its min_paw, or a permission added since) is
     // listed as one; the rest of the catalog stays usable.
     for m in &mut catalog.plugins {
@@ -346,6 +358,7 @@ pub async fn catalog_from(source: &str) -> Result<Catalog, String> {
 /// that asks for anything more is refused, since that's what it would run with.
 pub async fn install_from(source: &str, id: &str, dir: &Path, approved: &[String]) -> Result<Manifest, String> {
     let catalog = catalog_from(source).await?;
+    let source = source_of(source, id)?;
     let entry = catalog.plugins.iter().find(|m| m.id == id).ok_or_else(|| format!("The catalog has no plugin “{id}”"))?;
     if let Some(e) = needs_newer_paw(entry) {
         return Err(e);
@@ -517,6 +530,7 @@ pub struct Preview {
 
 pub async fn preview_from(source: &str, id: &str) -> Result<Preview, String> {
     let catalog = catalog_from(source).await?;
+    let source = source_of(source, id)?;
     let entry = catalog.plugins.iter().find(|m| m.id == id).ok_or_else(|| format!("The catalog has no plugin “{id}”"))?;
     let folder = if entry.path.is_empty() { id.to_string() } else { entry.path.clone() };
     if folder.split('/').any(|p| p.is_empty() || p == ".." || p == ".") {

@@ -25,6 +25,7 @@ fn tr_in(lang: &str, en: &'static str) -> &'static str {
         "Quit Paw" => ("Paw beenden", "Paw'dan Çık"),
         "Toggle Sidebar" => ("Seitenleiste ein-/ausblenden", "Kenar Çubuğunu Göster/Gizle"),
         "Toggle Right Panel" => ("Rechtes Panel ein-/ausblenden", "Sağ Paneli Göster/Gizle"),
+        "Toggle Event Console" => ("Ereigniskonsole ein-/ausblenden", "Olay Konsolunu Göster/Gizle"),
         "Split Side by Side" => ("Nebeneinander teilen", "Yan Yana Böl"),
         "Split Stacked" => ("Untereinander teilen", "Alt Alta Böl"),
         "Open Paw" => ("Paw öffnen", "Paw'ı Aç"),

@@ -1053,12 +1053,18 @@ function topicPatternOk(p) {
   return t.length <= 100 && /^[a-z0-9._-]+(\/[a-z0-9._-]+)*$/.test(t);
 }
 
-/** An event on a topic: to each plugin listening to it (its own events too). */
+/** An event on a topic: to each plugin listening to it (its own events too).
+ *  Returns the ones it went to. */
 function pluginTopicEvent(ev) {
+  const to = [];
   for (const [id, pats] of pluginHost.topicSubs) {
     if (![...pats].some((p) => topicMatches(p, ev.topic))) continue;
-    pluginHost.plugins.get(id)?.worker?.postMessage({ type: "topic-event", event: ev });
+    const worker = pluginHost.plugins.get(id)?.worker;
+    if (!worker) continue;
+    worker.postMessage({ type: "topic-event", event: ev });
+    to.push(id);
   }
+  return to;
 }
 
 /** Tell the plugins that listen. */

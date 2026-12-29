@@ -41,7 +41,7 @@ pub const COMMANDS: &[&str] = &[
     "tray_update", "daemon_attach",
     "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
     "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
-    "events_emit", "events_recent", "events_topics",
+    "events_emit", "events_recent", "events_topics", "events_history",
 ];
 
 /// Events kept per process for windows that come back.
@@ -621,6 +621,8 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
             let limit = arg::<Option<usize>>(&a, "limit")?.unwrap_or(50).min(500);
             ok(app.state::<Arc<crate::events::Events>>().recent(&pattern, limit))
         }
+        // The event console: every event kept, with what factories did with it.
+        "events_history" => ok(json!({ "events": app.state::<Arc<crate::events::Events>>().history(), "keep": crate::events::KEEP })),
         "events_topics" => Ok(app.state::<Arc<crate::events::Events>>().topics()),
         other => Err(format!("The daemon doesn't run “{other}”")),
     }

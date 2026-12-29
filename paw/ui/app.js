@@ -27,7 +27,7 @@ const DAEMON_COMMANDS = new Set([
   "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_end",
   "paw_agent_start", "paw_agent_send", "paw_agent_learn", "paw_agent_title", "paw_agent_note", "paw_agent_cancel", "paw_agent_close", "paw_agent_approve", "paw_agent_sandbox", "paw_agent_level", "paw_agent_plugins", "paw_agent_plugin_result",
   "factory_answer", "factory_decide", "factory_conversation", "factory_set_parallel", "factory_set_node",
-  "events_emit", "events_recent", "events_topics",
+  "events_emit", "events_recent", "events_topics", "events_history",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
   "cluster_contexts", "cluster_substrate", "kube_kinds", "kube_list", "kube_object", "kube_describe", "kube_logs", "kube_plan", "kube_change",
@@ -659,8 +659,8 @@ document.addEventListener("click", async (e) => {
 
 // Paw Agent calls a tool of a plugin tab beside its tab (plugins.js).
 listen("paw:plugin_call", ({ payload: c }) => pluginToolCall(c));
-// An event on a topic (events.rs): to the plugins that listen to it.
-listen("paw:event", ({ payload }) => { if (payload?.event) pluginTopicEvent(payload.event); });
+// An event on a topic (events.rs): to the plugins that listen to it, and the event console.
+listen("paw:event", ({ payload }) => { if (payload?.event) eventCame(payload.event, pluginTopicEvent(payload.event)); });
 
 listen("paw:approval", ({ payload: r }) => {
   const S = sessions.get(procToSid.get(r.id));
@@ -1095,6 +1095,7 @@ function helpHtml(S) {
     row("/factory import", tx("bring factories in from a file (their triggers come in paused)")),
     row("/event <topic> [json or text]", tx("send an event on a topic: factories with that topic trigger start, plugins listening hear it")),
     row("/event [pattern]", tx("the recent events: all, a topic, or team/* (/event <topic> {} sends an empty event)")),
+    row("/events [pattern]", tx("open the event console ({key}): the topics, and every event with what came of it", { key: kl("toggle-events") })),
     row("/sessions", tx("list stored sessions, open and closed; click one to reopen it in a new tab")),
     row("/stats [day|week|month]", tx("tokens, queries, plans and time per model: today, this week, this month")),
     row("/clear", tx("clear the screen ({key})", { key: kl("clear") })),
@@ -1407,6 +1408,8 @@ async function slashCommand(S, line) {
     case "/event":
     case "/events": {
       echo();
+      // /events [topic]: the event console, at the topic. (With data it sends one, like /event.)
+      if (cmd === "/events" && rest.length < 2 && (!arg || arg === "*" || TOPIC_RE.test(arg.replace(/\/\*$/, "")))) { showEvents(arg || null); return true; }
       await eventCommand(S, arg);
       return true;
     }
@@ -2016,6 +2019,7 @@ function slashSpecs(S) {
     { cmd: "/plans", desc: tx("the open plans and how far each one is") },
     { cmd: "/factories", desc: tx("your factories and their last runs") },
     { cmd: "/event", usage: "<topic> [json or text] · [pattern]", desc: tx("send an event on a topic, or list the recent ones"), args: (w) => (w.length ? { free: tx("the event's data: JSON, or text (sent as {\"text\": …})") } : { free: tx("a topic like slack or team/alerts") }) },
+    { cmd: "/events", usage: "[pattern]", desc: tx("open the event console: topics, and what came of each event"), args: (w) => (w.length ? {} : { free: tx("a topic like slack or team/alerts") }) },
     { cmd: "/factory", usage: "<name> · new <name> · run <name> [task] · delete <name> · export [name] · import", desc: tx("open, make, run, delete, export or import factories"), args: (w) => {
       if (!w.length) return { options: [opt("run", tx("start a run in this tab's folder"), true), opt("new", tx("make a new factory"), true), opt("delete", tx("delete a factory"), true), opt("export", tx("save factories to a file"), true), opt("import", tx("bring factories in from a file")), ...factories()] };
       if (w[0] === "export") return w.length === 1 ? { options: [opt("all", tx("every factory")), ...factories()] } : {};
@@ -3893,6 +3897,7 @@ function applyCurrentTheme() {
   const opacity = settings.appearance?.opacity ?? 0.94;
   for (const P of panes.values()) PawThemes.applyTheme(P.root, theme, extended, opacity);
   PawThemes.applyChrome(document.documentElement, theme); // the tab bar and sidebar too
+  PawThemes.applyTheme($("event-console"), theme, extended, opacity);
   PawDiagrams.setTheme(theme);
   document.documentElement.style.setProperty("--win-opacity", String(opacity));
   document.documentElement.style.setProperty("--win-blur", String(windowBlur(opacity)));
@@ -6961,25 +6966,26 @@ function setSidebarWidth(w, save = true) {
   return px;
 }
 try { const w = Number(localStorage.getItem("paw.sidebarWidth")); if (w) setSidebarWidth(w, false); } catch {}
-// Drag `handle` to resize: `widthAt(x)` turns the pointer's x into a width,
-// `set(w, save)` applies it (saved when the drag ends); double-click resets.
-function makeResizer(handle, widthAt, set, reset) {
+// Drag `handle` to resize: `widthAt(x, y)` turns the pointer's place into a
+// width (or a height, with dir "row"), `set(w, save)` applies it (saved when
+// the drag ends); double-click resets.
+function makeResizer(handle, widthAt, set, reset, dir = "col") {
   handle.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
     const app = document.querySelector(".app");
     handle.setPointerCapture(e.pointerId);
-    app.classList.add("resizing");
+    app.classList.add("resizing", dir);
     handle.classList.add("dragging");
-    const move = (ev) => set(widthAt(ev.clientX), false);
+    const move = (ev) => set(widthAt(ev.clientX, ev.clientY), false);
     const up = (ev) => {
       handle.releasePointerCapture(ev.pointerId);
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", up);
       handle.removeEventListener("pointercancel", up);
-      app.classList.remove("resizing");
+      app.classList.remove("resizing", dir);
       handle.classList.remove("dragging");
-      set(widthAt(ev.clientX), true);
+      set(widthAt(ev.clientX, ev.clientY), true);
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
@@ -7011,6 +7017,9 @@ makeResizer(
   setPanelWidth,
   () => setPanelWidth(PANEL_W.normal),
 );
+
+// The panel under the tabs: topics and events (events.js).
+initEventConsole();
 
 $("tab-add").onclick = () => newSession();
 $("settings-btn").onclick = () => invoke("open_preferences", {});
@@ -7066,6 +7075,8 @@ function runAction(id) {
     case "split-column": splitPane("column"); return true;
     case "toggle-sidebar": toggleSidebar(); return true;
     case "toggle-panel": setPanel(!panel.open); return true;
+    case "toggle-events": toggleEventConsole(); return true;
+    case "show-events": showEvents(); return true;
     // The menu's own (File, View, Factory, Help).
     case "new-plan": newTask({ model: S?.model, cwd: S?.cwd, goal: "" }); return true;
     case "new-factory": setSidebar(true); setNavTab("factories"); askFactoryName(); return true;
@@ -7325,6 +7336,7 @@ function waitForDetections(timeoutMs) {
   trayUpdateSoon();
   listenToDaemon();
   initFactories();
+  restoreEventConsole();
   // This window was started by a click on a notification: show what it was about.
   if (daemon.open?.target) openNotified(daemon.open.target);
   // A tab picked in the menu bar (maybe one in a window of its own).

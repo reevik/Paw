@@ -322,6 +322,7 @@ I18N.add("tr", {
   "Search earlier prompts": "Önceki istemlerde ara",
   "Send the prompt": "İstemi gönder",
   "Show or hide the right panel": "Sağ paneli göster veya gizle",
+  "Show or hide the event console": "Olay konsolunu göster veya gizle",
   "Show or hide the sidebar": "Kenar çubuğunu göster veya gizle",
   "Smaller text (or zoom out a diagram)": "Daha küçük yazı (ya da diyagramı uzaklaştır)",
   "Split side by side": "Yan yana böl",

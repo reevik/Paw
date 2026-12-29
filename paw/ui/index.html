@@ -119,6 +119,31 @@
       </section>
 
       <div id="panes" class="panes hidden"></div>
+
+      <!-- The event console: topics, and the events on them (events.js) -->
+      <div id="events-resizer" class="events-resizer hidden" title="Drag to resize · double-click to reset"></div>
+      <section id="event-console" class="event-console hidden" aria-label="Event console">
+        <div class="ev-head">
+          <span class="ev-title">Events</span>
+          <span id="ev-count" class="ev-count"></span>
+          <span class="sk-grow"></span>
+          <input id="ev-filter" class="skills-filter" placeholder="Filter events" spellcheck="false" autocomplete="off" />
+          <button id="ev-clear" class="sk-icon" title="Clear the list (the events stay)">
+            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M4.2 4.2l7.6 7.6"/></svg>
+          </button>
+          <button id="ev-close" class="sk-icon" title="Hide (⌃⌘E)">
+            <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+        <div class="ev-body">
+          <nav id="ev-topics" class="ev-topics" aria-label="Topics"></nav>
+          <div class="ev-main">
+            <div id="ev-ears" class="ev-ears hidden"></div>
+            <div id="ev-list" class="ev-list"></div>
+            <button id="ev-new" class="ev-new hidden"></button>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- Right panel: the focused session's MCP servers, and skills -->
@@ -254,11 +279,13 @@
   <script src="i18n/de/factories.js"></script>
   <script src="i18n/de/prefs.js"></script>
   <script src="i18n/de/misc.js"></script>
+  <script src="i18n/de/events.js"></script>
   <script src="i18n/tr/app.js"></script>
   <script src="i18n/tr/tasks.js"></script>
   <script src="i18n/tr/factories.js"></script>
   <script src="i18n/tr/prefs.js"></script>
   <script src="i18n/tr/misc.js"></script>
+  <script src="i18n/tr/events.js"></script>
   <script src="vendor/xterm.js"></script>
   <script src="vendor/addon-fit.js"></script>
   <script src="vendor/marked.js"></script>
@@ -272,6 +299,7 @@
   <script src="tasks.js"></script>
   <script src="factories.js"></script>
   <script src="plugins.js"></script>
+  <script src="events.js"></script>
   <!-- edition: another edition of Paw puts its scripts here -->
   <script src="tabwindows.js"></script>
   <script src="app.js"></script>

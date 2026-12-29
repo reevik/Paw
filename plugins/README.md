@@ -179,6 +179,7 @@ paw.on("command", ({ tab, command, code }) => {});
 // like "slack" or "team/alerts"; a pattern also "slack/*" (it and everything
 // under it) or "*". Data is JSON, 64 KB at most. Paw sends factory/<id> when
 // a run of that factory ends; POST 127.0.0.1:4747/events/<topic> sends one too.
+// View › Toggle Event Console shows every event and which plugins heard it.
 await paw.events.emit("slack", { channel: "#ops", text: "deploy failed" });
 const stop = paw.events.on("factory/*", ({ id, topic, source, time, data }) => {});
 const recent = await paw.events.recent("slack", 20); // oldest first

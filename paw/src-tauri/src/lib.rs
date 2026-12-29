@@ -358,6 +358,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         &sep()?,
         &key("toggle-sidebar", "Toggle Sidebar", "Ctrl+Cmd+S")?,
         &key("toggle-panel", "Toggle Right Panel", "Ctrl+Cmd+M")?,
+        &key("toggle-events", "Toggle Event Console", "Ctrl+Cmd+E")?,
         &sep()?,
         &key("font-bigger", "Bigger Text", "Cmd+=")?,
         &key("font-smaller", "Smaller Text", "Cmd+-")?,
@@ -483,7 +484,7 @@ fn apply_menu_state(menu: &Menu<tauri::Wry>) {
 /// The menu's items the window acts on (ui:menu): Paw's own, by id.
 const MENU_ACTIONS: &[&str] = &[
     "new-tab", "new-tab-with", "fork-tab", "new-plan", "new-factory", "attach-files", "session-folder", "close-tab",
-    "split-row", "split-column", "toggle-panel", "font-bigger", "font-smaller", "font-reset", "clear", "interrupt", "sandbox-toggle",
+    "split-row", "split-column", "toggle-panel", "toggle-events", "font-bigger", "font-smaller", "font-reset", "clear", "interrupt", "sandbox-toggle",
     "factory-run", "factory-stop", "factory-lock", "factory-reset-layout", "factory-edit", "factory-delete",
     "next-tab", "prev-tab", "check-updates", "help-readme", "help-factories", "help-sandbox", "help-issue",
 ];

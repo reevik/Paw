@@ -218,7 +218,7 @@ function triggerHtml(id, def) {
   if (st.last_check?.output?.trim() && !st.last_check.ok) parts.push(`<details class="tk-fold"><summary>${tx("Check output")}</summary><div class="tk-pre">${esc(st.last_check.output.trim())}</div></details>`);
   if (t.topic) {
     const port = factoryState.triggers.port || edition.port, topic = /^[a-z0-9._/-]+$/.test(t.topic) ? t.topic : "slack";
-    parts.push(`<div class="fa-hook"><div class="tk-dim">${tx("Events come from plugins (paw.events.emit), from Paw (factory/<id> when a run ends), or a POST, for example")}</div><div class="tk-pre">curl -X POST -d '{"text":"hi"}' ${there ? esc(there.topics) : `http://127.0.0.1:${port}/events`}/${esc(topic.replace(/\/?\*$/, "") || "test")}</div></div>`);
+    parts.push(`<div class="fa-hook"><div class="tk-dim">${esc(tx("Events come from plugins (paw.events.emit), from Paw (factory/<id> when a run ends), or a POST, for example"))}</div><div class="tk-pre">curl -X POST -d '{"text":"hi"}' ${there ? esc(there.topics) : `http://127.0.0.1:${port}/events`}/${esc(topic.replace(/\/?\*$/, "") || "test")}</div>${there ? "" : `<button class="tk-btn" data-fact="events" title="${esc(tx("The events on this topic, and what came of each"))}">${tx("Show Events")}</button>`}</div>`);
   }
   if (st.webhook) {
     const token = st.webhook_secret ? ` -H "X-Paw-Token: <secret>"` : "";
@@ -2062,6 +2062,7 @@ async function factoryClick(S, e, P) {
       case "said": boardQuiet(S); break;
       case "run": await startFactoryRun(S, P, null, null); break;
       case "rundir": if (run) await invoke("open_folder", { path: runDir(run) }); break;
+      case "events": showEvents(factoryById(S.factory.id)?.factory?.trigger?.topic?.trim()); break;
       case "par-up": case "par-down": {
         const f = factoryById(S.factory.id);
         const now = triggerOf(S.factory.id)?.parallel ?? f?.factory?.parallel ?? 1;

@@ -12,6 +12,8 @@
 //! is a topic, `slack/*` (anything under it, and `slack` itself) or `*`.
 //! Events aren't stored on disk: the newest ones are kept in memory for
 //! `recent`, and a consumer that isn't there when one comes doesn't get it.
+//! With each, what the factories listening to it did (`Heard`) is kept for the
+//! event console (`history`, ui/events.js).
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -20,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Events kept in memory, all topics together.
-const KEEP: usize = 500;
+pub const KEEP: usize = 500;
 /// An event's data as JSON text, at most.
 pub const DATA_LIMIT: usize = 64 * 1024;
 /// Per producer: at most this many events in RATE_WINDOW (a loop can't flood).
@@ -39,12 +41,34 @@ pub struct Event {
     pub data: Value,
 }
 
+/// What a factory listening to an event's topic did with it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Heard {
+    pub factory: String,
+    /// `started`, `queued`, `refused` (its queue is full), `failed` (the run
+    /// couldn't start), `paused`, `no_match` (its `match`), or `own` (the end
+    /// of its own run).
+    pub outcome: &'static str,
+    /// More about it, in words ("" if there's nothing to add).
+    pub note: String,
+    /// The run it started.
+    pub run: Option<String>,
+}
+
+/// An event with what came of it, as the event console shows it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Past {
+    #[serde(flatten)]
+    pub event: Event,
+    pub heard: Vec<Heard>,
+}
+
 type Listener = Box<dyn Fn(&Event) + Send + Sync>;
 
 #[derive(Default)]
 pub struct Events {
     seq: Mutex<u64>,
-    recent: Mutex<VecDeque<Event>>,
+    recent: Mutex<VecDeque<Past>>,
     sent: Mutex<HashMap<String, VecDeque<Instant>>>,
     listeners: Mutex<Vec<Arc<Listener>>>,
 }
@@ -109,7 +133,7 @@ impl Events {
         let ev = Event { id, topic: topic.to_string(), source: source.to_string(), time, data };
         {
             let mut r = self.recent.lock().unwrap();
-            r.push_back(ev.clone());
+            r.push_back(Past { event: ev.clone(), heard: vec![] });
             while r.len() > KEEP {
                 r.pop_front();
             }
@@ -125,16 +149,33 @@ impl Events {
     /// The newest events on a pattern (`*`: all), oldest first.
     pub fn recent(&self, pattern: &str, limit: usize) -> Vec<Event> {
         let r = self.recent.lock().unwrap();
-        let mut out: Vec<Event> = r.iter().rev().filter(|e| matches(pattern, &e.topic)).take(limit).cloned().collect();
+        let mut out: Vec<Event> = r.iter().rev().map(|p| &p.event).filter(|e| matches(pattern, &e.topic)).take(limit).cloned().collect();
         out.reverse();
         out
+    }
+
+    /// Note what a factory did with an event. False when it's no longer kept.
+    pub fn note(&self, id: u64, heard: Heard) -> bool {
+        let mut r = self.recent.lock().unwrap();
+        match r.iter_mut().rev().find(|p| p.event.id == id) {
+            Some(p) => {
+                p.heard.push(heard);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Every event kept, oldest first, each with what came of it.
+    pub fn history(&self) -> Vec<Past> {
+        self.recent.lock().unwrap().iter().cloned().collect()
     }
 
     /// The topics seen lately, with how many events each and the newest's time.
     pub fn topics(&self) -> Value {
         let r = self.recent.lock().unwrap();
         let mut m: HashMap<&str, (usize, u64)> = HashMap::new();
-        for e in r.iter() {
+        for e in r.iter().map(|p| &p.event) {
             let x = m.entry(&e.topic).or_default();
             x.0 += 1;
             x.1 = x.1.max(e.time);
@@ -172,6 +213,23 @@ mod tests {
         assert_eq!(ev.recent("github/*", 10).len(), 1);
         assert_eq!(ev.recent("*", 1)[0].topic, "github/pr");
         assert!(ev.emit("x", "test", json!("y".repeat(DATA_LIMIT))).is_err());
+    }
+
+    #[test]
+    fn history_tells_what_came_of_an_event() {
+        let ev = Events::default();
+        let a = ev.emit("slack", "test", json!(1)).unwrap().id;
+        let b = ev.emit("slack", "test", json!(2)).unwrap().id;
+        let heard = Heard { factory: "triage".into(), outcome: "started", note: String::new(), run: Some("r1".into()) };
+        assert!(ev.note(a, heard.clone()));
+        assert!(!ev.note(99, heard.clone()), "not an event that's kept");
+        let h = ev.history();
+        assert_eq!((h[0].event.id, h[1].event.id), (a, b), "oldest first");
+        assert_eq!((h[0].heard.clone(), h[1].heard.len()), (vec![heard], 0));
+        let v = serde_json::to_value(&h[0]).unwrap();
+        assert_eq!((v["topic"].as_str(), v["heard"][0]["run"].as_str()), (Some("slack"), Some("r1")));
+        // Plugins and GET /events see the event alone.
+        assert!(serde_json::to_value(&ev.recent("*", 1)).unwrap()[0].get("heard").is_none());
     }
 
     #[test]

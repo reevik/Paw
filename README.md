@@ -36,7 +36,7 @@ Paw runs on macOS . [The latest release](https://github.com/reevik/Paw/releases/
 
   <img src="docs/anim/plans.webp" width="720" alt="/plan Add sign-in with GitHub: the planner proposes five steps as a graph, Run runs the two research steps side by side, then the rest, until the plan is done">
 
-- **Factories.** Pipelines of agents you describe once in a YAML file, started by a schedule, a watched command, a webhook or a file change. See [Factories](#factories) below.
+- **Factories.** Pipelines of agents you describe once in a YAML file, started by a schedule, a watched command, a webhook, an event or a file change. See [Factories](#factories) below.
 
   <img src="docs/anim/factory.webp" width="720" alt="A factory in Paw: Run a task, its nodes run one after another and side by side, the draft waits for approval, and after Approve the reply is sent">
 
@@ -100,6 +100,7 @@ nodes:
 - **Any shape:** nodes run in order or side by side; they can join (`join: all` or `any`), branch (`when` an earlier answer matches) and wait (`wait` until a command succeeds).
 - **Each node its own agent:** its model, skills, built-in tools and MCP servers.
 - **Started on their own:** `every`, `at` (times of day), `watch` (a command), `webhook` (`POST 127.0.0.1:4747/factories/<id>`, its body going to the nodes) and `file`. `repeat` loops a pipeline.
+- **Events:** `topic: orders/new` starts a run for each event on that topic, sent by a plugin, another factory's end or `POST 127.0.0.1:4747/events/orders/new`. The event console (**View › Toggle Event Console**, ⌃⌘E) lists the topics and every event, with what each factory did about it.
 - **Side by side:** every run has its own execution id (a UUID) and folder, `~/.paw/factories/<id>/<execution-id>/`. Runs of one factory can go at once, each in its own project folder and with its own task.
 - **Started from a chat:** ask Paw Agent to run a factory on the project at hand; it starts the run once you confirm, and tells you how it's going.
 - **They ask you:** a node can ask a question or wait for you to approve its answer, with a notification; answer in the view or in the node's own session.

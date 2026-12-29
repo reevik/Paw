@@ -23,6 +23,7 @@ const KEY_ACTIONS = [
   { id: "split-column", group: "Panes and panels", label: () => tx("Split stacked"), keys: ["Shift+Cmd+D"], where: "menu" },
   { id: "toggle-sidebar", group: "Panes and panels", label: () => tx("Show or hide the sidebar"), keys: ["Ctrl+Cmd+S"], where: "menu" },
   { id: "toggle-panel", group: "Panes and panels", label: () => tx("Show or hide the right panel"), keys: ["Ctrl+Cmd+M"], where: "menu" },
+  { id: "toggle-events", group: "Panes and panels", label: () => tx("Show or hide the event console"), keys: ["Ctrl+Cmd+E"], where: "menu" },
   { id: "settings", group: "Panes and panels", label: () => tx("Settings"), keys: ["Cmd+,"], where: "menu" },
   { id: "font-bigger", group: "Text size", label: () => tx("Bigger text (or zoom in a diagram)"), keys: ["Cmd+=", "Shift+Cmd+="], where: "menu" },
   { id: "font-smaller", group: "Text size", label: () => tx("Smaller text (or zoom out a diagram)"), keys: ["Cmd+-", "Shift+Cmd+-"], where: "menu" },

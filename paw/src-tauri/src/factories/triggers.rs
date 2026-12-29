@@ -252,33 +252,49 @@ impl Triggers {
 
     /// An event on a topic: each factory listening to it (and not paused)
     /// gets a run, the event as its payload. A run's own end doesn't start
-    /// its factory again (no loops through `factory/<id>`).
+    /// its factory again (no loops through `factory/<id>`). What each did is
+    /// noted with the event, also when it didn't start (the event console).
     fn on_event(self: &Arc<Self>, e: &crate::events::Event) {
         let text = serde_json::to_string_pretty(&json!({ "topic": e.topic, "source": e.source, "time": e.time, "data": e.data })).unwrap_or_default();
-        let ids: Vec<String> = {
+        let mut heard: Vec<(String, Option<&'static str>)> = {
             let entries = self.entries.lock().unwrap();
             entries
                 .iter()
-                .filter(|(id, x)| !x.status.paused && e.topic != format!("factory/{id}"))
-                .filter(|(_, x)| {
-                    let Some(t) = &x.trigger else { return false };
-                    t.topic.as_deref().is_some_and(|p| crate::events::matches(p.trim(), &e.topic))
-                        && t.matches.as_deref().map_or(true, |m| regex::RegexBuilder::new(m).case_insensitive(true).build().is_ok_and(|r| r.is_match(&text)))
-                })
-                .map(|(id, _)| id.clone())
+                .filter_map(|(id, x)| Some((id.clone(), hears(id, x.trigger.as_ref()?, x.status.paused, &e.topic, &text)?.err())))
                 .collect()
         };
-        if ids.is_empty() {
+        if heard.is_empty() {
             return;
         }
+        heard.sort();
         let me = self.clone();
-        let why = format!("an event on {}", e.topic);
+        let (event, why) = (e.id, format!("an event on {}", e.topic));
         // Not on the producer's thread: starting a run reads files.
         tauri::async_runtime::spawn(async move {
-            for id in ids {
-                me.fire(&id, Fired { why: why.clone(), payload: Some(text.clone()), own: true, ..Default::default() });
+            for (factory, not) in heard {
+                let (outcome, note, run) = match not {
+                    Some(why_not) => (why_not, String::new(), None),
+                    None => {
+                        let (note, run) = me.fire(&factory, Fired { why: why.clone(), payload: Some(text.clone()), own: true, ..Default::default() });
+                        // Its words without "an event on …: ", which the event itself says.
+                        let said = note.strip_prefix(&format!("{why}: ")).unwrap_or(&note).to_string();
+                        (outcome_of(&said, run.is_some()), said, run)
+                    }
+                };
+                me.note(event, crate::events::Heard { factory, outcome, note, run });
             }
         });
+    }
+
+    /// Keep what a factory did with an event, and tell the windows.
+    fn note(&self, event: u64, heard: crate::events::Heard) {
+        let Some(events) = self.app.try_state::<Arc<crate::events::Events>>() else { return };
+        if !events.note(event, heard.clone()) {
+            return;
+        }
+        if let Some(d) = self.app.try_state::<crate::daemon::DaemonState>() {
+            d.server.publish("paw:event_heard", json!({ "event": event, "heard": heard }));
+        }
     }
 
     /// Read the factory files again; a changed file starts its trigger afresh.
@@ -712,6 +728,35 @@ impl Triggers {
 
 }
 
+/// Does this factory's trigger take an event on `topic` (its JSON: `text`)?
+/// None: it doesn't listen to the topic. Err: it does, and why this one
+/// starts nothing (see `events::Heard::outcome`).
+fn hears(id: &str, t: &Trigger, paused: bool, topic: &str, text: &str) -> Option<Result<(), &'static str>> {
+    if !crate::events::matches(t.topic.as_deref()?.trim(), topic) {
+        return None;
+    }
+    let picks = |m: &str| regex::RegexBuilder::new(m).case_insensitive(true).build().is_ok_and(|r| r.is_match(text));
+    Some(if topic == format!("factory/{id}") {
+        Err("own")
+    } else if paused {
+        Err("paused")
+    } else if !t.matches.as_deref().map_or(true, picks) {
+        Err("no_match")
+    } else {
+        Ok(())
+    })
+}
+
+/// What `fire` did, by what it said.
+fn outcome_of(note: &str, started: bool) -> &'static str {
+    match note {
+        _ if started => "started",
+        n if n.contains("turned away") => "refused",
+        n if n.contains("couldn't start") => "failed",
+        _ => "queued",
+    }
+}
+
 /// Keep a factory's waiting runs on disk (none: no file).
 fn save_waiting(id: &str, queued: &[Fired]) {
     let Some(p) = waiting_path(id) else { return };
@@ -754,6 +799,24 @@ mod tests {
         assert_eq!(url_decode("~%2FDeveloper%2Fmy+app"), "~/Developer/my app");
         assert_eq!(url_decode("100%"), "100%");
         assert_eq!(url_decode("a%zzb"), "a%zzb");
+    }
+
+    #[test]
+    fn a_listening_factory_says_why_an_event_starts_nothing() {
+        let t = Trigger { topic: Some(" team/* ".into()), matches: Some("deploy|incident".into()), ..Default::default() };
+        let hears = |paused, topic: &str, text: &str| hears("ops", &t, paused, topic, text);
+        assert_eq!(hears(false, "slack", "deploy"), None, "another topic");
+        assert_eq!(hears(false, "team/alerts", "A DEPLOY failed"), Some(Ok(())));
+        assert_eq!(hears(false, "team/alerts", "lunch?"), Some(Err("no_match")));
+        assert_eq!(hears(true, "team/alerts", "deploy"), Some(Err("paused")));
+        let all = Trigger { topic: Some("*".into()), ..Default::default() };
+        assert_eq!(super::hears("ops", &all, false, "factory/ops", ""), Some(Err("own")), "no loop through its own end");
+        assert_eq!(super::hears("ops", &all, false, "factory/other", ""), Some(Ok(())));
+        assert_eq!(super::hears("ops", &Trigger { every: Some("1h".into()), ..Default::default() }, false, "slack", ""), None);
+        assert_eq!(outcome_of("started a run", true), "started");
+        assert_eq!(outcome_of("runs were going, so this one is queued", false), "queued");
+        assert_eq!(outcome_of("20 runs were already queued, so this one was turned away (Settings › General › Queued runs)", false), "refused");
+        assert_eq!(outcome_of("couldn't start (no such folder)", false), "failed");
     }
 
     #[test]

@@ -1678,3 +1678,84 @@ body.detached .tab-new, body.detached #split-v, body.detached #split-h, body.det
 .kd-add { background: color-mix(in srgb, var(--green) 16%, transparent); }
 .kd-del { background: color-mix(in srgb, var(--red) 14%, transparent); }
 .kd-gap { color: var(--text-3); }
+
+/* ---------- The event console (events.js) ----------
+   A panel under the tabs: topics on the left, their events on the right. */
+.events-resizer { height: 0; flex-shrink: 0; position: relative; z-index: 20; }
+.events-resizer::before { content: ""; position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: row-resize; }
+.events-resizer::after { content: ""; position: absolute; left: 0; right: 0; top: -1px; height: 2px; background: var(--accent); opacity: 0; transition: opacity .15s; }
+.events-resizer:hover::after { opacity: .45; transition-delay: .25s; }
+.events-resizer.dragging::after { opacity: .8; transition-delay: 0s; }
+.app.resizing.row, .app.resizing.row * { cursor: row-resize !important; }
+.event-console {
+  height: var(--events-h, 260px); max-height: 70vh; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0;
+  background: var(--main-bg); border-top: 0.5px solid var(--hair); color: var(--text); font-size: 12px;
+  backdrop-filter: blur(calc(30px * var(--win-blur, 1))) saturate(calc(100% + 60% * var(--win-blur, 1)));
+  -webkit-backdrop-filter: blur(calc(30px * var(--win-blur, 1))) saturate(calc(100% + 60% * var(--win-blur, 1)));
+}
+.ev-head { display: flex; align-items: center; gap: 6px; height: 34px; flex-shrink: 0; padding: 0 8px 0 14px; border-bottom: 0.5px solid var(--hair); }
+.ev-title { font-weight: 600; }
+.ev-count { color: var(--text-2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.ev-head .skills-filter { width: 200px; min-width: 80px; margin: 0 4px 0 0; padding: 3px 8px; }
+.ev-body { flex: 1; display: flex; min-height: 0; }
+.ev-topics { width: 210px; flex-shrink: 0; overflow-y: auto; padding: 6px; border-right: 0.5px solid var(--hair); }
+.ev-group { padding: 8px 8px 3px; font-size: 11px; font-weight: 600; color: var(--text-2); }
+.ev-topic { display: flex; align-items: center; gap: 6px; width: 100%; height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; font-size: 12px; }
+.ev-topic:hover { background: var(--hover); }
+.ev-topic.on { background: var(--selected); font-weight: 500; }
+.ev-tname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev-ear { color: var(--text-3); display: grid; }
+.ev-ear svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.ev-n { color: var(--text-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.ev-main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+.ev-ears { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 12px; border-bottom: 0.5px solid var(--hair); }
+.ev-lbl { color: var(--text-2); }
+.ev-chip { border: 0; border-radius: 6px; padding: 1px 8px; background: var(--card-2); color: var(--text); font-size: 11.5px; }
+button.ev-chip:hover { background: var(--selected); }
+.ev-chip.off { color: var(--text-2); }
+.ev-how { color: var(--text-2); }
+.ev-list { flex: 1; overflow-y: auto; min-height: 0; padding: 4px 0; }
+.ev-row { display: grid; grid-template-columns: max-content 20% 64px minmax(60px, 1fr) fit-content(38%); align-items: baseline; gap: 12px; padding: 2px 12px; font: 11.5px/1.6 var(--mono); cursor: default; list-style: none; white-space: nowrap; }
+.ev-row::-webkit-details-marker { display: none; }
+.ev-row:hover { background: var(--hover); }
+.ev[open] > .ev-row { background: var(--selected); }
+.ev-time { color: var(--text-2); flex-shrink: 0; }
+.ev-tp { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.ev-src { overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.ev-data { overflow: hidden; text-overflow: ellipsis; }
+.ev-came { overflow: hidden; text-overflow: ellipsis; font: 11.5px var(--font); }
+.ev-out + .ev-out::before { content: " · "; color: var(--text-3); }
+.ev-out.good { color: var(--t-green, var(--green)); }
+.ev-out.wait { color: var(--t-yellow, var(--orange)); }
+.ev-out.bad { color: var(--t-red, var(--red)); }
+.ev-out.off { color: var(--text-2); }
+.ev-more { padding: 8px 12px 12px; border-bottom: 0.5px solid var(--hair); }
+.ev-did { display: flex; align-items: baseline; gap: 8px; line-height: 1.6; }
+.ev-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-3); }
+.ev-dot.good { background: var(--t-green, var(--green)); }
+.ev-dot.wait { background: var(--t-yellow, var(--orange)); }
+.ev-dot.bad { background: var(--t-red, var(--red)); }
+.ev-link { border: 0; padding: 0; background: none; font-weight: 600; color: var(--text); }
+.ev-link:hover { color: var(--accent); text-decoration: underline; }
+.ev-json { position: relative; margin-top: 8px; }
+.ev-json pre { margin: 0; padding: 8px 10px; max-height: 320px; overflow: auto; border-radius: 7px; background: var(--card-2); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.event-console .tk-btn { height: 22px; padding: 0 10px; font-size: 11.5px; color: var(--text); background: var(--main-solid); box-shadow: inset 0 0 0 0.5px var(--text-3); }
+.event-console .tk-btn:hover { background: color-mix(in srgb, var(--text) 10%, var(--main-solid)); }
+.ev-copy { position: absolute; right: 6px; top: 6px; }
+.ev-none { padding: 18px 14px; color: var(--text-2); line-height: 1.6; }
+.ev-none .tk-btn { margin: 6px 0; }
+.ev-none code { font: 11.5px var(--mono); padding: 1px 5px; border-radius: 5px; background: var(--card-2); color: var(--text); user-select: text; -webkit-user-select: text; }
+.ev-new { position: absolute; right: 14px; bottom: 10px; border: 0; border-radius: 12px; padding: 3px 12px; background: var(--accent); color: white; font-size: 11.5px; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
+.event-console button:focus-visible, .ev-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+body.detached .event-console, body.detached #events-resizer { display: none !important; }
+/* One topic picked: no column for it. */
+.ev-list.one .ev-row { grid-template-columns: max-content 64px minmax(60px, 1fr) fit-content(38%); }
+.ev-list.one .ev-tp { display: none; }
+/* Little room (the side panels are open): the source is in the event's tooltip. */
+.ev-main { container-type: inline-size; }
+@container (max-width: 720px) {
+  .ev-row { grid-template-columns: max-content 22% minmax(60px, 1fr) fit-content(36%); }
+  .ev-list.one .ev-row { grid-template-columns: max-content minmax(60px, 1fr) fit-content(46%); }
+  .ev-src { display: none; }
+}
+@media (max-width: 1000px) { .ev-topics { width: 150px; } }

@@ -209,6 +209,7 @@ trigger:
 | `watch` + `every` | when the command **starts** succeeding: it has to fail before it fires again, so a long error spike starts one run, not one per check. With `fires: each`, every successful check starts a run instead, for a check that succeeds once per new event (a new commit, a new file). The command's output goes to the nodes as the trigger's payload. |
 | `webhook` | when something posts to `http://127.0.0.1:4747/factories/<id>`. The request's body goes to the nodes as the trigger's payload, so an alert's JSON reaches them. With a secret, the caller sends it as an `X-Paw-Token` header or `?token=`. `?folder=~/Developer/app` (or an `X-Paw-Folder` header) runs it in that project folder. The reply has the run's execution id: `{"run": "…"}`, or `{"queued": true}`. |
 | `file` | when the file, or anything in the folder, changes and then stays quiet for 2 seconds |
+| `topic` | for each event on that topic: `slack`, `team/alerts`, `team/*` (it and everything under it) or `*`. With `match: deploy`, only events whose JSON matches that regular expression (upper and lower case are the same). The event goes to the nodes as the trigger's payload. |
 
 For example, Alertmanager or Grafana can post their alerts straight to a factory:
 
@@ -219,6 +220,18 @@ curl -X POST -H "X-Paw-Token: s3cret" -d @alert.json http://127.0.0.1:4747/facto
 A trigger has one run of a factory going at a time, unless you allow more: **Runs at once** in the trigger section of the factory view (− / +), which writes `parallel` into the file. When it fires with no room, the run is queued and starts when a run ends, so an event that arrives mid-run isn't lost; the view shows how many are queued, with **Allow 2 at once** to let more go. Every webhook call and every `fires: each` event is queued on its own; for a schedule, a watch or a file change, one queued run is enough, so a later one stands in for an earlier one. At most 20 runs are queued per factory (**Settings › General › Queued runs**); beyond that a webhook caller gets `429` (try again later). Queued runs are kept on disk, so a restart doesn't lose them. **Pause trigger** in the factory view stops it from starting runs (Run a task still works), and **Resume trigger** turns it back on. The view shows the next scheduled run, the last check and what the trigger did last.
 
 The webhook listens only on this Mac (127.0.0.1). Port 4747 can be changed in `~/.paw/settings.json`: `"factories": { "webhook_port": 4800 }`.
+
+### Events and the event console
+
+An event has a topic and data (JSON, 64 KB at most). Events come from plugins (`paw.events.emit`), from Paw itself (`factory/<id>` when a run of that factory ends), from `/event <topic> [json or text]` in a tab, and from anything on this machine that can post:
+
+```bash
+curl -d '{"order": 1041, "total": 182.5}' http://127.0.0.1:4747/events/orders/new
+```
+
+**View › Toggle Event Console** (⌃⌘E, `/events`, or **Show Events** in a factory's trigger section) opens a panel under the tabs. On the left are the topics: those with events, and those something listens to or a factory here sends that had none yet. On the right are the events as they arrive. Click one to see its data and what came of it: which factory started a run (click it to open the run), queued one, or started nothing, and why (its `match` doesn't fit, its trigger is paused, too many runs are waiting). It also names the plugins that heard an event while the window was open.
+
+Paw keeps the newest 500 events, in memory: they're gone when its background process restarts. Clearing the console only empties the view.
 
 ## Repeat
 

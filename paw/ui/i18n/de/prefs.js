@@ -322,6 +322,7 @@ I18N.add("de", {
   "Search earlier prompts": "Frühere Prompts durchsuchen",
   "Send the prompt": "Den Prompt senden",
   "Show or hide the right panel": "Rechtes Panel ein- oder ausblenden",
+  "Show or hide the event console": "Ereigniskonsole ein- oder ausblenden",
   "Show or hide the sidebar": "Seitenleiste ein- oder ausblenden",
   "Smaller text (or zoom out a diagram)": "Kleinere Schrift (oder ein Diagramm verkleinern)",
   "Split side by side": "Nebeneinander teilen",

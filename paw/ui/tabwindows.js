@@ -30,7 +30,7 @@ const tabWindows = new Map();
 let leavingWindow = false;
 
 /** What only the main window does; a tab window hands it over (and the main window comes to the front). */
-const MAIN_WINDOW_ACTIONS = new Set(["new-tab", "new-tab-with", "new-plan", "new-factory", "split-row", "split-column", "toggle-sidebar", "toggle-panel", "check-updates"]);
+const MAIN_WINDOW_ACTIONS = new Set(["new-tab", "new-tab-with", "new-plan", "new-factory", "split-row", "split-column", "toggle-sidebar", "toggle-panel", "toggle-events", "check-updates"]);
 
 /** Plans and their steps, and factories, stay in the main window (it runs them);
  *  so does a full-screen program in a terminal (its screen can't come along),

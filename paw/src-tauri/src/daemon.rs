@@ -31,7 +31,8 @@ pub const EVENTS: &[&str] = &[
     "shell:output", "shell:raw", "shell:names", "shell:data", "shell:ready", "shell:done", "shell:exit",
 ];
 
-/// Commands that run in the daemon (the window passes them on), besides the edition's own.
+/// Commands that run in the daemon (the window passes them on), besides those about clusters
+/// (clusters.rs) and the edition's own.
 pub const COMMANDS: &[&str] = &[
     "spawn_agent", "send_input", "close_input", "stop_agent", "remove_agent", "list_agents", "agent_output",
     "shell_open", "shell_run", "shell_write", "shell_echo", "shell_interrupt", "shell_close", "shell_write_raw", "shell_resize", "shell_end",
@@ -463,6 +464,9 @@ async fn dispatch(app: AppHandle, cmd: String, a: Value) -> Result<Value, String
     if let Some(r) = crate::edition::current().call(&app, &cmd, &a).await {
         return r;
     }
+    if let Some(r) = crate::clusters::route(&app, &cmd, &a).await {
+        return r;
+    }
     match cmd.as_str() {
         "daemon_hello" => {
             let st = app.state::<DaemonState>();
@@ -775,7 +779,7 @@ pub fn show_target(app: &AppHandle, target: Value) {
 /// A daemon command from the window (JavaScript's `invoke` passes them here).
 #[tauri::command]
 pub async fn daemon_call(link: tauri::State<'_, Link>, cmd: String, args: Option<Value>) -> Result<Value, String> {
-    if !COMMANDS.contains(&cmd.as_str()) && !crate::edition::current().commands().contains(&cmd.as_str()) {
+    if ![COMMANDS, crate::clusters::COMMANDS, crate::edition::current().commands()].iter().any(|c| c.contains(&cmd.as_str())) {
         return Err(format!("“{cmd}” isn't a daemon command"));
     }
     let client = link.current(std::time::Duration::from_secs(15)).await?;

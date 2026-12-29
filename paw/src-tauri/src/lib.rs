@@ -28,6 +28,9 @@ pub mod platform;
 pub mod events;
 mod tab_windows;
 pub mod edition;
+pub mod clusters;
+mod kube;
+mod substrate;
 mod carry_over;
 
 use agents::AgentManager;
@@ -734,6 +737,7 @@ pub fn run(edition: &'static dyn edition::Edition, context: tauri::Context) {
                 let runner = factories::runner::Runner::new(app.handle());
                 app.manage(factories::triggers::Triggers::new(app.handle(), runner.clone()));
                 app.manage(runner);
+                app.manage(substrate::Substrate::default());
                 edition.start(app.handle());
                 // Learning from past sessions on Settings' schedule.
                 paw_agent::autolearn::start(app.handle());

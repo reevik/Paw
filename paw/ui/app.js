@@ -30,6 +30,7 @@ const DAEMON_COMMANDS = new Set([
   "events_emit", "events_recent", "events_topics",
   "tray_update", "daemon_attach",
   "factory_list", "factory_get", "factory_run", "factory_stop", "factory_retry", "factory_skip", "factory_new", "factory_delete", "factory_set_layout", "factory_pause",
+  "cluster_contexts", "cluster_substrate", "kube_kinds", "kube_list", "kube_object", "kube_describe", "kube_logs", "kube_plan", "kube_change",
   ...edition.commands,
 ]);
 const invoke = (cmd, args) => (DAEMON_COMMANDS.has(cmd) ? tauriInvoke("daemon_call", { cmd, args: args ?? {} }) : tauriInvoke(cmd, args));

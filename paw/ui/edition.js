@@ -12,10 +12,6 @@ const edition = {
   updates: "reevik/Paw",
   /** Commands of its own that the background process answers. */
   commands: [],
-  /** More of the `paw` object plugins get (JavaScript, in PLUGIN_BOOTSTRAP). */
-  pluginApi: "",
-  /** A plugin asks for something of the edition's. Answered: true. */
-  async pluginCall(_entry, _message, _need) { return false; },
 };
 
 // Factories that don't run on this computer (runs_on: substrate). Paw shows

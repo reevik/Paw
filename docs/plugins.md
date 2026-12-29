@@ -356,6 +356,25 @@ In the API a plan is called a **task**, its name before.
 
 `files` lists folders and opens files, `files-write` copies, moves, renames and trashes them, and `images` loads images from disk and the web. `text` reads and saves the one file Paw opened in the plugin's tab; nothing lets a plugin read the text of other files. The [reference](../plugins/README.md#writing-one) has the calls, and the [File Browser](../plugins/file-browser) uses all of them.
 
+### See what runs on a Kubernetes cluster
+
+`cluster` reads Agent Substrate with the user's own `kubectl` access: worker pools, workers, actors, templates and snapshots, and what changed (`paw.cluster.substrate`). It's read only: no call changes anything in the cluster. The [reference](../plugins/README.md#writing-one) has the shape, and [Substrate](../plugins/substrate) shows all of it.
+
+### Look into and change a Kubernetes cluster
+
+`kubernetes` reads any resource through the user's `kubectl` (`paw.kube.list`, `object`, `describe`, `logs`), and `kubernetes-write` changes them (`apply`, `replace`, `remove`, `scale`, `restart`):
+
+```js
+const { rows, columns } = await paw.kube.list({ kind: "pods", namespace: "shop" });
+const r = await paw.kube.restart({ kind: "deployments.apps", namespace: "shop", name: "web" });
+if (!r.done) return; // the user said no
+```
+
+- **Don't ask before a change yourself.** Paw does, in its own dialog: which cluster, which resources, and what's different in each. Your plugin can't answer it or skip it.
+- **Secrets stay hidden.** Their values are `<hidden by Paw>` in all you get, and Paw refuses YAML with that in it.
+
+The [Kubernetes](../plugins/kubernetes) plugin uses all of it.
+
 ### Which Paw it needs
 
 `min_paw` is the oldest Paw your plugin works with. Older ones list it as needing an update instead of installing it.
@@ -369,6 +388,8 @@ In the API a plan is called a **task**, its name before.
 | `tools` and `skill`, in a tab beside the agent's | 1.5.0 |
 | tools anywhere in the window, page plugins, `text` | 1.6.0 |
 | `paw.http`, icons on a tab's buttons | 1.7.0 |
+| `cluster` | 1.10.0 (not in the open source 1.12 to 1.14) |
+| `kubernetes`, `kubernetes-write` | 1.11.0 (not in the open source 1.12 to 1.14) |
 
 > **Don't build on `shell` or `paw.prompt(…, { send: true })`.** Both work today, but the [plan](plugin-tools.md#passive-plugins) is to remove them: running commands and talking to an agent will be left to the user and Paw Agent.
 
@@ -525,3 +546,5 @@ Paw reads one catalog at a time, and plugins from one like this don't get tools 
 | [Grafana](../plugins/grafana) | use `paw.http` with a token, and give Paw Agent tools |
 | [File Browser](../plugins/file-browser) | list and change files, open images, follow a tab's folder |
 | [Editor](../plugins/editor) | build a page plugin with a bundler |
+| [Substrate](../plugins/substrate) | build a page plugin without a bundler, and read a cluster |
+| [Kubernetes](../plugins/kubernetes) | list, edit and delete things with Paw asking first, and let Paw Agent propose a change |

@@ -387,4 +387,8 @@ I18N.add("tr", {
   "Click to read all of it": "Tamamını okumak için tıkla",
   "Click to show less": "Daha azını göstermek için tıkla",
   "Monospaced": "Eş aralıklı",
+  // Kubernetes clusters, for plugins
+  "see what runs in Agent Substrate on the Kubernetes clusters kubectl knows (it can't change anything there)": "kubectl'in bildiği Kubernetes kümelerindeki Agent Substrate'te neyin çalıştığını görmek (orada hiçbir şeyi değiştiremez)",
+  "see the resources on the Kubernetes clusters kubectl knows, and their logs (never what Secrets hold)": "kubectl'in bildiği Kubernetes kümelerindeki kaynakları ve günlüklerini görmek (Secret'ların içeriğini asla)",
+  "change resources on those clusters: apply, delete, scale and restart, each only after your yes in Paw's own dialog": "bu kümelerdeki kaynakları değiştirmek: uygulama, silme, ölçekleme ve yeniden başlatma; her biri ancak Paw'ın kendi penceresinde evet dedikten sonra",
 });

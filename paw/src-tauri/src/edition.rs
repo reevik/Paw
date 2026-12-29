@@ -16,9 +16,6 @@ use tauri::AppHandle;
 /// An answer to a command, or None: Paw answers it itself.
 pub type Answer<'a> = Pin<Box<dyn Future<Output = Option<Result<Value, String>>> + Send + 'a>>;
 
-/// Files built into the program, by their path in the plugin catalog.
-pub type Files = &'static [(&'static str, &'static [u8])];
-
 pub trait Edition: Send + Sync {
     /// What the app is called.
     fn name(&self) -> &'static str {
@@ -83,17 +80,15 @@ pub trait Edition: Send + Sync {
 
     // ---------- plugins ----------
 
-    /// Permissions of its own a plugin may ask for.
-    fn permissions(&self) -> &'static [&'static str] {
-        &[]
+    /// The kubectl context of the cluster it's connected to (empty: none):
+    /// where plugins look when they name no other.
+    fn cluster(&self, _app: &AppHandle) -> String {
+        String::new()
     }
-    /// Its plugins, listed in every catalog: `index.json` and their files.
-    fn plugins(&self) -> Files {
-        &[]
-    }
-    /// More of the `paw` object plugins get (JavaScript; ui/plugins.js › PLUGIN_BOOTSTRAP).
-    fn plugin_api(&self) -> &'static str {
-        ""
+    /// Its runs in that cluster, for the Substrate plugin to tell whose
+    /// sandbox is whose: `{ id, factory, nodes: [ids] }`.
+    fn cluster_runs(&self, _app: &AppHandle, _context: &str) -> Vec<Value> {
+        vec![]
     }
 }
 

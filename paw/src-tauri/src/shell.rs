@@ -38,6 +38,8 @@ struct Shell {
     pid: Option<i32>,
     ready: bool,
     busy: bool,
+    /// Counts the commands run, to tell one from the next.
+    runs: u64,
     /// Commands submitted before the shell finished starting.
     queued: Vec<String>,
 }
@@ -362,11 +364,68 @@ fn echo_off(master: &(dyn MasterPty + Send)) {
     }
 }
 
+/// The key that drops the unfinished line waiting in the terminal (Ctrl-U).
+/// Sent before a line of Paw's own: letters typed while the shell started (in
+/// the terminal that asks "update? [Y/n]") are still there, and the shell would
+/// read them and Paw's line as one ("inst__paw_run: command not found").
+fn drop_typed(master: &(dyn MasterPty + Send)) -> Option<u8> {
+    let fd = master.as_raw_fd()?;
+    let mut t: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut t) } != 0 || t.c_lflag & libc::ICANON == 0 {
+        return None; // no line editing: the key would be input itself
+    }
+    Some(t.c_cc[libc::VKILL]).filter(|&k| k != 0 && k != 0xff)
+}
+
+/// Type a line of Paw's own into the shell.
+fn write_own(master: &(dyn MasterPty + Send), writer: &mut dyn Write, line: &str) -> std::io::Result<()> {
+    echo_off(master);
+    let mut bytes: Vec<u8> = drop_typed(master).into_iter().collect();
+    bytes.extend_from_slice(line.as_bytes());
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
 fn write_cmd(s: &mut Shell, command: &str) -> std::io::Result<()> {
     s.busy = true;
-    echo_off(&*s.master);
-    s.writer.write_all(format!("__paw_run {}\n", sq(command)).as_bytes())?;
-    s.writer.flush()
+    s.runs += 1;
+    write_own(&*s.master, &mut *s.writer, &format!("__paw_run {}\n", sq(command)))
+}
+
+/// Reports the end of a command in the shell's place. The empty line first:
+/// after a Ctrl-C with nothing running, zsh drops the next line it reads.
+const REPORT_END: &str = "\nprintf '\\033]7770;done;130;%s\\007' \"$PWD\"\n";
+
+/// How long after a Ctrl-C the shell may take to report the end itself, and
+/// how long a program that takes its time to stop is waited for.
+const REPORT_WAIT: Duration = Duration::from_millis(600);
+const STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// Ctrl-C, and a safety net: if the shell then has nothing in the foreground
+/// but didn't report the end (bash aborting the wrapper function, a line that
+/// never reached it), report it ourselves. Not while a program still runs: it
+/// would get the line as its input.
+fn ctrl_c(shells: &Arc<Mutex<HashMap<u32, Shell>>>, id: u32) -> Result<(), String> {
+    let run = {
+        let mut map = shells.lock().unwrap();
+        let s = map.get_mut(&id).ok_or("shell is not running")?;
+        s.writer.write_all(b"\x03").and_then(|_| s.writer.flush()).map_err(|e| e.to_string())?;
+        s.runs
+    };
+    let shells = shells.clone();
+    thread::spawn(move || {
+        let end = std::time::Instant::now() + STOP_WAIT;
+        while std::time::Instant::now() < end {
+            thread::sleep(REPORT_WAIT);
+            let mut map = shells.lock().unwrap();
+            let Some(s) = map.get_mut(&id).filter(|s| s.busy && s.ready && s.runs == run) else { return };
+            if foreground_job(&*s.master, s.pid).is_none() {
+                let _ = write_own(&*s.master, &mut *s.writer, REPORT_END);
+                return;
+            }
+        }
+    });
+    Ok(())
 }
 
 /// Split PTY output into lines and markers — or, in raw mode, pass bytes
@@ -519,7 +578,10 @@ impl Parser {
         if !text.is_empty() || raw.trim_matches('\r').is_empty() {
             // We are talking to a shell that doesn't know our wrapper (e.g. an
             // ssh session that outlived its command): hand over to the terminal.
-            let foreign = text.contains("__paw_run") && text.contains("not found");
+            // (Only that very name: in "x__paw_run" something got in front of
+            // it, and the shell is ours.)
+            let foreign = text.contains("not found")
+                && text.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "__paw_run");
             out.push(Item::Line(text));
             if foreign {
                 self.enter_raw(true, out);
@@ -685,6 +747,7 @@ pub fn shell_open(app: AppHandle, state: State<'_, ShellManager>, cwd: String, s
             pid,
             ready: false,
             busy: false,
+            runs: 0,
             queued: vec![],
         },
     );
@@ -823,27 +886,7 @@ pub fn shell_echo(state: State<'_, ShellManager>, id: u32) -> Result<bool, Strin
 /// Ctrl-C for the running command.
 #[tauri::command]
 pub fn shell_interrupt(state: State<'_, ShellManager>, id: u32) -> Result<(), String> {
-    {
-        let mut map = state.shells.lock().unwrap();
-        let s = map.get_mut(&id).ok_or("shell is not running")?;
-        s.writer.write_all(b"\x03").and_then(|_| s.writer.flush()).map_err(|e| e.to_string())?;
-    }
-    // Safety net: if the shell didn't report back (e.g. bash aborting the
-    // wrapper function), emit the end-of-command marker ourselves.
-    let shells = state.shells.clone();
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(600));
-        if let Some(s) = shells.lock().unwrap().get_mut(&id) {
-            if s.busy {
-                echo_off(&*s.master);
-                let _ = s
-                    .writer
-                    .write_all(b"printf '\\033]7770;done;130;%s\\007' \"$PWD\"\n")
-                    .and_then(|_| s.writer.flush());
-            }
-        }
-    });
-    Ok(())
+    ctrl_c(&state.shells, id)
 }
 
 /// Keystrokes from the embedded terminal, written as-is.
@@ -890,17 +933,15 @@ fn end_job(master: &(dyn MasterPty + Send), shell: Option<i32>) -> Option<i32> {
 #[tauri::command]
 pub fn shell_end(state: State<'_, ShellManager>, id: u32) -> Result<(), String> {
     let job = {
-        let mut map = state.shells.lock().unwrap();
-        let s = map.get_mut(&id).ok_or("shell is not running")?;
+        let map = state.shells.lock().unwrap();
+        let s = map.get(&id).ok_or("shell is not running")?;
         if !s.busy {
             return Ok(());
         }
-        match end_job(&*s.master, s.pid) {
-            Some(job) => job,
-            // The shell itself is at it (a builtin, a loop): Ctrl-C.
-            None => return s.writer.write_all(b"\x03").and_then(|_| s.writer.flush()).map_err(|e| e.to_string()),
-        }
+        end_job(&*s.master, s.pid)
     };
+    // The shell itself is at it (a builtin, a loop), or lost track: Ctrl-C.
+    let Some(job) = job else { return ctrl_c(&state.shells, id) };
     let shells = state.shells.clone();
     thread::spawn(move || {
         thread::sleep(END_WAIT);
@@ -1471,6 +1512,119 @@ mod end_tests {
             let _ = child.kill();
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod typed_ahead_tests {
+    use super::*;
+
+    /// Letters typed while the shell starts (its startup files ask something)
+    /// don't get stuck to the first command, and Ctrl-C ends a command the
+    /// shell lost track of, but isn't followed by a line of Paw's while a
+    /// program still runs. In bash and in zsh.
+    #[test]
+    fn letters_typed_ahead_dont_spoil_a_command_and_ctrl_c_always_ends_one() {
+        let home = std::env::temp_dir().join(format!("paw-ahead-test-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".zshrc"), "printf 'update? '; read -k1 a; sleep 1\n").unwrap();
+        for shell in ["/bin/bash", "/bin/zsh"] {
+            if !std::path::Path::new(shell).exists() {
+                continue;
+            }
+            let bash = shell.ends_with("bash");
+            let pair = native_pty_system().openpty(PtySize { rows: 50, cols: 160, pixel_width: 0, pixel_height: 0 }).unwrap();
+            let mut cmd = CommandBuilder::new(shell);
+            if bash {
+                cmd.args(["--norc", "--noprofile", "-i"]);
+            } else {
+                cmd.args(["-l", "-i"]);
+                cmd.env("ZDOTDIR", prepare_zdotdir().unwrap());
+                cmd.env("HOME", &home);
+            }
+            cmd.env("TERM", "xterm-256color");
+            let child = pair.slave.spawn_command(cmd).unwrap();
+            let pid = child.process_id().map(|p| p as i32);
+            drop(pair.slave);
+            let chunks = spawn_reader(pair.master.try_clone_reader().unwrap());
+            let mut writer = pair.master.take_writer().unwrap();
+            if bash {
+                writer.write_all(bash_setup_line().as_bytes()).unwrap();
+            } else {
+                thread::sleep(Duration::from_millis(700));
+                writer.write_all(b"n").unwrap(); // the answer
+                thread::sleep(Duration::from_millis(300));
+                writer.write_all(b"inst").unwrap(); // and typed on
+            }
+            let shells = Arc::new(Mutex::new(HashMap::from([(1, Shell {
+                writer, master: pair.master, want_raw: Default::default(), child, pid,
+                ready: true, busy: false, runs: 0, queued: vec![],
+            })])));
+            let (tx, rx) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let mut p = Parser::new();
+                while let Ok(c) = chunks.recv() {
+                    for it in p.feed(&c) { let _ = tx.send(it); }
+                }
+            });
+            // The lines until the end of a command, and its exit code.
+            let done = |what: &str, secs: u64| -> Option<(Vec<String>, i32)> {
+                let end = std::time::Instant::now() + Duration::from_secs(secs);
+                let mut got = vec![];
+                while std::time::Instant::now() < end {
+                    match rx.recv_timeout(Duration::from_millis(50)) {
+                        Ok(Item::Line(l)) if l.is_empty() => {} // bash, after Ctrl-C
+                        Ok(Item::Line(l)) => got.push(l),
+                        Ok(Item::Done(code, _)) => return Some((got, code)),
+                        Ok(Item::RawOn { .. }) => panic!("{shell}: {what}: taken for another shell"),
+                        _ => {}
+                    }
+                }
+                None
+            };
+            let end = std::time::Instant::now() + Duration::from_secs(15);
+            while !matches!(rx.recv_timeout(Duration::from_millis(100)), Ok(Item::Ready(_))) {
+                assert!(std::time::Instant::now() < end, "{shell}: not ready");
+            }
+            let with = |f: &dyn Fn(&mut Shell)| f(shells.lock().unwrap().get_mut(&1).unwrap());
+            if bash {
+                with(&|s| s.writer.write_all(b"inst").unwrap());
+                thread::sleep(Duration::from_millis(100));
+            }
+            with(&|s| write_cmd(s, &with_echo("echo hi")).unwrap());
+            assert_eq!(done("echo", 10), Some((vec!["hi".to_string()], 0)), "{shell}");
+
+            // A command the shell never got: only Paw waits for its end.
+            with(&|s| { s.busy = true; s.runs += 1; });
+            ctrl_c(&shells, 1).unwrap();
+            assert_eq!(done("lost", 10), Some((vec![], 130)), "{shell}");
+            with(&|s| s.busy = false);
+            with(&|s| write_cmd(s, &with_echo("echo again")).unwrap());
+            assert_eq!(done("again", 10), Some((vec!["again".to_string()], 0)), "{shell}");
+
+            // A program that ignores Ctrl-C and reads: it gets nothing from Paw.
+            with(&|s| write_cmd(s, &with_echo("/bin/sh -c 'trap \"\" INT; echo on; read x; echo \"[$x]\"'")).unwrap());
+            thread::sleep(Duration::from_millis(500));
+            ctrl_c(&shells, 1).unwrap();
+            assert_eq!(done("stubborn", 2).map(|d| d.1), None, "{shell}: something was typed into the program");
+            with(&|s| s.writer.write_all(b"me\n").unwrap());
+            let (_, code) = done("answer", 10).unwrap_or_else(|| panic!("{shell}: no end"));
+            println!("{shell}: ended with {code}");
+            with(&|s| { s.busy = false; kill_shell(s) });
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_glued_command_isnt_another_shell() {
+        let raw = |line: &str| {
+            let mut p = Parser::new();
+            p.ready = true;
+            p.feed(line.as_bytes()).iter().any(|i| matches!(i, Item::RawOn { .. }))
+        };
+        assert!(raw("zsh: command not found: __paw_run\r\n"));
+        assert!(raw("bash: __paw_run: command not found\r\n"));
+        assert!(!raw("zsh: command not found: inst__paw_run\r\n"));
     }
 }
 

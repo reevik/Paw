@@ -37,10 +37,27 @@ function loadFactories() {
         factoryState.runs.set(run.id, run);
       }
       factoryState.loaded = true;
+      followFiles();
     })
     .catch((e) => { factoryState.error = String(e); })
     .finally(() => { factoryState.loading = null; renderFactoryTabs(); });
   return factoryState.loading;
+}
+
+/** A tab stays on the run you started or picked, also after it has ended. When
+ *  the factory's file changes after that (you asked the agent for another
+ *  node), it goes back to the factory as it is now. */
+function followFiles() {
+  let moved = false;
+  for (const S of sessions.values()) {
+    const F = S.factory, f = F && factoryById(F.id);
+    if (!f?.modified) continue;
+    const run = F.run ? factoryState.runs.get(F.run) : null;
+    const changed = F.seen != null ? f.modified !== F.seen : !!run && f.modified > run.started_at;
+    if (run && run.state !== "running" && changed) { F.run = null; moved = true; }
+    if (F.seen !== f.modified) { F.seen = f.modified; moved = true; }
+  }
+  if (moved) saveWorkspaceSoon();
 }
 
 /** A click on a factory's notification: its run, at the node that needs you. */
@@ -82,7 +99,9 @@ function initFactories() {
   });
   // Countdowns to the next scheduled run.
   setInterval(() => { if (curS()?.factory && Object.keys(factoryState.triggers.factories ?? {}).length) renderFactoryTabs(); }, 15000);
-  // Factory files change outside Paw too (an editor, an agent): look again.
+  // Factory files change outside Paw too (an editor, an agent): the background
+  // process says so. (A list that's on its way may be from before that.)
+  listen("factory:files", async () => { await factoryState.loading; loadFactories(); });
   window.addEventListener("focus", () => loadFactories());
   // …or in a tab here (Edit file), where the window doesn't lose the focus.
   setInterval(() => lookAtEdited().catch(() => {}), 2000);
@@ -664,16 +683,20 @@ function factorySubmit(S, text, atts) {
 }
 
 // ---------- the board ----------
+/** Picked instead of a run: the file's nodes, while a run is going. */
+const AS_IN_FILE = "file";
+
 /** What the board draws: a run picked from the list, or the run going, as it
- *  was when it started; otherwise the file as it is now, with the last run's
- *  states on its nodes when that run had the same nodes. */
+ *  was when it started (unless you asked for the file's nodes meanwhile: run is
+ *  AS_IN_FILE); otherwise the file as it is now, with the last run's states on
+ *  its nodes when that run had the same nodes. */
 function factoryPlan(S) {
   const f = factoryById(S.factory.id);
   const latest = runsOf(S.factory.id)[0] ?? null;
   const picked = S.factory.run ? runsOf(S.factory.id).find((r) => r.id === S.factory.run) : null;
   let run, def;
   if (picked) { run = picked; def = picked.def; }
-  else if (latest?.state === "running") { run = latest; def = latest.def; }
+  else if (latest?.state === "running" && !(S.factory.run === AS_IN_FILE && f?.factory)) { run = latest; def = latest.def; }
   else {
     def = f?.factory ?? latest?.def;
     run = latest && (!f?.factory || sameShape(latest.def, f.factory)) ? latest : null;
@@ -744,12 +767,13 @@ function renderFactoryView(S, host) {
   ].filter(Boolean).join("");
   const picker = runs.length ? `<select class="tk-in fa-runs" data-fact="pick" title="${esc(tx("Show a run"))}">${
     `<option value=""${S.factory.run ? "" : " selected"}>${tx("Latest run")}</option>` +
+    (S.factory.run === AS_IN_FILE ? `<option value="${AS_IN_FILE}" selected>${tx("As in its file")}</option>` : "") +
     runs.map((r) => `<option value="${esc(r.id)}"${S.factory.run === r.id ? " selected" : ""}>${esc(fmtWhen(r.started_at))} · ${esc(RUN_STATE_TEXT[r.state] ?? r.state)} · ${esc(lastPart(runFolder(r)))} · ${esc(shortRunId(r.id))}</option>`).join("")}</select>` : "";
   const head = `<div class="tk-head">
       <span class="tk-title fa-title" title="${esc([`id: ${S.factory.id}`, f?.factory?.description].filter(Boolean).join("\n"))}"><span class="fa-ico" aria-hidden="true"></span>${esc(f?.factory?.name || elsewhere.plainId(S.factory.id))}</span>${place.where}
       <span class="tk-state st-${esc(state)}">${esc(stateText)}</span>${place.badge}
       ${picker}<span class="grow"></span>${buttons}
-    </div>${S.said ? `<div class="tk-note fa-paused-note fa-said${S.said.bad ? " bad" : ""}" role="status"><span>${S.said.html}</span><button class="tk-btn" data-fact="said">${tx("Close")}</button></div>` : ""}${triggerOf(S.factory.id)?.paused ? `<div class="tk-note fa-paused-note"><span>${tx("The trigger is paused, so it isn't listening: only Run a task starts one.")}</span><button class="tk-btn primary" data-fact="pause">${tx("Resume trigger")}</button></div>` : ""}${place.note}${run?.note ? `<div class="tk-note">${esc(run.note)}</div>` : ""}`;
+    </div>${S.said ? `<div class="tk-note fa-paused-note fa-said${S.said.bad ? " bad" : ""}" role="status"><span>${S.said.html}</span><button class="tk-btn" data-fact="said">${tx("Close")}</button></div>` : ""}${triggerOf(S.factory.id)?.paused ? `<div class="tk-note fa-paused-note"><span>${tx("The trigger is paused, so it isn't listening: only Run a task starts one.")}</span><button class="tk-btn primary" data-fact="pause">${tx("Resume trigger")}</button></div>` : ""}${place.note}${plan?.run && f?.factory && !sameShape(plan.def, f.factory) ? `<div class="tk-note fa-paused-note"><span>${tx("This run has the nodes the factory had when it started. The file has changed since.")}</span><button class="tk-btn" data-fact="as-in-file">${tx("Show the new nodes")}</button></div>` : ""}${run?.note ? `<div class="tk-note">${esc(run.note)}</div>` : ""}`;
   let body;
   if (!f && !run) {
     body = (remote && elsewhere.missing(S.factory.id)) || `<div class="tk-empty">${tx("There's no factory “{id}” in {dir} any more.", { id: esc(S.factory.id), dir: esc(tildify(factoryState.dir)) })}</div>`;
@@ -945,6 +969,14 @@ function placeNodes(zoomEl, S) {
     const r = n.getBoundingClientRect(), p = saved[n.dataset.step];
     const ok = p && Number.isFinite(p.x) && Number.isFinite(p.y);
     return [n, ok ? Math.max(0, p.x) : (r.left - zr.left) / z, ok ? Math.max(0, p.y) : (r.top - zr.top) / z, n.offsetWidth];
+  });
+  // A node added since you moved the boxes has no place yet: not on another one.
+  const sizes = at.map(([n]) => [n.offsetWidth, n.offsetHeight]), settled = at.map(([n]) => !!saved[n.dataset.step]);
+  at.forEach((a, i) => {
+    if (settled[i] || !settled.includes(true)) return;
+    const hit = () => at.findIndex((b, j) => settled[j] && a[1] < b[1] + sizes[j][0] && b[1] < a[1] + sizes[i][0] && a[2] < b[2] + sizes[j][1] && b[2] < a[2] + sizes[i][1]);
+    for (let j = hit(); j >= 0; j = hit()) a[2] = at[j][2] + sizes[j][1] + 16;
+    settled[i] = true;
   });
   zoomEl.classList.add("fa-free");
   for (const [n, x, y, w] of at) {
@@ -2060,6 +2092,10 @@ async function factoryClick(S, e, P) {
     if (await elsewhere.click(S, b, P, run)) { withPane(P, renderTaskView); return; }
     switch (b.dataset.fact) {
       case "said": boardQuiet(S); break;
+      case "as-in-file":
+        S.factory.run = runsOf(S.factory.id)[0]?.state === "running" ? AS_IN_FILE : null;
+        saveWorkspaceSoon();
+        break;
       case "run": await startFactoryRun(S, P, null, null); break;
       case "rundir": if (run) await invoke("open_folder", { path: runDir(run) }); break;
       case "events": showEvents(factoryById(S.factory.id)?.factory?.trigger?.topic?.trim()); break;

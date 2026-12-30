@@ -736,6 +736,22 @@ pub fn dir(paw_home: &Path) -> PathBuf {
     paw_home.join("factories")
 }
 
+/// The factory files with when they were last changed and their size, by name:
+/// cheap to look at often, to notice an editor or an agent changing one.
+pub fn stamps(dir: &Path) -> Vec<(PathBuf, u64, u64)> {
+    let mut out: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "yaml" || e == "yml"))
+        .map(|p| (modified(&p), std::fs::metadata(&p).map_or(0, |m| m.len()), p))
+        .map(|(at, len, p)| (p, at, len))
+        .collect();
+    out.sort();
+    out
+}
+
 /// Every `*.yaml` / `*.yml` file in the factories folder, by file name.
 pub fn load_all(dir: &Path) -> Vec<Found> {
     let mut out: Vec<Found> = std::fs::read_dir(dir)
@@ -966,6 +982,26 @@ nodes:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An editor or an agent changing, adding or deleting a factory's file is noticed.
+    #[test]
+    fn a_changed_file_has_another_stamp() {
+        let d = std::env::temp_dir().join(format!("paw-stamps-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("greeter")).unwrap();
+        std::fs::write(d.join("greeter.yaml"), "name: Greeter\n").unwrap();
+        let a = stamps(&d);
+        assert_eq!(a.len(), 1);
+        std::fs::write(d.join("greeter/layout.json"), "{}").unwrap(); // not a factory's file
+        assert_eq!(stamps(&d), a);
+        std::fs::write(d.join("greeter.yaml"), "name: Greeter\nnodes: []\n").unwrap();
+        let b = stamps(&d);
+        assert_ne!(b, a);
+        std::fs::write(d.join("other.yml"), "").unwrap();
+        assert_eq!(stamps(&d).len(), 2);
+        std::fs::remove_file(d.join("other.yml")).unwrap();
+        assert_eq!(stamps(&d), b);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     const GOOD: &str = r#"
 name: Error spike responder

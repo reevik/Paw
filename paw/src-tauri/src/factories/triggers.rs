@@ -228,10 +228,21 @@ impl Triggers {
         let me = t.clone();
         tauri::async_runtime::spawn(async move {
             let mut last_scan: Option<Instant> = None;
+            let mut files = None;
             loop {
-                if last_scan.is_none_or(|s| s.elapsed() >= RESCAN) {
+                // An editor or an agent changed a factory's file (or added or
+                // deleted one): its trigger follows now, and the windows show it.
+                let now = super::runner::factories_dir().as_deref().map(super::stamps).unwrap_or_default();
+                let changed = files.as_ref().is_some_and(|f| *f != now);
+                files = Some(now);
+                if changed || last_scan.is_none_or(|s| s.elapsed() >= RESCAN) {
                     me.rescan();
                     last_scan = Some(Instant::now());
+                }
+                if changed {
+                    if let Some(d) = me.app.try_state::<crate::daemon::DaemonState>() {
+                        d.server.publish("factory:files", json!({}));
+                    }
                 }
                 me.tick();
                 tokio::time::sleep(Duration::from_secs(1)).await;
